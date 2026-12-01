@@ -2247,7 +2247,7 @@ function FocusFindingContent({ prUrl, body, title }: { prUrl: string; body: stri
   const text = [title, explanation].filter(Boolean).join("\n\n");
   return <>
     {text && <MarkdownText text={text} fileLinks={{ prUrl, snippets: false }} inlineFinding={title != null} />}
-    {repro && <section className="focus-finding-repro" aria-label="Minimal repro"><span className="kicker">Repro</span><MarkdownText text={repro} fileLinks={{ prUrl, snippets: false }} /></section>}
+    {repro && <section className="focus-finding-repro" aria-label="Repro"><span className="kicker">Repro</span><MarkdownText text={repro} fileLinks={{ prUrl, snippets: false }} /></section>}
     {evidence && <details className="focus-finding-evidence"><summary><span className="disclosure-chevron" aria-hidden="true">›</span>Evidence</summary><MarkdownText text={evidence} fileLinks={{ prUrl, snippets: false }} /></details>}
   </>;
 }

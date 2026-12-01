@@ -96,7 +96,7 @@ test("synthesis reconciles the draft against verification without duplicating in
   for (const input of ["Request changes: possible stale cache", "Refuted: eviction takes the same lock.", "src/a.ts"]) assert.ok(prompt.includes(input));
   assert.match(prompt, /do not resurrect refuted claims/i);
   assert.match(prompt, /name its trigger and observable consequence/i);
-  assert.match(prompt, /triggering call as a short fenced snippet/);
+  assert.match(prompt, /triggering call as a short fenced snippet tagged with the caller's language \(never `text` or `diff`\)/);
   assert.match(prompt, /leave their details and action items inline/i);
   assert.match(prompt, /unverified.*why/i);
 });
@@ -105,13 +105,13 @@ test("every stage that can create, keep or state a blocker shares the realistic-
   const handoff = { files, maintainerDraft: "Hold: count overflows at 2**31", investigation: "Needs 2**31 selections in one row" };
   for (const mode of ["main-review", "focus-review", "review-verify", "review-synthesis"]) {
     const { prompt } = await api().build({ mode, prKey: "pr", prTitle: "Title", ...handoff });
-    assert.match(prompt, /blocker needs a trigger that a realistic caller of this code can hit/, mode);
+    assert.match(prompt, /behavior blocker needs a trigger that a realistic caller of this code can hit/, mode);
     assert.match(prompt, /estimate the smallest triggering input and the memory it needs/, mode);
     assert.match(prompt, /opt-in override of the runtime environment/, mode);
     assert.match(prompt, /unverified suspicion is a question, not a blocker/, mode);
   }
   const { prompt: verify } = await api().build({ mode: "review-verify", prKey: "pr", ...handoff });
-  assert.match(verify, /surviving follow-up as a finding, but label it non-blocking/);
+  assert.match(verify, /follow-up as a finding whose body starts with \*\*Non-blocking\.\*\*/);
   const { prompt: synthesis } = await api().build({ mode: "review-synthesis", prKey: "pr", ...handoff });
   assert.match(synthesis, /promote a question or follow-up into a blocker/);
 });

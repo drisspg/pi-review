@@ -1712,7 +1712,7 @@ test("explains focus findings in both views, shows the repro and copies collapse
     const comparison = view.getByRole("figure", { name: "Path comparison" });
     await expect(comparison.getByRole("list", { name: "Expected" }).getByRole("listitem")).toHaveText(["Close first tab", "Keep second draft"]);
     await expect(comparison.getByRole("list", { name: "Actual" }).getByRole("listitem")).toHaveText(["Close first tab", "Clear both drafts"]);
-    const reproSection = view.getByRole("region", { name: "Minimal repro" });
+    const reproSection = view.getByRole("region", { name: "Repro" });
     await expect(reproSection.locator("code", { hasText: reproCall })).toBeVisible();
     await expect(reproSection.getByText("Predicted from source; not run.")).toBeVisible();
     await reproSection.getByRole("button", { name: "Copy code" }).click();

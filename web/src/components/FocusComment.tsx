@@ -37,7 +37,7 @@ function CommentAction({ area, anchor, addDraft }: { area: FocusArea; anchor: Om
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); save(); }
         }} />
       </div>
-      <footer className="pi-modal-foot"><div className="pi-modal-foot-actions">{repro && <Button variant="muted" className="focus-comment-insert-repro" title="Append the finding's minimal repro to this comment" onClick={() => setText(current => [current?.trimEnd(), repro].filter(Boolean).join("\n\n"))}>Insert repro</Button>}<Button variant="muted" onClick={() => setText(null)}>Cancel</Button><Button className="composer-submit" disabled={!text.trim()} onClick={save}>Add draft comment</Button></div></footer>
+      <footer className="pi-modal-foot"><div className="pi-modal-foot-actions">{repro && !text.includes(repro) && <Button variant="muted" className="focus-comment-insert-repro" title="Append the finding's minimal repro to this comment" onClick={() => setText(current => [current?.trimEnd(), repro].filter(Boolean).join("\n\n"))}>Insert repro</Button>}<Button variant="muted" onClick={() => setText(null)}>Cancel</Button><Button className="composer-submit" disabled={!text.trim()} onClick={save}>Add draft comment</Button></div></footer>
     </ModalShell>}
   </>;
 }

@@ -359,6 +359,34 @@ test("a row sketch can explain the finding in place, before the discriminating c
   assert.equal(run.result?.record.answer.includes(body), true);
 });
 
+test("a finding's caller-tagged repro is kept beside its illustration without a repair turn", async () => {
+  const sketch = ["```text", "rows      0 … 63 | 64 … 71", "output    [valid]| [guard]", "```"].join("\n");
+  const repro = ["```python", "out = run(rows=64)  # expected: guard unchanged", "```", "Predicted from source; not run."].join("\n");
+  const body = `There is no row left to write.\n\n${sketch}\n\n### Repro\n${repro}\n\n### Evidence\nMakefile:2 writes row 64.`;
+  const f = fixture(`### Makefile:2 — Empty work writes into the guard\n${body}`);
+  const ask = f.deps.askPi;
+  let verify = 0;
+  f.deps.askPi = (...args) => (args[2] === "review-verify" && verify++, ask(...args));
+  const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "focus-review" });
+  await settled(run);
+  assert.equal(run.status, "complete", run.error);
+  assert.equal(verify, 1);
+  assert.equal(run.result?.record.answer.includes(body), true);
+});
+
+test("a verdict's caller-tagged trigger snippet is not a second figure", async () => {
+  const answer = `Hold it.\n\n${["```text", "alone   -> bits differ", "```"].join("\n")}\n\nThe trigger:\n\n${["```python", "gemm(a, b)  # raises", "```"].join("\n")}`;
+  const f = fixture();
+  const ask = f.deps.askPi;
+  let synthesis = 0;
+  f.deps.askPi = (...args) => args[2] === "review-synthesis" ? (synthesis++, Promise.resolve(answer)) : ask(...args);
+  const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  await settled(run);
+  assert.equal(run.status, "complete", run.error);
+  assert.equal(synthesis, 1);
+  assert.equal(run.result?.record.answer, answer);
+});
+
 test("an untagged fenced sketch counts as the verdict's text figure, without a repair turn", async () => {
   const verdictWithSketch = "Land it.\n\n" + ["```", "alone     piece chain   -> bits differ", "packed    uncut         -> bits equal", "```"].join("\n");
   const f = fixture();
