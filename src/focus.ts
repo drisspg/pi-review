@@ -16,11 +16,20 @@ function maskFencedCode(text: string): string {
   }).join("\n");
 }
 
-const evidenceHeading = /^[ \t]*### Evidence[ \t]*\r?$/m;
+export type FocusFindingSections = { explanation: string; repro: string; evidence: string };
 
-export function splitFocusEvidence(body: string): { explanation: string; evidence: string } {
-  const heading = evidenceHeading.exec(maskFencedCode(body));
-  return heading ? { explanation: body.slice(0, heading.index).trim(), evidence: body.slice(heading.index + heading[0].length).trim() } : { explanation: body.trim(), evidence: "" };
+const findingSectionHeading = /^[ \t]*### (Repro|Evidence)[ \t]*\r?$/gm;
+
+/** Split a finding into its explanation and the optional `### Repro` and `### Evidence` sections, in either order. */
+export function splitFocusFinding(body: string): FocusFindingSections {
+  const headings = [...maskFencedCode(body).matchAll(findingSectionHeading)];
+  const sections: FocusFindingSections = { explanation: body.slice(0, headings[0]?.index ?? body.length).trim(), repro: "", evidence: "" };
+  for (const [index, heading] of headings.entries()) {
+    const key = heading[1] === "Repro" ? "repro" : "evidence";
+    const text = body.slice(heading.index + heading[0].length, headings[index + 1]?.index ?? body.length).trim();
+    sections[key] = [sections[key], text].filter(Boolean).join("\n\n");
+  }
+  return sections;
 }
 
 /** Extract only the published section. Repeated real headings are ambiguous. */

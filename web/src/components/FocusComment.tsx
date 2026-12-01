@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, useState } from "react";
 import { focusCommentAnchor, targetLabel } from "../lib/comments";
+import { splitFocusFinding } from "../lib/focus";
 import { newId } from "../lib/pr";
 import type { DraftComment, FocusArea, PullFile } from "../types";
 import { Button } from "./Button";
@@ -19,6 +20,7 @@ export function FocusCommentButton({ area }: { area: FocusArea }) {
 
 function CommentAction({ area, anchor, addDraft }: { area: FocusArea; anchor: Omit<DraftComment, "id" | "body">; addDraft: (comment: DraftComment) => void }) {
   const [text, setText] = useState<string | null>(null);
+  const repro = useMemo(() => splitFocusFinding(area.body).repro, [area.body]);
   function save() {
     const body = text?.trim();
     if (!body) return;
@@ -35,7 +37,7 @@ function CommentAction({ area, anchor, addDraft }: { area: FocusArea; anchor: Om
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); save(); }
         }} />
       </div>
-      <footer className="pi-modal-foot"><div className="pi-modal-foot-actions"><Button variant="muted" onClick={() => setText(null)}>Cancel</Button><Button className="composer-submit" disabled={!text.trim()} onClick={save}>Add draft comment</Button></div></footer>
+      <footer className="pi-modal-foot"><div className="pi-modal-foot-actions">{repro && <Button variant="muted" className="focus-comment-insert-repro" title="Append the finding's minimal repro to this comment" onClick={() => setText(current => [current?.trimEnd(), repro].filter(Boolean).join("\n\n"))}>Insert repro</Button>}<Button variant="muted" onClick={() => setText(null)}>Cancel</Button><Button className="composer-submit" disabled={!text.trim()} onClick={save}>Add draft comment</Button></div></footer>
     </ModalShell>}
   </>;
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { focusReviewHasNoFindings, parseFocusAreas, publishedFocusSection, splitFocusEvidence } from "../../src/focus.js";
+import { focusReviewHasNoFindings, parseFocusAreas, publishedFocusSection, splitFocusFinding } from "../../src/focus.js";
 
 test("only an explicit empty result is clean", () => {
   for (const text of ["", "Focus review failed: Model not found", "Pi completed without assistant text.", "- Makefile:12 — Build target fails"]) {
@@ -46,8 +46,19 @@ test("a proof trace stays in the finding body, not in the list of review locatio
   const areas = parseFocusAreas("### kernel.py:8 — Wrong value gradient\n" + body + "\n### api.ts:4 — Second issue");
   assert.deepEqual(areas.map(area => area.path), ["kernel.py", "api.ts"]);
   assert.equal(areas[0].body, body);
-  assert.equal(splitFocusEvidence(body).evidence, trace);
-  assert.deepEqual(splitFocusEvidence(trace), { explanation: trace, evidence: "" });
+  assert.equal(splitFocusFinding(body).evidence, trace);
+  assert.deepEqual(splitFocusFinding(trace), { explanation: trace, repro: "", evidence: "" });
+});
+
+test("a finding's repro is its own section, whichever side of the evidence it sits on", () => {
+  const explanation = "Two packed experts silently read a padding scale.";
+  const repro = "~~~python\nout = gemm(a, b)  # expected [127, 129]\n### Evidence\n~~~\nPredicted from source; not run.";
+  const evidence = "operand.py:891 reads the first 64 rows.";
+  for (const body of [`${explanation}\n\n### Repro\n${repro}\n\n### Evidence\n${evidence}`, `${explanation}\n\n### Evidence\n${evidence}\n\n### Repro\n${repro}`]) {
+    assert.deepEqual(splitFocusFinding(body), { explanation, repro, evidence });
+  }
+  const [area] = parseFocusAreas(`### operand.py:891-896 — Second expert gets a padding scale\n${explanation}\n\n### Repro\n${repro}`, "verified");
+  assert.equal(splitFocusFinding(area.body).repro, repro);
 });
 
 test("a legacy citation hidden inside a fence does not renumber saved progress on later findings", () => {

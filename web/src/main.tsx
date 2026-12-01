@@ -25,7 +25,7 @@ import { buildDiffAnnotationIndex, commentTarget, commentThreadDomId, diffAnnota
 import { contextRowsFromText, hunkNewStart, isTargetInSelection, lastNewLine, parsePatchRows, parsePatchSetSections, targetFromPoint, targetFromRow, type PatchSeedTexts } from "./lib/diff";
 import { loadFileText } from "./lib/file-text";
 import { writeClipboard } from "./lib/dom";
-import { focusReviewHasNoFindings, focusReviewIsInconclusive, parseFocusAreas, splitFocusEvidence } from "./lib/focus";
+import { focusReviewHasNoFindings, focusReviewIsInconclusive, parseFocusAreas, splitFocusFinding } from "./lib/focus";
 import { AnalysisError, runAnalysis, sameReviewPair } from "./lib/analysis";
 import type { AnalysisKind, AnalysisResult } from "../../src/analysis-types";
 import { isOverviewHtml } from "../../src/overview-html";
@@ -2243,10 +2243,11 @@ function FocusResolutionButton({ area }: { area: FocusArea }) {
 }
 
 function FocusFindingContent({ prUrl, body, title }: { prUrl: string; body: string; title?: string }) {
-  const { explanation, evidence } = splitFocusEvidence(body);
+  const { explanation, repro, evidence } = splitFocusFinding(body);
   const text = [title, explanation].filter(Boolean).join("\n\n");
   return <>
     {text && <MarkdownText text={text} fileLinks={{ prUrl, snippets: false }} inlineFinding={title != null} />}
+    {repro && <section className="focus-finding-repro" aria-label="Minimal repro"><span className="kicker">Repro</span><MarkdownText text={repro} fileLinks={{ prUrl, snippets: false }} /></section>}
     {evidence && <details className="focus-finding-evidence"><summary><span className="disclosure-chevron" aria-hidden="true">›</span>Evidence</summary><MarkdownText text={evidence} fileLinks={{ prUrl, snippets: false }} /></details>}
   </>;
 }

@@ -6349,6 +6349,17 @@ button.focus-area-collapsed {
   margin-top: var(--space-2);
 }
 
+/* The caller-level repro stays visible: it answers "what call hits this?" before the evidence. */
+.focus-finding-repro {
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-left: 2px solid var(--thread-accent);
+  border-radius: var(--radius-sm);
+  background: var(--panel2);
+}
+
+.focus-finding-repro > .kicker { display: block; margin-bottom: var(--space-1); }
+
 .focus-finding-evidence > summary {
   display: flex;
   align-items: center;

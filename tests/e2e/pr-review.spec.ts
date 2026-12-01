@@ -1678,7 +1678,7 @@ Investigate the supported caller.`);
   await expect(page.locator(".review-summary .draft-card", { hasText: body })).toBeVisible();
 });
 
-test("explains focus findings in both views and copies collapsed evidence", async ({ page, context }) => {
+test("explains focus findings in both views, shows the repro and copies collapsed evidence", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await mockNativeTerminal(page);
   await openFirstFile(page);
@@ -1693,7 +1693,9 @@ test("explains focus findings in both views and copies collapsed evidence", asyn
   const check = "Save a draft in each tab, close one, and check the remaining draft.";
   const trace = "clearDrafts removes entries for both tabs";
   const visual = "```review-visual\nExpected: Close first tab → Keep second draft\nActual: Close first tab → Clear both drafts\n```";
-  const body = `${example}\n\n${basis}\n\n${check}\n\n${visual}\n\n### Evidence\n\n\`\`\`text\n${trace}\n\`\`\``;
+  const reproCall = "close_tab(tabs[0])  # expected: tabs[1].draft == 'b'";
+  const repro = `\`\`\`python\ntabs = [open_tab(draft="a"), open_tab(draft="b")]\n${reproCall}\n\`\`\`\nPredicted from source; not run.`;
+  const body = `${example}\n\n${basis}\n\n${check}\n\n${visual}\n\n### Repro\n${repro}\n\n### Evidence\n\n\`\`\`text\n${trace}\n\`\`\``;
   await mockAnalysis(page, "focus-review", `## Focus areas\n### ${path}:${line} — ${title}\n${body}`);
   await openSideTab(page, "Pi");
   await page.getByRole("button", { name: /^(Focus scan|Refresh focus scan)$/ }).click();
@@ -1710,6 +1712,11 @@ test("explains focus findings in both views and copies collapsed evidence", asyn
     const comparison = view.getByRole("figure", { name: "Path comparison" });
     await expect(comparison.getByRole("list", { name: "Expected" }).getByRole("listitem")).toHaveText(["Close first tab", "Keep second draft"]);
     await expect(comparison.getByRole("list", { name: "Actual" }).getByRole("listitem")).toHaveText(["Close first tab", "Clear both drafts"]);
+    const reproSection = view.getByRole("region", { name: "Minimal repro" });
+    await expect(reproSection.locator("code", { hasText: reproCall })).toBeVisible();
+    await expect(reproSection.getByText("Predicted from source; not run.")).toBeVisible();
+    await reproSection.getByRole("button", { name: "Copy code" }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(reproCall);
     const disclosure = view.locator("summary").filter({ hasText: "Evidence" });
     const evidence = view.locator("code", { hasText: trace });
     await expect(evidence).toBeHidden();
@@ -1719,6 +1726,10 @@ test("explains focus findings in both views and copies collapsed evidence", asyn
     await page.keyboard.press("Enter");
     await expect(evidence).toBeHidden();
   }
+  await inline.getByRole("button", { name: `Add comment: ${title}` }).click();
+  await page.getByRole("button", { name: "Insert repro" }).click();
+  await expect.poll(() => page.getByRole("textbox", { name: "Review comment" }).inputValue()).toContain(reproCall);
+  await page.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Copy feedback prompt" }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(body);
   await inline.getByRole("button", { name: `Resolve focus area: ${title}` }).click();

@@ -85,6 +85,9 @@ test("verification requests counterevidence outside the navigable findings list"
   assert.match(prompt, /path:startLine-endLine — short title/);
   assert.match(prompt, /do not guess line numbers or anchor at deleted files/);
   assert.match(prompt, /without the clean marker/);
+  assert.match(prompt, /`### Repro` heading after the explanation/);
+  assert.match(prompt, /public entry point real callers use/);
+  assert.match(prompt, /whether you ran it/);
 });
 
 test("synthesis reconciles the draft against verification without duplicating inline feedback", async () => {
@@ -93,6 +96,7 @@ test("synthesis reconciles the draft against verification without duplicating in
   for (const input of ["Request changes: possible stale cache", "Refuted: eviction takes the same lock.", "src/a.ts"]) assert.ok(prompt.includes(input));
   assert.match(prompt, /do not resurrect refuted claims/i);
   assert.match(prompt, /name its trigger and observable consequence/i);
+  assert.match(prompt, /triggering call as a short fenced snippet/);
   assert.match(prompt, /leave their details and action items inline/i);
   assert.match(prompt, /unverified.*why/i);
 });

@@ -1,1 +1,1 @@
-export { splitFocusEvidence, parseFocusAreas, focusReviewHasNoFindings, focusReviewIsInconclusive } from "../../../src/focus";
+export { splitFocusFinding, parseFocusAreas, focusReviewHasNoFindings, focusReviewIsInconclusive } from "../../../src/focus";

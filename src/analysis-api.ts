@@ -3,7 +3,7 @@ import type { Code, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { ANALYSIS_VERSION, OVERVIEW_VERSION, REVIEW_PAIR_VERSION, sameReviewPair, type AnalysisKind, type AnalysisProvenance, type AnalysisResult, type AnalysisRun } from "./analysis-types.js";
-import { focusReviewIsInconclusive, parseFocusAreas, publishedFocusSection, splitFocusEvidence } from "./focus.js";
+import { focusReviewIsInconclusive, parseFocusAreas, publishedFocusSection, splitFocusFinding } from "./focus.js";
 import { parseGuideChapters } from "./guide.js";
 import { extractOverviewHtml } from "./overview-html.js";
 import type { ReviewDraftToolContext } from "./review-draft-tool.js";
@@ -132,7 +132,7 @@ function verifiedAreas(answer: string, context: ReviewDraftToolContext) {
   if (!areas.length && !focusReviewIsInconclusive(answer) && answer.trim() !== "No focus areas found.") throw new InvalidAnalysisError("Expected verified findings, a clean result or an explicit investigation limitation. See the raw response.");
   validateLocations(context, areas);
   for (const area of areas) {
-    const { explanation } = splitFocusEvidence(area.body);
+    const { explanation } = splitFocusFinding(area.body);
     if (!area.title || area.title === "Focus area" || !explanation) throw new InvalidAnalysisError("A verified finding needs an outcome title and a visible explanation below it.");
     requireIllustration(explanation, area.title);
   }
