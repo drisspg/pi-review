@@ -97,6 +97,21 @@ test("synthesis reconciles the draft against verification without duplicating in
   assert.match(prompt, /unverified.*why/i);
 });
 
+test("every stage that can create, keep or state a blocker shares the realistic-trigger bar", async () => {
+  const handoff = { files, maintainerDraft: "Hold: count overflows at 2**31", investigation: "Needs 2**31 selections in one row" };
+  for (const mode of ["main-review", "focus-review", "review-verify", "review-synthesis"]) {
+    const { prompt } = await api().build({ mode, prKey: "pr", prTitle: "Title", ...handoff });
+    assert.match(prompt, /blocker needs a trigger that a realistic caller of this code can hit/, mode);
+    assert.match(prompt, /estimate the smallest triggering input and the memory it needs/, mode);
+    assert.match(prompt, /opt-in override of the runtime environment/, mode);
+    assert.match(prompt, /unverified suspicion is a question, not a blocker/, mode);
+  }
+  const { prompt: verify } = await api().build({ mode: "review-verify", prKey: "pr", ...handoff });
+  assert.match(verify, /surviving follow-up as a finding, but label it non-blocking/);
+  const { prompt: synthesis } = await api().build({ mode: "review-synthesis", prKey: "pr", ...handoff });
+  assert.match(synthesis, /promote a question or follow-up into a blocker/);
+});
+
 test("both handoff stages require the two reports and the changed files", async () => {
   for (const mode of ["review-verify", "review-synthesis"]) {
     const complete = { mode, prKey: "pr", files, maintainerDraft: "Draft", investigation: "Investigation" };

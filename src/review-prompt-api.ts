@@ -244,6 +244,8 @@ ${statusPatchSummary(promptFiles(payload))}`,
 
 const readOnlyReview = "Investigate read-only: inspect real callers, implementation and tests. Do not edit files, create drafts or publish comments.";
 const priorReviewEvidence = "A viewed checkbox or previous report is not proof of a fix or a defect. Re-check prior concerns on this HEAD.";
+/** Severity calibration shared by every stage that can create, keep or state a blocker. */
+const blockerBar = "A blocker needs a trigger that a realistic caller of this code can hit. For a size, count, overflow or resource limit, estimate the smallest triggering input and the memory it needs, then compare them with the workloads the code serves (sequence lengths, head counts, batch sizes, device memory). A trigger that needs inputs far beyond those, an input built only to reach the limit, or an opt-in override of the runtime environment (allocator, compiler target, debug flag) is a follow-up: report it with that estimate, not as a landing condition. An unverified suspicion is a question, not a blocker.";
 const focusLocationFormat = "Start each finding with a standalone Markdown heading `### path:startLine-endLine — short title` or `### path:line — short title`, then give the supported trigger, impact and evidence. Use an exact changed-file path and real HEAD lines (full-file navigation references, not publishable comment anchors). Inspect HEAD before citing lines outside the patch; do not guess line numbers or anchor at deleted files.";
 
 async function mainReviewPrompt(payload: Record<string, unknown>, deps: ReviewPromptApiDeps): Promise<ReviewPromptResponse> {
@@ -253,7 +255,7 @@ async function mainReviewPrompt(payload: Record<string, unknown>, deps: ReviewPr
   const reviewMemory = await deps.currentReviewMemoryPrompt();
   return {
     purpose: "main-review",
-    prompt: `Form an independent, provisional maintainer judgment for ${prKey}: does the change the author is making meet its intended contract, and leave the system better than the base? Look for a simpler owner of the changed policy or a cheaper design only when you can name the concrete cost to callers or the next maintainer. Separate that design judgment from defects. What, if anything, should prevent landing? Trace the main supported path and cite the strongest evidence. For a possible blocker, identify who can hit it, the actual consequence, and what the PR introduces or newly exposes compared to base. Separate pre-existing issues, optional improvements and checks you could not make (say why). A clean review is valid; do not turn a niche follow-up into the verdict.
+    prompt: `Form an independent, provisional maintainer judgment for ${prKey}: does the change the author is making meet its intended contract, and leave the system better than the base? Look for a simpler owner of the changed policy or a cheaper design only when you can name the concrete cost to callers or the next maintainer. Separate that design judgment from defects. What, if anything, should prevent landing? Trace the main supported path and cite the strongest evidence. For a possible blocker, identify who can hit it, the actual consequence, and what the PR introduces or newly exposes compared to base. ${blockerBar} Separate pre-existing issues, optional improvements and checks you could not make (say why). A clean review is valid; do not turn a niche follow-up into the verdict.
 
 ${readOnlyReview} ${priorReviewEvidence}
 
@@ -277,7 +279,7 @@ async function focusReviewPrompt(payload: Record<string, unknown>, deps: ReviewP
   const reviewMemory = await deps.currentReviewMemoryPrompt();
   return {
     purpose: "focus-review",
-    prompt: `Investigate ${prKey} independently: of the possible failure paths, which one or two highest-consequence risks deserve a closer look, and can a real caller trigger them? Test those hypotheses against nearby precedent, supported user overrides, tests and the base revision. State what you inspected and what the evidence rules in or out; do not pad the result with speculative guards or unrelated cleanup. Distinguish a PR regression from a pre-existing issue.
+    prompt: `Investigate ${prKey} independently: of the possible failure paths, which one or two highest-consequence risks deserve a closer look, and can a real caller trigger them? ${blockerBar} Test those hypotheses against nearby precedent, supported user overrides, tests and the base revision. State what you inspected and what the evidence rules in or out; do not pad the result with speculative guards or unrelated cleanup. Distinguish a PR regression from a pre-existing issue.
 
 ${readOnlyReview} ${priorReviewEvidence}
 
@@ -302,7 +304,7 @@ function reviewHandoffEvidence(payload: Record<string, unknown>, investigationLa
 function reviewVerifyPrompt(payload: Record<string, unknown>): ReviewPromptResponse {
   return {
     purpose: "focus-review",
-    prompt: `Verify the review of ${requiredString(payload, "prKey")}. Try to disprove each provisional blocker and settle each independent candidate against the code. Compare the supported trigger, caller, scope and base behavior. Silence from a pass that checked a different path is not counterevidence. Distinguish introduced or newly exposed problems from pre-existing ones. ${readOnlyReview}
+    prompt: `Verify the review of ${requiredString(payload, "prKey")}. Try to disprove each provisional blocker and settle each independent candidate against the code. Compare the supported trigger, caller, scope and base behavior. Silence from a pass that checked a different path is not counterevidence. Distinguish introduced or newly exposed problems from pre-existing ones. ${blockerBar} Keep a surviving follow-up as a finding, but label it non-blocking. ${readOnlyReview}
 
 Put private verification notes before the standalone Markdown heading \`## Focus areas\`. For refuted or uncertain claims give the decisive evidence or the missing check and why it was unavailable. Put only surviving navigable findings below the heading, one per distinct issue. If a verified issue cannot be anchored in a changed HEAD file (for example, removed code), explain it in the notes for the final verdict instead of inventing a location. ${focusLocationFormat}
 
@@ -323,7 +325,7 @@ function reviewSynthesisPrompt(payload: Record<string, unknown>): ReviewPromptRe
     purpose: "main-review",
     prompt: `Answer the maintainer who asks “what is the review actually saying?” for ${requiredString(payload, "prKey")}. Lead with the landing decision and its scope: distinguish the ordinary caller from any affected override, helper or special input. In one sentence explain what changed for the main caller. If a finding changes the decision, name its trigger and observable consequence in plain words. For two distinct blockers, two short numbered lines are clearer than “the two verified issues below.” Give one concrete value or boundary when it makes the consequence obvious. Never just point at the cards or narrate the review process.
 
-Keep this a summary, not a second list of proposed changes: leave their details and action items inline. For a verified issue without a navigable anchor, explain it here. Do not resurrect refuted claims, treat a pre-existing behavior as a regression, or promote a question into a blocker. End the prose with what remains materially unverified and why. Illustrate the PR’s main change even for a clean review. Let the example determine the shape of the picture. ${reviewVisualInstructions} ${readOnlyReview}
+Keep this a summary, not a second list of proposed changes: leave their details and action items inline. For a verified issue without a navigable anchor, explain it here. Do not resurrect refuted claims, treat a pre-existing behavior as a regression, or promote a question or follow-up into a blocker. ${blockerBar} End the prose with what remains materially unverified and why. Illustrate the PR’s main change even for a clean review. Let the example determine the shape of the picture. ${reviewVisualInstructions} ${readOnlyReview}
 
 ${reviewHandoffEvidence(payload, "Verified investigation")}`,
   };
