@@ -7,8 +7,8 @@ import type { PytorchAssessorStatus, PytorchEvidenceComment, PytorchPreReviewEvi
  */
 export type PreReviewAssessorDeps = {
   enabled: boolean;
-  /** Label stored on each suggestion, e.g. "Astra". */
-  source: string;
+  /** Label stored on each suggestion, e.g. "Neon"; read per run so it follows the configured model. */
+  source: () => string;
   listCandidates: () => Promise<Array<{ number: number; updatedAt: string }>>;
   gatherEvidence: (number: number) => Promise<PytorchPreReviewEvidence>;
   buildPrompt: (evidence: PytorchPreReviewEvidence) => Promise<string>;
@@ -129,12 +129,13 @@ export function createPreReviewAssessor(deps: PreReviewAssessorDeps): PreReviewA
   async function assessOne(number: number): Promise<void> {
     if (shuttingDown) throw new Error("Pre-review assessor is shutting down");
     current = { number, startedAt: deps.now() };
+    const source = deps.source();
     controller = new AbortController();
     try {
       const evidence = await deps.gatherEvidence(number);
       const markdown = await deps.runModel(await deps.buildPrompt(evidence), controller.signal);
       if (shuttingDown) throw new Error("Pre-review assessor is shutting down");
-      await deps.save({ number, markdown, prUpdatedAt: evidence.updatedAt, source: deps.source });
+      await deps.save({ number, markdown, prUpdatedAt: evidence.updatedAt, source });
       completed += 1;
       failedUntil.delete(number);
       deps.logger?.info("pre-review-assessor", "assessed", { number });
@@ -186,7 +187,7 @@ export function createPreReviewAssessor(deps: PreReviewAssessorDeps): PreReviewA
       return serialize(() => assessOne(number));
     },
     status() {
-      return { enabled: deps.enabled && !stopped, source: deps.source, current, pending, completed, lastError };
+      return { enabled: deps.enabled && !stopped, source: deps.source(), current, pending, completed, lastError };
     },
     async stop() {
       stopped = true;

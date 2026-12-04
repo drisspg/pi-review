@@ -17,7 +17,7 @@ function harness(overrides: Partial<PreReviewAssessorDeps> = {}) {
   let maxConcurrent = 0;
   const deps: PreReviewAssessorDeps = {
     enabled: true,
-    source: "Astra",
+    source: () => "Astra",
     listCandidates: async () => candidates,
     gatherEvidence: async (number) => evidence(number),
     buildPrompt: async (item) => `prompt ${item.number}`,

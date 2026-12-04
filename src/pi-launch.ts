@@ -116,6 +116,22 @@ export function piModelArgs(cwd = process.cwd(), agentDir = getAgentDir(), local
   return ["--provider", provider, "--model", model];
 }
 
+/** Short display name for a model id: its last all-letter word (`gemini-4-neon` -> "Neon"), else the id. */
+export function modelDisplayName(id: string): string {
+  const family = id.split("-").reverse().find((part) => /^[a-z]+$/i.test(part));
+  return family == null ? id : family[0].toUpperCase() + family.slice(1);
+}
+
+/** Display name of the model that `piModelArgs` pins; "Pi" when Pi picks its own default or settings are unreadable. */
+export function piModelLabel(cwd = process.cwd(), agentDir = getAgentDir(), local = readPiReviewLocalConfig()): string {
+  try {
+    const args = piModelArgs(cwd, agentDir, local);
+    return args.length === 0 ? "Pi" : modelDisplayName(args[3]);
+  } catch {
+    return "Pi";
+  }
+}
+
 /** Pi Review's machine-local thinking override applies to every agent and terminal. */
 export function piThinkingLevel(fallback: string, local = readPiReviewLocalConfig()): string {
   return local.thinkingLevel ?? fallback;

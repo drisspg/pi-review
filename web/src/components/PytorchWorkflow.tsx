@@ -102,7 +102,7 @@ const CHAT_STARTERS: Record<"pre-review" | "review", string[]> = {
  * read-only evidence, the saved suggestion, and this thread; a changed verdict can be saved
  * as the row's suggestion with one click.
  */
-function PrChat({ pr, kind, onSuggestionSaved }: { pr: PytorchQueuePr; kind: "pre-review" | "review"; onSuggestionSaved: () => void }) {
+function PrChat({ pr, kind, model, onSuggestionSaved }: { pr: PytorchQueuePr; kind: "pre-review" | "review"; model: string; onSuggestionSaved: () => void }) {
   const [thread, setThread] = useState<ChatTurn[] | null>(null);
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
@@ -135,7 +135,7 @@ function PrChat({ pr, kind, onSuggestionSaved }: { pr: PytorchQueuePr; kind: "pr
 
   async function saveSuggestion(turn: ChatTurn): Promise<void> {
     try {
-      await api("/api/pytorch/pre-review/assessment", { method: "POST", body: JSON.stringify({ number: pr.number, markdown: turn.text, source: "Astra (chat)", prUpdatedAt: pr.updatedAt }) });
+      await api("/api/pytorch/pre-review/assessment", { method: "POST", body: JSON.stringify({ number: pr.number, markdown: turn.text, source: `${model} (chat)`, prUpdatedAt: pr.updatedAt }) });
       setSaved(turn.at);
       logUsage("pytorch:chat-save-suggestion");
       onSuggestionSaved();
@@ -155,7 +155,7 @@ function PrChat({ pr, kind, onSuggestionSaved }: { pr: PytorchQueuePr; kind: "pr
         {turn.role === "user" ? <p>{turn.text}</p> : <MarkdownText text={turn.text} fileLinks={{ prUrl: pr.url }} />}
         {turn.role === "assistant" && kind === "pre-review" && /Recommendation:\s*\**\s*(Accept|Back to draft|Close)\b/i.test(turn.text) && <Button variant="muted" disabled={saved === turn.at} onClick={() => void saveSuggestion(turn)}>{saved === turn.at ? "Saved as suggestion" : "Use as suggestion"}</Button>}
       </li>)}</ol>}
-    {asking && <p className="muted pt-chat-thinking">Astra is thinking…</p>}
+    {asking && <p className="muted pt-chat-thinking">{model} is thinking…</p>}
     {error != null && <p className="inbox-error" role="alert">{error}</p>}
     <form className="pt-chat-form" onSubmit={(event) => { event.preventDefault(); void ask(question); }}>
       <textarea ref={inputRef} rows={1} className="pt-chat-input" value={question} placeholder={kind === "pre-review" ? "Ask about the suggestion or the PR…" : "Ask about the PR…"} aria-label="Question" disabled={asking} onChange={(event) => setQuestion(event.target.value)} onInput={(event) => autoGrowTextarea(event.currentTarget)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void ask(question); } }} />
@@ -385,7 +385,7 @@ export function PytorchQueuesPanel({ openPr }: { openPr: (url: string) => Promis
         {!compact && kind === "pre-review" && <div className="pt-row-issues"><LinkedIssues pr={pr} /></div>}
         {!compact && kind === "pre-review" && pr.bodyExcerpt.length > 0 && <button type="button" className={`pt-excerpt${open ? " open" : ""}`} aria-expanded={open} onClick={() => setExpanded((current) => { const next = new Set(current); if (next.has(pr.number)) next.delete(pr.number); else next.add(pr.number); return next; })}>{pr.bodyExcerpt}</button>}
         {!compact && kind === "pre-review" && pr.bodyExcerpt.length === 0 && <span className="pt-excerpt-empty">No description — the guide allows rejecting at pre-review for that.</span>}
-        {chatOpen.has(pr.number) && <PrChat pr={pr} kind={kind} onSuggestionSaved={() => void load(false)} />}
+        {chatOpen.has(pr.number) && <PrChat pr={pr} kind={kind} model={data?.model ?? "Pi"} onSuggestionSaved={() => void load(false)} />}
       </div>
       <div className="pt-row-actions">
         {kind === "pre-review" && <>

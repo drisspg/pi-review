@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 
-import { piLaunch, piModelArgs, piThinkingLevel, readPiLauncherCommand, readPiReviewLocalConfig } from "../../src/pi-launch.js";
+import { modelDisplayName, piLaunch, piModelArgs, piModelLabel, piThinkingLevel, readPiLauncherCommand, readPiReviewLocalConfig } from "../../src/pi-launch.js";
 
 test("Pi launch preserves the authenticated wrapper and removes parent session identity", () => {
   const env = { PI_BIN: "/user/pi-work", SHELL: "/bin/zsh", PI_SESSION_ID: "parent", PI_SESSION_FILE: "/parent.jsonl", PI_BINARY_OVERRIDE: "/fork", PATH: ["/repo/node_modules/.bin", "/user/bin"].join(delimiter) };
@@ -20,6 +20,13 @@ test("Pi launch preserves the authenticated wrapper and removes parent session i
   assert.equal(piLaunch(args, env, "/local/pi").command, "/local/pi");
   assert.equal(piLaunch(args, {}, "~/bin/pi").command, join(homedir(), "bin/pi"));
   assert.equal(piLaunch(args, { ...env, PI_REVIEW_PI_COMMAND: "/explicit/pi" }, "/local/pi").command, "/explicit/pi");
+});
+
+test("model display names use the model's family word", () => {
+  assert.equal(modelDisplayName("gemini-4-neon"), "Neon");
+  assert.equal(modelDisplayName("gpt-6.2-astra"), "Astra");
+  assert.equal(modelDisplayName("claude-opus-5-5"), "Opus");
+  assert.equal(modelDisplayName("o3"), "o3");
 });
 
 test("Pi launch never evaluates shell syntax or starts interactive shell helpers", () => {
@@ -64,10 +71,13 @@ test("Pi model selection follows global settings, ignores PR settings, and fails
     await writeFile(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "anthropic", defaultModel: "claude-fable-5-1" }));
     assert.deepEqual(piModelArgs(cwd, agentDir, {}), ["--provider", "anthropic", "--model", "claude-fable-5-1"]);
     assert.deepEqual(piModelArgs(cwd, agentDir, local), ["--provider", "openai", "--model", "gpt-6-astra"]);
+    assert.equal(piModelLabel(cwd, agentDir, { model: { provider: "google", id: "gemini-4-neon" } }), "Neon", "the label names the model the runs actually use");
+    assert.equal(piModelLabel(cwd, agentDir, {}), "Fable", "falls back to the global default like piModelArgs");
     await writeFile(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "openai" }));
     assert.throws(() => piModelArgs(cwd, agentDir, {}), /both defaultProvider and defaultModel/);
     await writeFile(join(agentDir, "settings.json"), "invalid json");
     assert.throws(() => piModelArgs(cwd, agentDir, {}), /Cannot read Pi settings/);
+    assert.equal(piModelLabel(cwd, agentDir, {}), "Pi", "a status label never throws");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

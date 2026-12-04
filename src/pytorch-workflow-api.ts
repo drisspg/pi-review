@@ -181,6 +181,8 @@ export type PytorchWorkflowDeps = {
   listIssueNotifications: () => Promise<InboxItem[]>;
   /** Background assessor state, if one is wired; read per response. */
   assessorStatus?: () => PytorchAssessorStatus | null;
+  /** Display name of the checkout-free model behind suggestions and row chats; read per response. */
+  modelLabel?: () => string;
   /** Called after each queue refresh so a background assessor can pick up new PRs. */
   onQueuesRefreshed?: () => void;
   /** Run one checkout-free assessment now (serialized with the background assessor). */
@@ -385,6 +387,7 @@ export function createPytorchWorkflowApi(deps: PytorchWorkflowDeps): PytorchWork
       }),
       issueNotifications,
       assessor: deps.assessorStatus?.() ?? null,
+      model: deps.modelLabel?.() ?? "Pi",
       warnings: snapshot?.warnings ?? [],
     };
   }

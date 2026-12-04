@@ -21,7 +21,7 @@ import { gpuWorkspaceCreateResponse, gpuWorkspaceDeleteResponse, gpuWorkspaceExe
 import { createInboxApi, type InboxSnapshot } from "./inbox-api.js";
 import { createPreReviewAssessor, formatPreReviewEvidence } from "./pre-review-assessor.js";
 import { createPreReviewChat } from "./pre-review-chat.js";
-import { piLaunch, piModelArgs, piThinkingLevel, readPiReviewLocalConfig } from "./pi-launch.js";
+import { piLaunch, piModelArgs, piModelLabel, piThinkingLevel, readPiReviewLocalConfig } from "./pi-launch.js";
 import { createPytorchWorkflowApi, PYTORCH_REPO, type PytorchStore } from "./pytorch-workflow-api.js";
 import { createGitInterdiff } from "./interdiff-git.js";
 import { createMissingPatchRecovery } from "./missing-patches.js";
@@ -182,6 +182,7 @@ const pytorchWorkflowApi = createPytorchWorkflowApi({
   listRecentPullRequests,
   listIssueNotifications: async () => (await inboxApi.inbox()).pytorchIssues,
   assessorStatus: () => preReviewAssessor.status(),
+  modelLabel: () => piModelLabel(),
   onQueuesRefreshed: () => preReviewAssessor.poke(),
   assessNow: (number) => preReviewAssessor.assessNow(number),
   onAction: ({ action, number, title, url }) => { void activityApi.recordAction({ action, prKey: `github.com/${PYTORCH_REPO}#${number}`, title, url }).catch((error: unknown) => logger.warn("activity", "could not record action", { error: error instanceof Error ? error.message : String(error) })); },
@@ -225,11 +226,10 @@ function runPreReviewModel(prompt: string, signal: AbortSignal, systemPrompt = P
   });
 }
 
-const preReviewModelId = readPiReviewLocalConfig().model?.id ?? null;
 const preReviewAssessor = createPreReviewAssessor({
   // Like the on-open warmups, test/probe servers must never start real model runs.
   enabled: process.env.PI_REVIEW_DISABLE_AUTO_REVIEWS !== "1" && process.env.PI_REVIEW_PRE_REVIEW_ASSESSOR !== "0",
-  source: preReviewModelId != null && /astra/i.test(preReviewModelId) ? "Astra" : preReviewModelId ?? "Pi",
+  source: () => piModelLabel(),
   listCandidates: () => pytorchWorkflowApi.assessmentCandidates(),
   gatherEvidence: (number) => defaultGitHubClient.fetchPreReviewEvidence({ host: "github.com", owner: "pytorch", repo: "pytorch", number }),
   buildPrompt: async (evidence) => (await reviewPromptApi.build({ mode: "pytorch-pre-review", prKey: `github.com/${PYTORCH_REPO}#${evidence.number}`, prTitle: evidence.title, author: evidence.author ?? undefined, body: evidence.body, labels: evidence.labels, linkedIssues: evidence.linkedIssues, evidence: formatPreReviewEvidence(evidence) })).prompt,

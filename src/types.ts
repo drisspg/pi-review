@@ -447,6 +447,8 @@ export type PytorchQueuesResponse = {
   /** Live pytorch/pytorch issue notifications from the inbox snapshot (not part of the cached queue snapshot). */
   issueNotifications: InboxItem[];
   assessor: PytorchAssessorStatus | null;
+  /** Display name of the checkout-free model behind suggestions and row chats, e.g. "Neon". */
+  model: string;
   warnings: string[];
 };
 
