@@ -182,7 +182,6 @@ const pytorchWorkflowApi = createPytorchWorkflowApi({
   listRecentPullRequests,
   listIssueNotifications: async () => (await inboxApi.inbox()).pytorchIssues,
   assessorStatus: () => preReviewAssessor.status(),
-  modelLabel: () => piModelLabel(),
   onQueuesRefreshed: () => preReviewAssessor.poke(),
   assessNow: (number) => preReviewAssessor.assessNow(number),
   onAction: ({ action, number, title, url }) => { void activityApi.recordAction({ action, prKey: `github.com/${PYTORCH_REPO}#${number}`, title, url }).catch((error: unknown) => logger.warn("activity", "could not record action", { error: error instanceof Error ? error.message : String(error) })); },
@@ -241,6 +240,7 @@ const preReviewAssessor = createPreReviewAssessor({
 const preReviewChat = createPreReviewChat({
   gatherEvidence: (number) => defaultGitHubClient.fetchPreReviewEvidence({ host: "github.com", owner: "pytorch", repo: "pytorch", number }),
   runModel: (prompt, signal) => runPreReviewModel(prompt, signal, PRE_REVIEW_CHAT_SYSTEM_PROMPT),
+  modelLabel: () => piModelLabel(),
   readAssessment: (number) => pytorchWorkflowApi.readAssessment(number),
   readThread: (number) => pytorchWorkflowApi.readChat(number),
   writeThread: (number, turns) => pytorchWorkflowApi.writeChat(number, turns),

@@ -1,4 +1,5 @@
 import { summarizeGhError } from "./gh-error.js";
+import type { ChatTurn } from "./pre-review-chat.js";
 import type { InboxItem, PullRequestRef, PytorchAssessmentView, PytorchAssessorStatus, PytorchPreReviewAssessment, PytorchPreReviewRecommendation, PytorchIssueSnapshot, PytorchPullSnapshot, PytorchQueueIssue, PytorchQueuePr, PytorchQueuesResponse, PytorchSearchResult, PytorchStageInfo, StoredPullRequest } from "./types.js";
 
 /**
@@ -162,7 +163,7 @@ export type PytorchStore = {
   /** PRs the viewer kicked out of their queues (number -> hiddenAt); they return on newer PR activity. */
   hidden?: Record<string, string>;
   /** Inline pre-review chat threads keyed by PR number. */
-  chats?: Record<string, Array<{ role: "user" | "assistant"; text: string; at: string }>>;
+  chats?: Record<string, ChatTurn[]>;
 };
 
 export type PytorchWorkflowDeps = {
@@ -181,8 +182,6 @@ export type PytorchWorkflowDeps = {
   listIssueNotifications: () => Promise<InboxItem[]>;
   /** Background assessor state, if one is wired; read per response. */
   assessorStatus?: () => PytorchAssessorStatus | null;
-  /** Display name of the checkout-free model behind suggestions and row chats; read per response. */
-  modelLabel?: () => string;
   /** Called after each queue refresh so a background assessor can pick up new PRs. */
   onQueuesRefreshed?: () => void;
   /** Run one checkout-free assessment now (serialized with the background assessor). */
@@ -387,7 +386,6 @@ export function createPytorchWorkflowApi(deps: PytorchWorkflowDeps): PytorchWork
       }),
       issueNotifications,
       assessor: deps.assessorStatus?.() ?? null,
-      model: deps.modelLabel?.() ?? "Pi",
       warnings: snapshot?.warnings ?? [],
     };
   }

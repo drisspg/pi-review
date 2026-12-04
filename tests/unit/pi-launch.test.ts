@@ -27,6 +27,8 @@ test("model display names use the model's family word", () => {
   assert.equal(modelDisplayName("gpt-6.2-astra"), "Astra");
   assert.equal(modelDisplayName("claude-opus-5-5"), "Opus");
   assert.equal(modelDisplayName("o3"), "o3");
+  assert.equal(modelDisplayName("gpt-4o"), "gpt-4o", "a vendor prefix alone is not a family name");
+  assert.equal(modelDisplayName("gemini-3-pro-preview"), "gemini-3-pro-preview", "qualifiers are not family names");
 });
 
 test("Pi launch never evaluates shell syntax or starts interactive shell helpers", () => {
@@ -78,6 +80,15 @@ test("Pi model selection follows global settings, ignores PR settings, and fails
     await writeFile(join(agentDir, "settings.json"), "invalid json");
     assert.throws(() => piModelArgs(cwd, agentDir, {}), /Cannot read Pi settings/);
     assert.equal(piModelLabel(cwd, agentDir, {}), "Pi", "a status label never throws");
+    const previous = process.env.PI_REVIEW_LOCAL_CONFIG;
+    process.env.PI_REVIEW_LOCAL_CONFIG = localConfig;
+    try {
+      await writeFile(localConfig, "{ truncated");
+      assert.equal(piModelLabel(cwd, agentDir), "Pi", "nor does a half-written local config");
+    } finally {
+      if (previous === undefined) delete process.env.PI_REVIEW_LOCAL_CONFIG;
+      else process.env.PI_REVIEW_LOCAL_CONFIG = previous;
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

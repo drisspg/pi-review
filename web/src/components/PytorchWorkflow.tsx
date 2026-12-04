@@ -90,7 +90,7 @@ function AssessmentSummary({ assessment }: { assessment: PytorchAssessment }) {
   </details>;
 }
 
-type ChatTurn = { role: "user" | "assistant"; text: string; at: string };
+type ChatTurn = { role: "user" | "assistant"; text: string; at: string; model?: string };
 
 const CHAT_STARTERS: Record<"pre-review" | "review", string[]> = {
   "pre-review": ["Why this recommendation?", "What would change your mind?", "Quick high-level review of the diff"],
@@ -135,7 +135,7 @@ function PrChat({ pr, kind, model, onSuggestionSaved }: { pr: PytorchQueuePr; ki
 
   async function saveSuggestion(turn: ChatTurn): Promise<void> {
     try {
-      await api("/api/pytorch/pre-review/assessment", { method: "POST", body: JSON.stringify({ number: pr.number, markdown: turn.text, source: `${model} (chat)`, prUpdatedAt: pr.updatedAt }) });
+      await api("/api/pytorch/pre-review/assessment", { method: "POST", body: JSON.stringify({ number: pr.number, markdown: turn.text, source: `${turn.model ?? "AI"} (chat)`, prUpdatedAt: pr.updatedAt }) });
       setSaved(turn.at);
       logUsage("pytorch:chat-save-suggestion");
       onSuggestionSaved();
@@ -385,7 +385,7 @@ export function PytorchQueuesPanel({ openPr }: { openPr: (url: string) => Promis
         {!compact && kind === "pre-review" && <div className="pt-row-issues"><LinkedIssues pr={pr} /></div>}
         {!compact && kind === "pre-review" && pr.bodyExcerpt.length > 0 && <button type="button" className={`pt-excerpt${open ? " open" : ""}`} aria-expanded={open} onClick={() => setExpanded((current) => { const next = new Set(current); if (next.has(pr.number)) next.delete(pr.number); else next.add(pr.number); return next; })}>{pr.bodyExcerpt}</button>}
         {!compact && kind === "pre-review" && pr.bodyExcerpt.length === 0 && <span className="pt-excerpt-empty">No description — the guide allows rejecting at pre-review for that.</span>}
-        {chatOpen.has(pr.number) && <PrChat pr={pr} kind={kind} model={data?.model ?? "Pi"} onSuggestionSaved={() => void load(false)} />}
+        {chatOpen.has(pr.number) && <PrChat pr={pr} kind={kind} model={data?.assessor?.source ?? "Pi"} onSuggestionSaved={() => void load(false)} />}
       </div>
       <div className="pt-row-actions">
         {kind === "pre-review" && <>

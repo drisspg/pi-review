@@ -129,9 +129,9 @@ export function createPreReviewAssessor(deps: PreReviewAssessorDeps): PreReviewA
   async function assessOne(number: number): Promise<void> {
     if (shuttingDown) throw new Error("Pre-review assessor is shutting down");
     current = { number, startedAt: deps.now() };
-    const source = deps.source();
     controller = new AbortController();
     try {
+      const source = deps.source();
       const evidence = await deps.gatherEvidence(number);
       const markdown = await deps.runModel(await deps.buildPrompt(evidence), controller.signal);
       if (shuttingDown) throw new Error("Pre-review assessor is shutting down");

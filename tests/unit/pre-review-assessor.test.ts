@@ -65,6 +65,17 @@ test("walks owed pre-reviews top first, one at a time, saving advisory suggestio
   assert.equal(h.timers.length, 1, "caught up: one idle recheck stays scheduled");
 });
 
+test("each suggestion is labeled with the model configured when its run started", async () => {
+  let label = "Astra";
+  const h = harness({ source: () => label });
+  h.assessor.start();
+  await h.fire();
+  label = "Neon";
+  await h.fire();
+  assert.deepEqual(h.saved.map((item) => item.source), ["Astra", "Neon"]);
+  assert.equal(h.assessor.status().source, "Neon");
+});
+
 test("a failing PR is reported, skipped until its retry window, and does not block the rest", async () => {
   let fail = true;
   const h = harness({ gatherEvidence: async (number) => {

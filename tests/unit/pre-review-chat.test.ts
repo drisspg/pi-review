@@ -15,6 +15,7 @@ function harness(overrides: Partial<PreReviewChatDeps> = {}) {
   const deps: PreReviewChatDeps = {
     gatherEvidence: async () => { evidenceReads += 1; return evidence; },
     runModel: async (prompt) => { prompts.push(prompt); return `answer ${prompts.length}`; },
+    modelLabel: () => "Neon",
     readAssessment: async () => assessment,
     readThread: async (number) => threads.get(number) ?? [],
     writeThread: async (number, turns) => { threads.set(number, turns); },
@@ -28,7 +29,7 @@ test("a chat turn grounds the model in the saved verdict, evidence, and thread, 
   const h = harness();
   const first = await h.chat.ask({ number: 7, question: "Why close?" });
   assert.equal(first.answer, "answer 1");
-  assert.deepEqual(first.thread.map((turn) => [turn.role, turn.text]), [["user", "Why close?"], ["assistant", "answer 1"]]);
+  assert.deepEqual(first.thread.map((turn) => [turn.role, turn.text, turn.model]), [["user", "Why close?", undefined], ["assistant", "answer 1", "Neon"]], "each answer records the model that wrote it");
   assert.match(h.prompts[0], /Astra recommended: Close\nWhy: Linked issue already fixed\./);
   assert.match(h.prompts[0], /#9 bug \(CLOSED/);
   assert.match(h.prompts[0], /```diff\n@@ -1 \+1 @@/);

@@ -7,11 +7,14 @@ import type { PytorchPreReviewAssessment, PytorchPreReviewEvidence } from "./typ
  * (description, conversation, linked issue, size-capped diff), the saved assessment, and the
  * thread so far; no checkout, no GitHub writes. Threads persist per PR.
  */
-export type ChatTurn = { role: "user" | "assistant"; text: string; at: string };
+/** `model`: display name of the model that wrote an assistant turn (absent on older turns). */
+export type ChatTurn = { role: "user" | "assistant"; text: string; at: string; model?: string };
 
 export type PreReviewChatDeps = {
   gatherEvidence: (number: number) => Promise<PytorchPreReviewEvidence>;
   runModel: (prompt: string, signal: AbortSignal) => Promise<string>;
+  /** Display name of the model `runModel` launches, recorded on each answer. */
+  modelLabel: () => string;
   readAssessment: (number: number) => Promise<PytorchPreReviewAssessment | null>;
   readThread: (number: number) => Promise<ChatTurn[]>;
   writeThread: (number: number, turns: ChatTurn[]) => Promise<void>;
@@ -93,8 +96,9 @@ export function createPreReviewChat(deps: PreReviewChatDeps): PreReviewChat {
       try {
         const [evidence, assessment, history] = await Promise.all([evidenceFor(number), deps.readAssessment(number), deps.readThread(number)]);
         const asked: ChatTurn = { role: "user", text: question, at: deps.now() };
+        const model = deps.modelLabel();
         const answer = (await deps.runModel(preReviewChatPrompt(evidence, assessment, history, question), controller.signal)).trim();
-        const thread = [...history, asked, { role: "assistant" as const, text: answer, at: deps.now() }];
+        const thread = [...history, asked, { role: "assistant" as const, text: answer, at: deps.now(), model }];
         await deps.writeThread(number, thread);
         return { number, answer, thread };
       } finally {
