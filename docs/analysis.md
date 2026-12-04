@@ -21,7 +21,7 @@ The old `/api/pi/review` and `/api/pi/focus-review` job routes have been replace
 6. Streaming commentary is separate from the settled final assistant answer. Successful SDK retries do not inherit an earlier attempt's failure.
 7. New findings start unreviewed. A nearby old location is not evidence that the reviewer already handled a new concern.
 
-`REVIEW_PAIR_VERSION` in `src/analysis-types.ts` controls General/Focus freshness; `ANALYSIS_VERSION` covers guide and overview. Increment the applicable version when previously successful artifacts need regeneration. Legacy saved artifacts without provenance are regenerated on the next automatic analysis.
+`REVIEW_PAIR_VERSION` in `src/analysis-types.ts` controls General/Focus freshness; `ANALYSIS_VERSION` covers the guide and `OVERVIEW_VERSION` the overview page. Increment the applicable version when previously successful artifacts need regeneration. Legacy saved artifacts without provenance are regenerated on the next automatic analysis.
 
 ## Validation
 

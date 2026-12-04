@@ -25,14 +25,15 @@ test("review prompt API builds code walk prompts with flow-dag purpose", async (
   const result = await api().build({ mode: "code-walk", prKey: "pr", prTitle: "Title", files });
 
   assert.equal(result.purpose, "flow-dag");
-  assert.match(result.prompt, /Show me what's going on in PR pr, as a show-me HTML page that explains it visually/);
+  assert.match(result.prompt, /Show me what's going on in PR pr and why, as a show-me HTML page/);
   assert.match(result.prompt, /frontier-editorial/);
-  assert.match(result.prompt, /Wording: plain and direct, like engineering notes/);
-  for (const section of ["1. How you call it", "2. Call path", "3. Tensor contract", "4. What is supported and why", "5. The mechanism: one or two interactive figures"]) assert.ok(result.prompt.includes(section), section);
-  assert.match(result.prompt, /never merge cells across rows/);
-  assert.match(result.prompt, /a slider or step control/);
+  assert.match(result.prompt, /lead of two or three plain sentences under the title that carries the motivation/);
+  assert.match(result.prompt, /Size the page to the change. A small fix gets one or two figures; a large feature at most four/);
+  assert.match(result.prompt, /these extras count toward the figure limit/);
+  assert.match(result.prompt, /Static by default/);
+  assert.match(result.prompt, /about 150 words for a small change and 300 for a large one/);
   assert.match(result.prompt, /never a boxed badge/);
-  assert.match(result.prompt, /No change map, file list or reviewer-notes section/);
+  assert.match(result.prompt, /No provenance footer, call-path inventory, tensor table, change map, file list or reviewer-notes section/);
   assert.match(result.prompt, /data-ref="path\/to\/file.py:123"/);
   assert.match(result.prompt, /:root\[data-theme="dark"\]/);
   assert.match(result.prompt, /Return only the HTML document/);

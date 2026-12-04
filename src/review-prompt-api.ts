@@ -172,29 +172,24 @@ function codeWalkPrompt(payload: Record<string, unknown>): ReviewPromptResponse 
   const diffSummary = statusPatchSummary(promptFiles(payload));
   return {
     purpose: "flow-dag",
-    prompt: `Show me what's going on in PR ${prKey}, as a show-me HTML page that explains it visually. This is a visual orientation, not a findings report. Read the show-me skill's HTML route and the frontier-editorial style before building, and ground every figure in the real change.
+    prompt: `Show me what's going on in PR ${prKey} and why, as a show-me HTML page a reviewer can take in at a glance. This is a visual orientation, not a findings report or a reference sheet. Read the show-me skill's HTML route and the frontier-editorial style before building, and ground every figure in the real change.
 
-The reader wants to understand how this code is used and invoked, what changes for its users, and how the new flow works. Explain it the way the show-me skill would to a colleague who will review the code: concrete, with real identifiers, shapes and dtypes. Keep every diagram, table and flow the change needs; cut words, not content.
+Open with a lead of two or three plain sentences under the title that carries the motivation: who hits what problem without this PR, or what they cannot do, what the PR changes, and why that shape works. The figures then show the mechanism; do not restate the problem in them.
 
-Wording: plain and direct, like engineering notes. State facts in short sentences. No flowery or promotional phrasing, no throat-clearing ("this PR introduces…", "it's worth noting"), no hedging, and never repeat in prose what a diagram or table already shows. Prefer a label, arrow or table cell to a sentence.
+Size the page to the change. A small fix gets one or two figures; a large feature at most four. Each figure has a short bold heading that states its point, a diagram built from the PR's real identifiers, shapes and numbers (a before/after path, a decision with yes/no branches, a data flow, a memory span with the bad element marked), and at most three sentences that walk the diagram in order. Draw the mechanism; never put sentences in boxes.
 
-Open with a lead under the title: two or three sentences on the problem, what the PR changes, and why.
+Words are the cost: keep visible prose, including table cells and snippet captions, to about 150 words for a small change and 300 for a large one, outside diagram labels. Plain and direct; no throat-clearing, hedging, or prose that repeats a diagram.
 
-Then these sections, as numbered figures, skipping any that do not apply:
-1. How you call it: the user-facing call before and after the PR as short code (signature, defaults, new arguments or behavior), with one sentence on what a caller must do differently, if anything.
-2. Call path: from that entry point down to the kernels, as a diagram of the actual functions and dispatch decisions (which backend, which condition picks it), each node a file:line chip.
-3. Tensor contract: a table with one row per tensor on the changed path, inputs first, then outputs, then internal buffers: name, shape with named dimensions, dtype, layout or memory format, device, and who allocates it, plus a column marking new, changed or unchanged. Fill every cell; never merge cells across rows.
-4. What is supported and why: the support matrix (GPU architecture, dtypes, sizes or alignment, modes) and the fallback for everything else, with the reason for each limit taken from the code, in a few words.
-5. The mechanism: one or two interactive figures of the core algorithm on one concrete example. Let the reader drive the input that matters (a slider or step control for a position, size or step; a toggle between cases or between base and HEAD) and update the diagram and a live readout of the result as it changes, so they can test their understanding. Each figure has a walkthrough of two to four plain sentences that follows it in order.
+Leave out what does not carry the point; these extras count toward the figure limit. A before/after call snippet only when the signature, defaults or what a caller must write changes. A support or fallback table, at most six rows of a few words each, only when the PR adds or moves limits. Static by default: skip the show-me route's entrance, replay and live-readout sections, and add a control (a step control or a base/HEAD toggle) only when stepping through makes the mechanism clearer. No provenance footer, call-path inventory, tensor table, change map, file list or reviewer-notes section.
 
-Only file:line chips look clickable: mark "new" with plain colored text, never a boxed badge or button-like shape.
+Apart from real controls, only file:line chips look clickable: mark "new" with plain colored text, never a boxed badge or button-like shape.
 
-Put each file:line where it matters, as a small mono chip: <a data-ref="path/to/file.py:123">file.py:123</a>, which the review app opens in the editor. Label illustrative values as illustrative. No change map, file list or reviewer-notes section.
+Put each file:line where it matters, as a small mono chip: <a data-ref="path/to/file.py:123">file.py:123</a>, which the review app opens in the editor. Label illustrative values as illustrative.
 
 Page contract:
 - One self-contained document starting with <!doctype html>: inline <style> and <script> only, no network requests (no CDN scripts or fonts; use "IBM Plex Sans", "IBM Plex Mono" with system fallbacks).
 - Frontier-editorial tokens as CSS custom properties for both themes, switched on :root[data-theme="dark"] and :root[data-theme="light"]; the app sets the attribute. Transparent or paper background, no shadows or gradients, semantic green/amber/red.
-- Fit a review pane about 1000px wide without horizontal scrolling. Interaction belongs in the mechanism figures and wherever else it helps the reader learn the flow; support the keyboard and prefers-reduced-motion.
+- Fit a review pane about 1000px wide without horizontal scrolling. Any interaction supports the keyboard and prefers-reduced-motion.
 
 Return only the HTML document. Do not create files, open a browser, or mention your process.
 
