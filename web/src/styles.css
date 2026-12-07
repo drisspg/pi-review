@@ -7931,6 +7931,7 @@ summary:has(.disclosure-chevron)::-webkit-details-marker {
   color: var(--muted);
   font-size: 0.72rem;
   line-height: 1.35;
+  white-space: pre-line;
 }
 
 .schematic-card-ref {
@@ -7999,10 +8000,10 @@ summary:has(.disclosure-chevron)::-webkit-details-marker {
 }
 
 .schematic-legend li {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  column-gap: var(--space-2);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(50%);
+  column-gap: var(--space-3);
+  align-items: baseline;
   border-bottom: 1px solid var(--border-soft);
   overflow-wrap: anywhere;
 }

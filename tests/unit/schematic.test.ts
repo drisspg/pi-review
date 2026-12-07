@@ -23,6 +23,18 @@ test("parses a full schematic block", () => {
   assert.deepEqual(schematic.edges, [{ from: "apply_cp", to: "forward", label: "wires", kind: "data" }]);
 });
 
+test("a multi-line label keeps its first line as the title and the rest as detail", () => {
+  const schematic = parseSchematic(JSON.stringify({
+    nodes: [
+      { id: "a", label: "TableKernel (WarpSpecialized)\n1 raw role, PDL" },
+      { id: "b", label: "SplitPlan\nsmem: cut", detail: "128 threads" },
+    ],
+    edges: [{ from: "a", to: "b" }],
+  }));
+
+  assert.deepEqual(schematic.nodes.map((node) => [node.label, node.detail]), [["TableKernel (WarpSpecialized)", "1 raw role, PDL"], ["SplitPlan", "smem: cut\n128 threads"]]);
+});
+
 test("coerces unknown kinds and directions to defaults", () => {
   const schematic = parseSchematic(JSON.stringify({
     direction: "diagonal",

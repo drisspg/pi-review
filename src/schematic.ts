@@ -77,10 +77,13 @@ export function parseSchematic(code: string, mode: "display" | "review" = "displ
     const kind = record.kind;
     const group = optionalText(record, "group");
     if (mode === "review" && group != null && !groupIds.has(group)) throw new Error(`Unknown group "${group}"`);
+    // Models often write "Title\ndetail" in one label; the first line is the card title.
+    const [label, ...rest] = requiredText(record, "label", `nodes[${index}]`).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const detail = [rest.join("\n"), optionalText(record, "detail")].filter(Boolean).join("\n");
     nodes.push({
       id,
-      label: requiredText(record, "label", `nodes[${index}]`),
-      detail: optionalText(record, "detail"),
+      label,
+      detail: detail || undefined,
       ref: optionalText(record, "ref"),
       kind: NODE_KINDS.includes(kind as SchematicNodeKind) ? (kind as SchematicNodeKind) : "core",
       group: group != null && groupIds.has(group) ? group : undefined,

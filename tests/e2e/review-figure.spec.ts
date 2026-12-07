@@ -32,6 +32,56 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/pr/checks", route => route.fulfill({ json: { checks: { total: 0, success: 0, failure: 0, pending: 0, neutral: 0, failures: [] } } }));
 });
 
+// A real verdict diagram (attention-gym#1069): two-line labels and a three-way fan-out sharing one edge label.
+const fanOut = "```schematic\n" + JSON.stringify({ "nodes": [ {"id": "base", "label": "TableKernel (WarpSpecialized)\n1 raw role, PDL, no cluster, checked="}, {"id": "plan", "label": "SplitPlan (128t)\nsmem: cut"}, {"id": "scan", "label": "SplitScan (128t)\nchannel / scalar scan"}, {"id": "walk", "label": "SplitWalk (256t)\nOneShot(3d)+PdlWait; smem: partial, warmup, pre"}, {"id": "prologue", "label": "TablePrologue (1024t)\noffset check, tail_rows; smem: key, idx, spread"}, {"id": "work", "label": "WorkTable\norder_body / emit_chunk_rows"}, {"id": "chain", "label": "ChainTables\npiece_table + order / emit; +warp_main/summary"} ], "edges": [ {"from": "base", "to": "plan", "label": "launch_split_table"}, {"from": "base", "to": "scan", "label": "launch_split_table"}, {"from": "base", "to": "walk", "label": "launch_split_table"}, {"from": "base", "to": "prologue", "label": "shared prologue"}, {"from": "prologue", "to": "work", "label": "launch_work_table"}, {"from": "prologue", "to": "chain", "label": "launch_chain_tables"} ] }) + "\n```";
+
+test("a wide fan-out verdict diagram fits its canvas, leaves the wheel to the page, and lists connections briefly", async ({ page }, testInfo) => {
+  const verdictReview = { ...aiReview, answer: `Ready to land.\n\n${fanOut}\n\nOne non-blocking gap.` };
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.routeWebSocket("**/api/pi/terminal*", () => {});
+  await page.route("**/api/pr/open", route => route.fulfill({ json: { ...review, aiReview: verdictReview, aiReviews: [verdictReview] } }));
+  await page.goto(`/#/review?pr=${encodeURIComponent(url)}`);
+  await page.getByRole("button", { name: /^Pi review/ }).click();
+  const figure = page.locator(".general-review").getByRole("figure");
+  await expect(figure.locator(".react-flow:not(.schematic-measuring)")).toBeVisible();
+  const canvas = figure.locator(".schematic-canvas");
+  await page.waitForTimeout(300);
+  await figure.screenshot({ path: testInfo.outputPath("fan-out.png") });
+
+  // A label's first line is the card title; the rest reads as its detail.
+  const root = figure.locator(".schematic-card").filter({ hasText: "TableKernel" });
+  await expect(root.locator(".schematic-card-label")).toHaveText("TableKernel (WarpSpecialized)");
+  await expect(root.locator(".schematic-card-detail")).toHaveText("1 raw role, PDL, no cluster, checked=");
+
+  // Every card sits inside the canvas, and the canvas is not mostly empty.
+  const frame = (await canvas.boundingBox())!;
+  const cards = await figure.locator(".schematic-card").evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON() as DOMRect));
+  for (const card of cards) {
+    expect(card.left).toBeGreaterThanOrEqual(frame.x - 1);
+    expect(card.right).toBeLessThanOrEqual(frame.x + frame.width + 1);
+  }
+  const top = Math.min(...cards.map(card => card.top));
+  const bottom = Math.max(...cards.map(card => card.bottom));
+  expect(bottom - top).toBeGreaterThan(frame.height * 0.5);
+
+  // Wheeling over the diagram scrolls the review: the diagram neither moves nor swallows the event.
+  const viewport = figure.locator(".react-flow__viewport");
+  const before = await viewport.evaluate(el => el.style.transform);
+  await page.evaluate(() => window.addEventListener("wheel", event => { (window as unknown as { wheelPrevented: boolean }).wheelPrevented = event.defaultPrevented; }, { passive: true }));
+  await page.mouse.move(frame.x + frame.width / 2, frame.y + frame.height / 2);
+  await page.mouse.wheel(0, 300);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { wheelPrevented?: boolean }).wheelPrevented)).toBe(false);
+  expect(await viewport.evaluate(el => el.style.transform)).toBe(before);
+
+  // Too small for edge labels in this panel: the legend names each connection once, by card title.
+  await expect(figure.getByRole("list", { name: "Connections" }).getByRole("listitem")).toHaveText([
+    "TableKernel (WarpSpecialized) → SplitPlan (128t), SplitScan (128t), SplitWalk (256t)launch_split_table",
+    "TableKernel (WarpSpecialized) → TablePrologue (1024t)shared prologue",
+    "TablePrologue (1024t) → WorkTablelaunch_work_table",
+    "TablePrologue (1024t) → ChainTableslaunch_chain_tables",
+  ]);
+});
+
 test("inline findings use the available diff width and stack in source order in a narrow diff", async ({ page }, testInfo) => {
   const explanation = "A value survives in the base kernel but rounds to zero on HEAD.";
   const check = "Compare the replay output with the full computation.";
@@ -79,7 +129,7 @@ test("draws worker-to-range assignments in both focus views and the verdict, and
   await expect(verdict.locator(".react-flow__edge-path[marker-end]")).toHaveCount(4);
   const legend = verdict.getByRole("list", { name: "Connections" });
   await expect(legend.getByRole("listitem")).toHaveText([
-    "Base row assignment → Forward state4 blocks · rows [0, 64)", "Base row assignment → Reverse state4 blocks · rows [0, 64)",
+    "Base row assignment → Forward state, Reverse state4 blocks · rows [0, 64)",
     "PR: warpdrive row assignment → Forward stateall 8 blocks", "PR: warpdrive row assignment → Reverse state0 blocks",
   ]);
   await expect(verdict.locator(".react-flow__edge-text").first()).toBeHidden();
