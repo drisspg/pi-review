@@ -82,6 +82,28 @@ test("a wide fan-out verdict diagram fits its canvas, leaves the wheel to the pa
   ]);
 });
 
+test("flowchart labels fit their boxes even when the surrounding markdown uses a wider font", async ({ page }) => {
+  const text = "Lead.\n\n### 1. Flow\n\n```mermaid\nflowchart TD\n  a[validate_decode_inputs<br/>attn_gym::gdn_recurrent_decode<br/>FP32 or BF16 pool, 1D state_indices] --> b{has_initial_state is None?}\n  b -- no --> c[ValueError: unsupported combination of inputs]\n```\n";
+  const explain = { ...record, id: "explain", answer: text, provenance: { runId: "explain", version: 1, model: "fixture", thinkingLevel: "medium" } };
+  await page.routeWebSocket("**/api/pi/terminal*", () => {});
+  await page.route("**/api/pr/open", route => route.fulfill({ json: { ...review, explain } }));
+  await page.route("**/api/analysis/start", async route => {
+    const input = route.request().postDataJSON();
+    const run = { id: `run-${input.kind}`, prKey: input.prKey, headSha: input.headSha, kind: input.kind, startedAt: "now" };
+    if (input.kind === "explain") return route.fulfill({ json: { run: { ...run, status: "complete", result: { kind: "explain", record: explain } } } });
+    return route.fulfill({ json: { run: { ...run, status: "invalid", error: "Not part of this test." } } });
+  });
+  await page.goto(`/#/review?pr=${encodeURIComponent(url)}`);
+  // Stand-in for an app font (Mona Sans) wider than the body font Mermaid measures labels with.
+  await page.addStyleTag({ content: ".markdown { font-family: 'Courier New', monospace !important; }" });
+  await page.getByRole("button", { name: "Guide" }).click();
+  await expect(page.locator(".mermaid-rendered svg")).toBeVisible();
+  const overflow = await page.locator(".mermaid-rendered").evaluate((root) => [...root.querySelectorAll(".node foreignObject")]
+    .map((box) => (box.firstElementChild as HTMLElement).scrollWidth - Number(box.getAttribute("width"))));
+  expect(overflow.length).toBeGreaterThan(0);
+  for (const extra of overflow) expect(extra).toBeLessThanOrEqual(1);
+});
+
 test("inline findings use the available diff width and stack in source order in a narrow diff", async ({ page }, testInfo) => {
   const explanation = "A value survives in the base kernel but rounds to zero on HEAD.";
   const check = "Compare the replay output with the full computation.";

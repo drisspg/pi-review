@@ -150,7 +150,9 @@ export function Mermaid({ code }: { code: string }) {
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: "strict",
-          fontFamily: "inherit",
+          // Mermaid measures labels in a scratch node under <body>; "inherit" would then draw them in
+          // the surrounding markdown's font (e.g. Mona Sans), which is wider and clips the boxes.
+          fontFamily: getComputedStyle(document.body).fontFamily,
           theme: "base",
           themeVariables: mermaidThemeVariables(),
           flowchart: { curve: "basis" },
