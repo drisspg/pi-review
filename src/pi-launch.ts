@@ -91,9 +91,9 @@ export function piLaunch(args: string[], env: NodeJS.ProcessEnv = process.env, l
 
 /**
  * Background analysis purposes that use `reviewModel`: the paired review (its verification and
- * synthesis prompts run under these purposes too) and the overview page (`flow-dag`).
+ * synthesis prompts run under these purposes too), the overview page (`flow-dag`) and its text explanation.
  */
-const REVIEW_MODEL_PURPOSES: ReadonlySet<string> = new Set<Extract<AnalysisKind, "main-review" | "focus-review"> | "flow-dag">(["main-review", "focus-review", "flow-dag"]);
+const REVIEW_MODEL_PURPOSES: ReadonlySet<string> = new Set<Extract<AnalysisKind, "main-review" | "focus-review" | "explain"> | "flow-dag">(["main-review", "focus-review", "flow-dag", "explain"]);
 
 /** Acceptable models in preference order: the Pi Review list, else the single global default (empty = Pi decides). */
 export function piModelCandidates(cwd = process.cwd(), purpose?: string, agentDir = getAgentDir(), local = readPiReviewLocalConfig()): PiModelRef[] {

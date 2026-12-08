@@ -29,6 +29,7 @@ import { focusReviewHasNoFindings, focusReviewIsInconclusive, parseFocusAreas, s
 import { AnalysisError, runAnalysis, sameReviewPair } from "./lib/analysis";
 import type { AnalysisKind, AnalysisResult } from "../../src/analysis-types";
 import { isOverviewHtml } from "../../src/overview-html";
+
 import { parseGuideChapters, type GuideChapter } from "./lib/guide";
 import { languageForPath } from "./lib/highlight";
 import { newId, prUrlFromKey, relativeTime, shortSha } from "./lib/pr";
@@ -39,6 +40,9 @@ import "@primer/primitives/dist/css/functional/themes/dark.css";
 import "@primer/primitives/dist/css/functional/themes/dark-dimmed.css";
 import "@primer/primitives/dist/css/functional/themes/light.css";
 import "./styles.css";
+
+/** Which overview format the reviewer reads (Text or Visual); also picks the one warmed on open. */
+const OVERVIEW_FORMAT_KEY = "pi-review-overview-format";
 
 type DiffViewMode = "unified" | "split";
 
@@ -337,6 +341,7 @@ function cacheAnalysisResult(current: OpenResponse, result: AnalysisResult): Ope
     }
     case "guide-review": return { ...current, guideReview: result.record };
     case "code-walk": return { ...current, overview: result.record };
+    case "explain": return { ...current, explain: result.record };
   }
 }
 
@@ -424,6 +429,7 @@ function App() {
   useEffect(() => { document.title = tabTitle; }, [tabTitle]);
   const [reviewMode, setReviewMode] = useState<"guide" | "diff">("diff");
   const [overview, setOverview] = useState<FlowDag>({ running: false, text: "", error: null });
+  const [explain, setExplain] = useState<FlowDag>({ running: false, text: "", error: null });
   const [openFiles, setOpenFiles] = useState<Record<string, boolean>>({});
   const [diffViewMode, setDiffViewMode] = useState<DiffViewMode>("unified");
   const [expandedNeighborRows, setExpandedNeighborRows] = useState<Record<string, DiffRow[]>>({});
@@ -616,6 +622,10 @@ function App() {
     setOverview({ running: false, text: record?.answer ?? "", error: null });
   }
 
+  function showExplainRecord(record: GuideReviewRecord | null | undefined) {
+    setExplain({ running: false, text: record?.answer ?? "", error: null });
+  }
+
   function showGuideReviewRecord(record: GuideReviewRecord | null | undefined) {
     setGuideReview({ running: false, text: record?.answer ?? "" });
   }
@@ -661,6 +671,7 @@ function App() {
     showFocusScanRecord(data.focusScan);
     showGuideReviewRecord(data.guideReview);
     showOverviewRecord(data.overview);
+    showExplainRecord(data.explain);
     setReviewMode("diff");
     setGpuWorkspaceOpen(false);
   }
@@ -763,6 +774,7 @@ function App() {
       showFocusScanRecord(data.focusScan);
       showGuideReviewRecord(data.guideReview);
       showOverviewRecord(data.overview);
+      showExplainRecord(data.explain);
       void runAutomaticPiReviews(data);
       await Promise.all([refreshHistory(), refreshLogs()]);
     } catch (err) {
@@ -1007,7 +1019,9 @@ function App() {
   /** The backend decides freshness and joins existing work, including after navigation/reload. */
   async function runAutomaticPiReviews(nextReview: OpenResponse) {
     if (!(await autoReviewsEnabled())) return;
-    await Promise.all((['main-review', 'guide-review', 'code-walk'] as const).map((kind) => runAnalysisFor(nextReview, kind, false)));
+    // Warm only the overview format the reviewer reads; the other builds when its tab is opened.
+    const overviewKind = localStorage.getItem(OVERVIEW_FORMAT_KEY) === "visual" ? "code-walk" : "explain";
+    await Promise.all((['main-review', 'guide-review', overviewKind] as const).map((kind) => runAnalysisFor(nextReview, kind, false)));
   }
 
   async function runAiReview() {
@@ -1022,8 +1036,13 @@ function App() {
     if (review != null && !guideReview.running) await runAnalysisFor(review, "guide-review", true);
   }
 
-  async function runOverview() {
-    if (review != null && !overview.running) await runAnalysisFor(review, "code-walk", true);
+  /** Unforced, the server reuses a current saved artifact and rebuilds a stale or missing one. */
+  async function runOverview(force = true) {
+    if (review != null && !overview.running) await runAnalysisFor(review, "code-walk", force);
+  }
+
+  async function runExplain(force = true) {
+    if (review != null && !explain.running) await runAnalysisFor(review, "explain", force);
   }
 
   /** Render a run without owning its execution, result validation, or persistence. */
@@ -1045,6 +1064,7 @@ function App() {
           break;
         case "guide-review": setGuideReview((current) => ({ ...current, ...update })); break;
         case "code-walk": setOverview((current) => ({ ...current, ...update, error: null })); break;
+        case "explain": setExplain((current) => ({ ...current, ...update, error: null })); break;
       }
     };
     onActivity(activity);
@@ -1060,6 +1080,7 @@ function App() {
         case "main-review": showAiReviewRecord(result.record); break;
         case "guide-review": showGuideReviewRecord(result.record); break;
         case "code-walk": showOverviewRecord(result.record); break;
+        case "explain": showExplainRecord(result.record); break;
         case "focus-review":
           showFocusScanRecord(cached?.focusScan ?? result.record);
           // Background analysis must not mount an unsolicited terminal.
@@ -1080,6 +1101,7 @@ function App() {
           break;
         case "guide-review": setGuideReview({ running: false, text: `Guide generation failed: ${message}` }); break;
         case "code-walk": setOverview({ running: false, text: "", error: message }); break;
+        case "explain": setExplain({ running: false, text: "", error: message }); break;
       }
     }
   }
@@ -1231,7 +1253,7 @@ function App() {
       <ul>{checkoutDeleteFailures.map(({ prKey, message }) => <li key={prKey}><strong>{prKey}</strong>: {message}</li>)}</ul>
     </details><p>Saved reviews are unchanged. Local files or potentially unique commits still need preservation before these checkouts can be deleted.</p></Flash>}
     {error != null && <Flash variant="danger" className="error" role="alert">{error}{checkoutResetInput != null && <div className="checkout-reset-recovery"><span>Reset discards local code edits and ordinary untracked files. Saved reviews and ignored environments are kept.</span><Button disabled={busy} onClick={() => void openPr(checkoutResetInput, { resetCheckout: true })}>Reset checkout and open</Button></div>}</Flash>}
-    {busy && review == null ? <div className="loading-page"><svg className="loading-cog" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20a1 1 0 0 1-1-1v-1.07A7.002 7.002 0 0 1 5.07 12H4a1 1 0 1 1 0-2h1.07A7.002 7.002 0 0 1 11 4.07V3a1 1 0 1 1 2 0v1.07A7.002 7.002 0 0 1 18.93 10H20a1 1 0 1 1 0 2h-1.07A7.002 7.002 0 0 1 13 18.93V20a1 1 0 0 1-1 1Z" /><circle cx="12" cy="12" r="3" /></svg><p>Loading pull request…</p><Button variant="muted" onClick={cancelOpen}>Cancel</Button></div> : review == null ? <StartPage prs={prs} openPr={openPr} openActivity={() => setActivityOpen(true)} onPruned={applyPruneResult} deleteCheckouts={deleteCheckouts} deleting={deletingCheckouts} openInput={input} setOpenInput={setInput} busy={busy} /> : <ReviewPage review={review} reviewMode={reviewMode} setReviewMode={setReviewMode} overview={overview} runOverview={runOverview} saveGuideProgress={saveGuideProgress} openFiles={openFiles} setOpenFiles={setOpenFiles} diffViewMode={diffViewMode} setDiffViewMode={setDiffViewMode} expandedNeighborRows={expandedNeighborRows} expandNeighbor={expandNeighbor} threads={threads} setThreads={setThreads} setViewed={setViewed} drafts={drafts} setDrafts={setDrafts} editingDraftId={editingDraftId} setEditingDraftId={setEditingDraftId} sideWidth={sideWidth} setSideWidth={setSideWidth} dragSelection={dragSelection} beginDrag={beginDrag} updateDrag={updateDrag} finishDrag={finishDrag} handleRowClick={handleRowClick} openPiThread={openPiThread} commentCollapseSignal={commentCollapseSignal} commentsCollapsed={commentsCollapsed} toggleAllComments={toggleAllComments} focusAreas={focusAreas} activeFocusAreaId={activeFocusAreaId} setActiveFocusAreaId={setActiveFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} piPanel={{ review: aiReview, aiReviewHistory: review.aiReviews, aiReviewId, showAiReviewRecord, runReview: runAiReview, copyFeedbackPrompt: copyReviewFeedbackPrompt, guideReview, runGuideReview, focusReview, focusScanHistory: review.focusScans, focusScanId, showFocusScanRecord, runFocusReview, viewedFocusIds: viewedFocusAreaIds, setViewedFocusIds: setViewedFocusAreaIds, saveFocusScan }} reviewEvent={reviewEvent} setReviewEvent={setReviewEvent} reviewBody={reviewBody} setReviewBody={setReviewBody} draftSaveStatus={draftSaveStatus} draftSaveError={draftSaveError} retryDraftSave={() => setDraftSaveRetry((retry) => retry + 1)} archiveReview={archiveReview} discardReview={discardReview} submitReview={submitReview} submitting={submitting} invalidDraftIds={invalidDraftIds} refreshGithubActivity={refreshGithubActivity} refreshingActivity={refreshingActivity} githubDrafts={{ review: githubDraftReview, loaded: githubDraftLoaded, loading: githubDraftLoading, moving: githubDraftMoving, error: githubDraftError, pull: pullGithubDraftReview, moveLocalDrafts: moveLocalDraftsToGithub, copyHandoff: copyGithubDraftHandoff }} barMenu={reviewBarMenu} goHome={goHome} />}    {diagnostics != null && !settingsOpen && <DiagnosticsModal diagnostics={diagnostics} aiReview={aiReview} focusReview={focusReview} focusAreaCount={focusAreas.length} refresh={loadDiagnostics} close={() => setDiagnostics(null)} />}
+    {busy && review == null ? <div className="loading-page"><svg className="loading-cog" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20a1 1 0 0 1-1-1v-1.07A7.002 7.002 0 0 1 5.07 12H4a1 1 0 1 1 0-2h1.07A7.002 7.002 0 0 1 11 4.07V3a1 1 0 1 1 2 0v1.07A7.002 7.002 0 0 1 18.93 10H20a1 1 0 1 1 0 2h-1.07A7.002 7.002 0 0 1 13 18.93V20a1 1 0 0 1-1 1Z" /><circle cx="12" cy="12" r="3" /></svg><p>Loading pull request…</p><Button variant="muted" onClick={cancelOpen}>Cancel</Button></div> : review == null ? <StartPage prs={prs} openPr={openPr} openActivity={() => setActivityOpen(true)} onPruned={applyPruneResult} deleteCheckouts={deleteCheckouts} deleting={deletingCheckouts} openInput={input} setOpenInput={setInput} busy={busy} /> : <ReviewPage review={review} reviewMode={reviewMode} setReviewMode={setReviewMode} overview={overview} runOverview={runOverview} explain={explain} runExplain={runExplain} saveGuideProgress={saveGuideProgress} openFiles={openFiles} setOpenFiles={setOpenFiles} diffViewMode={diffViewMode} setDiffViewMode={setDiffViewMode} expandedNeighborRows={expandedNeighborRows} expandNeighbor={expandNeighbor} threads={threads} setThreads={setThreads} setViewed={setViewed} drafts={drafts} setDrafts={setDrafts} editingDraftId={editingDraftId} setEditingDraftId={setEditingDraftId} sideWidth={sideWidth} setSideWidth={setSideWidth} dragSelection={dragSelection} beginDrag={beginDrag} updateDrag={updateDrag} finishDrag={finishDrag} handleRowClick={handleRowClick} openPiThread={openPiThread} commentCollapseSignal={commentCollapseSignal} commentsCollapsed={commentsCollapsed} toggleAllComments={toggleAllComments} focusAreas={focusAreas} activeFocusAreaId={activeFocusAreaId} setActiveFocusAreaId={setActiveFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} piPanel={{ review: aiReview, aiReviewHistory: review.aiReviews, aiReviewId, showAiReviewRecord, runReview: runAiReview, copyFeedbackPrompt: copyReviewFeedbackPrompt, guideReview, runGuideReview, focusReview, focusScanHistory: review.focusScans, focusScanId, showFocusScanRecord, runFocusReview, viewedFocusIds: viewedFocusAreaIds, setViewedFocusIds: setViewedFocusAreaIds, saveFocusScan }} reviewEvent={reviewEvent} setReviewEvent={setReviewEvent} reviewBody={reviewBody} setReviewBody={setReviewBody} draftSaveStatus={draftSaveStatus} draftSaveError={draftSaveError} retryDraftSave={() => setDraftSaveRetry((retry) => retry + 1)} archiveReview={archiveReview} discardReview={discardReview} submitReview={submitReview} submitting={submitting} invalidDraftIds={invalidDraftIds} refreshGithubActivity={refreshGithubActivity} refreshingActivity={refreshingActivity} githubDrafts={{ review: githubDraftReview, loaded: githubDraftLoaded, loading: githubDraftLoading, moving: githubDraftMoving, error: githubDraftError, pull: pullGithubDraftReview, moveLocalDrafts: moveLocalDraftsToGithub, copyHandoff: copyGithubDraftHandoff }} barMenu={reviewBarMenu} goHome={goHome} />}    {diagnostics != null && !settingsOpen && <DiagnosticsModal diagnostics={diagnostics} aiReview={aiReview} focusReview={focusReview} focusAreaCount={focusAreas.length} refresh={loadDiagnostics} close={() => setDiagnostics(null)} />}
     {review != null && settingsOpen && <PiSettingsModal prKey={review.pr.key} diagnostics={diagnostics} setDiagnostics={setDiagnostics} openDiagnostics={() => { setSettingsOpen(false); void loadDiagnostics(); }} close={() => setSettingsOpen(false)} />}
     {activityOpen && <ActivityModal close={() => setActivityOpen(false)} openPr={(url) => void openPr(url)} />}
     {memoryOpen && <ReviewMemoryModal memory={reviewMemory} loading={memoryLoading} distilling={memoryDistilling} refresh={() => void loadReviewMemory()} distill={() => void distillReviewMemory()} close={() => setMemoryOpen(false)} />}
@@ -1427,7 +1449,7 @@ function clampSidePanelWidth(width: number): number {
   return Math.min(maxSidePanelWidth(), Math.max(300, width));
 }
 
-function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { reviewMode: "guide" | "diff"; setReviewMode: (mode: "guide" | "diff") => void; overview: FlowDag; runOverview: () => Promise<void>; saveGuideProgress: (viewedIds: Record<string, boolean>) => void; piPanel: PiPanelProps; reviewEvent: "COMMENT" | "APPROVE" | "REQUEST_CHANGES"; setReviewEvent: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES") => void; reviewBody: string; setReviewBody: (body: string) => void; draftSaveStatus: "idle" | "saving" | "saved" | "error"; draftSaveError: string | null; retryDraftSave: () => void; archiveReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<boolean>; discardReview: () => Promise<boolean>; submitReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<boolean>; submitting: boolean; invalidDraftIds: Record<string, boolean>; refreshingActivity: boolean; githubDrafts: GitHubDraftControls; barMenu: ReactNode; goHome: () => void }) {
+function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { reviewMode: "guide" | "diff"; setReviewMode: (mode: "guide" | "diff") => void; overview: FlowDag; runOverview: (force?: boolean) => Promise<void>; explain: FlowDag; runExplain: (force?: boolean) => Promise<void>; saveGuideProgress: (viewedIds: Record<string, boolean>) => void; piPanel: PiPanelProps; reviewEvent: "COMMENT" | "APPROVE" | "REQUEST_CHANGES"; setReviewEvent: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES") => void; reviewBody: string; setReviewBody: (body: string) => void; draftSaveStatus: "idle" | "saving" | "saved" | "error"; draftSaveError: string | null; retryDraftSave: () => void; archiveReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<boolean>; discardReview: () => Promise<boolean>; submitReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<boolean>; submitting: boolean; invalidDraftIds: Record<string, boolean>; refreshingActivity: boolean; githubDrafts: GitHubDraftControls; barMenu: ReactNode; goHome: () => void }) {
   const diffViewLabel = props.diffViewMode === "unified" ? "Split view" : "Unified view";
   const reviewMode = props.reviewMode;
   const [viewedGuideIds, setViewedGuideIds] = useState<Record<string, boolean>>({});
@@ -1624,7 +1646,7 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
             {props.barMenu}
           </div>
         </div>
-        {reviewMode === "guide" ? <GuideReview review={props.review} chapters={guideChapters} viewedIds={viewedGuideIds} setViewedIds={setViewedGuideIds} guideReview={props.piPanel.guideReview} runGuideReview={props.piPanel.runGuideReview} overview={props.overview} runOverview={props.runOverview} onProgress={props.saveGuideProgress} onActivate={prepareGuideStep} renderDiff={renderGuideDiff} /> : <main className="files">
+        {reviewMode === "guide" ? <GuideReview review={props.review} chapters={guideChapters} viewedIds={viewedGuideIds} setViewedIds={setViewedGuideIds} guideReview={props.piPanel.guideReview} runGuideReview={props.piPanel.runGuideReview} overview={props.overview} runOverview={props.runOverview} explain={props.explain} runExplain={props.runExplain} onProgress={props.saveGuideProgress} onActivate={prepareGuideStep} renderDiff={renderGuideDiff} /> : <main className="files">
           <PrSummary pr={props.review.pr} />
           {interdiffError != null && <div className="interdiff-banner" role="status">
             <span>Couldn't compare against your last-reviewed commit {shortSha(sinceSha ?? "")} (it may have been force-pushed away) — showing all changes. {interdiffError}</span>
@@ -1730,7 +1752,7 @@ function PrSummary({ pr }: { pr: StoredPullRequest }) {
 function focusAreaLocation(area: Pick<FocusArea, "path" | "startLine" | "endLine">): string {  return `${area.path}:${area.startLine === area.endLine ? area.startLine : `${area.startLine}-${area.endLine}`}`;
 }
 
-function GuideReview({ review, chapters, viewedIds, setViewedIds, guideReview, runGuideReview, overview, runOverview, onProgress, onActivate, renderDiff }: { review: OpenResponse; chapters: GuideChapter[]; viewedIds: Record<string, boolean>; setViewedIds: React.Dispatch<React.SetStateAction<Record<string, boolean>>>; guideReview: FocusReview; runGuideReview: () => Promise<void>; overview: FlowDag; runOverview: () => Promise<void>; onProgress: (viewedIds: Record<string, boolean>) => void; onActivate: (step: FocusArea) => void; renderDiff: (step: FocusArea) => ReactNode }) {
+function GuideReview({ review, chapters, viewedIds, setViewedIds, guideReview, runGuideReview, overview, runOverview, explain, runExplain, onProgress, onActivate, renderDiff }: { review: OpenResponse; chapters: GuideChapter[]; viewedIds: Record<string, boolean>; setViewedIds: React.Dispatch<React.SetStateAction<Record<string, boolean>>>; guideReview: FocusReview; runGuideReview: () => Promise<void>; overview: FlowDag; runOverview: (force?: boolean) => Promise<void>; explain: FlowDag; runExplain: (force?: boolean) => Promise<void>; onProgress: (viewedIds: Record<string, boolean>) => void; onActivate: (step: FocusArea) => void; renderDiff: (step: FocusArea) => ReactNode }) {
   const walkthrough = useMemo(() => chapters.flatMap((chapter, chapterIndex) => chapter.steps.map((step) => ({ chapter, chapterIndex, step }))), [chapters]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Without a walkthrough the overview is all there is to show.
@@ -1743,6 +1765,10 @@ function GuideReview({ review, chapters, viewedIds, setViewedIds, guideReview, r
   const autoOverview = useRef(false);
   const [askingPi, setAskingPi] = useState(false);
   const overviewHtml = isOverviewHtml(overview.text);
+  // Text (a terminal-style explanation) or Visual (the overview page); the reviewer's pick sticks.
+  const [overviewFormat, setOverviewFormat] = useState<"text" | "visual">(() => localStorage.getItem(OVERVIEW_FORMAT_KEY) === "visual" ? "visual" : "text");
+  useEffect(() => { localStorage.setItem(OVERVIEW_FORMAT_KEY, overviewFormat); }, [overviewFormat]);
+  const showVisual = overviewFormat === "visual";
 
   useEffect(() => {
     if (walkthrough.length === 0) return;
@@ -1754,10 +1780,13 @@ function GuideReview({ review, chapters, viewedIds, setViewedIds, guideReview, r
     setSelectedId(started ? (walkthrough.find(({ step }) => !viewedIds[step.id]) ?? walkthrough[0]).step.id : "overview");
   }, [selectedId, viewedIds, walkthrough]);
 
-  // Build the overview on first visit; a markdown overview from before the page contract is rebuilt.
+  // Showing a format (or a new HEAD) asks the server for it unforced: a current saved artifact is
+  // reused, and a missing or stale one (older version, pre-page markdown overview) is rebuilt.
   useEffect(() => {
-    if (overviewSelected && !overviewHtml && !overview.running && overview.error == null) void runOverview();
-  }, [overviewSelected]);
+    if (!overviewSelected) return;
+    if (showVisual && !overview.running && overview.error == null) void runOverview(false);
+    if (!showVisual && !explain.running && explain.error == null) void runExplain(false);
+  }, [overviewSelected, showVisual, review.pr.headSha]);
 
   useEffect(() => {
     if (active == null) return;
@@ -1884,11 +1913,18 @@ function GuideReview({ review, chapters, viewedIds, setViewedIds, guideReview, r
         <header className="guide-stage-head guide-overview-head">
           <div><span className="guide-chapter-number">Overview</span><h3>What’s going on in this change</h3></div>
           <div className="guide-overview-actions">
-            {overviewHtml && !overview.running && <Button variant="muted" className="small-muted-button" onClick={() => openOverviewInTab(overview.text)}>Open in new tab</Button>}
-            <Button variant="muted" className="small-muted-button" onClick={() => void runOverview()} disabled={overview.running}>{overview.running ? "Building…" : overviewHtml ? "Refresh overview" : "Build overview"}</Button>
+            <div className="overview-format" role="tablist" aria-label="Overview format">
+              {(["text", "visual"] as const).map((format) => <button key={format} type="button" role="tab" aria-selected={overviewFormat === format} className={`side-tab${overviewFormat === format ? " active" : ""}`} onClick={() => setOverviewFormat(format)}>{format === "text" ? "Text" : "Visual"}</button>)}
+            </div>
+            {showVisual && overviewHtml && !overview.running && <Button variant="muted" className="small-muted-button" onClick={() => openOverviewInTab(overview.text)}>Open in new tab</Button>}
+            {showVisual
+              ? <Button variant="muted" className="small-muted-button" onClick={() => void runOverview()} disabled={overview.running}>{overview.running ? "Building…" : overviewHtml ? "Refresh overview" : "Build overview"}</Button>
+              : <Button variant="muted" className="small-muted-button" onClick={() => void runExplain()} disabled={explain.running}>{explain.running ? "Writing…" : explain.text ? "Refresh explanation" : "Explain"}</Button>}
           </div>
         </header>
-        {overview.error != null ? <Flash variant="danger">Overview failed: {overview.error}</Flash> : overview.running ? <div className="guide-overview-loading"><span className="spinner" /><p>Building a focused visual explanation of this PR…</p>{overview.activity != null && <AgentActivityLine activity={overview.activity} />}</div> : overviewHtml ? <OverviewPage html={overview.text} prUrl={review.pr.url} /> : null}
+        {showVisual
+          ? overview.error != null ? <Flash variant="danger">Overview failed: {overview.error}</Flash> : overview.running && !overviewHtml ? <div className="guide-overview-loading"><span className="spinner" /><p>Building a focused visual explanation of this PR…</p>{overview.activity != null && <AgentActivityLine activity={overview.activity} />}</div> : overviewHtml ? <OverviewPage html={overview.text} prUrl={review.pr.url} /> : null
+          : explain.error != null ? <Flash variant="danger">Explanation failed: {explain.error}</Flash> : explain.running && !explain.text ? <div className="guide-overview-loading"><span className="spinner" /><p>Explaining what this PR does…</p>{explain.activity != null && <AgentActivityLine activity={explain.activity} />}</div> : explain.text ? <div className="overview-text"><MarkdownText text={explain.text} fileLinks={{ prUrl: review.pr.url }} /></div> : null}
         <details className="overview-page-ask" onToggle={(event) => { if ((event.target as HTMLDetailsElement).open) setAskingPi(true); }}>
           <summary><span className="disclosure-chevron" aria-hidden="true">›</span><span className="kicker">Ask Pi about this change</span></summary>
           {askingPi && <InlinePiTerminal session={terminalSessionId("guide", "overview")} context={"You are orienting a reviewer in this pull request from its guide overview. Answer questions about structure and intent, investigate the change, and keep all work grounded in this PR's worktree."} />}

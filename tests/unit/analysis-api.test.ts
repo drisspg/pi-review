@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createAnalysisApi, type AnalysisApiDeps } from "../../src/analysis-api.js";
-import { OVERVIEW_VERSION, REVIEW_PAIR_VERSION, type AnalysisRun } from "../../src/analysis-types.js";
+import { EXPLAIN_VERSION, OVERVIEW_VERSION, REVIEW_PAIR_VERSION, type AnalysisRun } from "../../src/analysis-types.js";
 import { validateReviewDraftTarget, type ReviewDraftToolContext } from "../../src/review-draft-tool.js";
 
 const context: ReviewDraftToolContext = { headSha: "head", files: [{ filename: "Makefile", status: "modified", additions: 2, deletions: 0, changes: 2, patch: "@@ -1 +1,3 @@\n target:\n+\techo build\n+\techo done" }] };
@@ -21,7 +21,7 @@ function fixture(answer = "No focus areas found.") {
   const deps: AnalysisApiDeps = {
     contextForPr: () => current,
     listRecentPullRequests: async () => [],
-    listAiReviews: async () => [], listFocusScans: async () => [], listGuideReviews: async () => [], listOverviews: async () => [],
+    listAiReviews: async () => [], listFocusScans: async () => [], listGuideReviews: async () => [], listOverviews: async () => [], listExplains: async () => [],
     buildPrompt: async (payload) => { prompts.push(payload); return { prompt: String(payload.mode), purpose: String(payload.mode) }; },
     askPi: async (_pr, _prompt, mode) => mode === "review-verify" ? `Verification evidence\n## Focus areas\n${answer.replace(/^## Focus areas\s*\n/, "")}` : ["guide-review", "code-walk"].includes(mode) ? answer : mode === "review-synthesis" ? verdict : `${mode} result`,
     modelForRun: async () => ({ model: "openai-codex/gpt-6-astra", thinkingLevel: "medium" }),
@@ -32,6 +32,7 @@ function fixture(answer = "No focus areas found.") {
     },
     saveGuideReview: async (record) => { saved.push(record); return { ...record, id: "guide", createdAt: "now", updatedAt: "now" }; },
     saveOverview: async (record) => { saved.push(record); return { ...record, id: "overview", createdAt: "now", updatedAt: "now" }; },
+    saveExplain: async (record) => { saved.push(record); return { ...record, id: "explain", createdAt: "now", updatedAt: "now" }; },
   };
   return { deps, saved, prompts, setContext: (next: ReviewDraftToolContext | null) => { current = next; } };
 }
@@ -195,6 +196,27 @@ test("guide and overview contracts reject incomplete artifacts", async () => {
     assert.equal(run.status, "invalid");
     assert.equal(f.saved.length, 0);
   }
+});
+
+test("the text explanation saves the markdown answer on its own and is reused for the same head", async () => {
+  const text = "PR widens the tiles.\n\n### 1. Flow\n```mermaid\nflowchart TD\n  a --> b\n```";
+  const f = fixture(text);
+  const ask = f.deps.askPi;
+  f.deps.askPi = (pr, prompt, mode) => mode === "explain" ? Promise.resolve(text) : ask(pr, prompt, mode);
+  const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "explain" });
+  await settled(run);
+  assert.equal(run.status, "complete", run.error);
+  assert.equal(run.result?.kind, "explain");
+  assert.equal(run.result?.record.answer, text);
+  assert.equal(run.result?.record.provenance?.version, EXPLAIN_VERSION);
+  assert.equal(f.prompts[0].mode, "explain");
+
+  const reuse = fixture();
+  reuse.deps.listExplains = async () => [{ ...run.result!.record }];
+  reuse.deps.askPi = async () => { throw new Error("a current explanation is reused"); };
+  const { run: reused } = await createAnalysisApi(reuse.deps).start({ prKey: "pr", headSha: "head", kind: "explain" });
+  await settled(reused);
+  assert.equal(reused.result?.record.answer, text);
 });
 
 test("the overview saves only its HTML page, and a markdown overview from before is rebuilt", async () => {

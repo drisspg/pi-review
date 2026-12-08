@@ -18,7 +18,7 @@ const maxReviewMemoryDistillationRecords = 250;
 const maxReviewMemoryPromptPatchChars = 4_000;
 const maxReviewMemoryDistillationPatchChars = 12_000;
 
-const emptyState = (): AppState => ({ prs: [], fileReviews: [], draftReviews: [], focusScans: [], aiReviews: [], guideReviews: [], overviews: [], reviewMemory: [], reviewProfile: null });
+const emptyState = (): AppState => ({ prs: [], fileReviews: [], draftReviews: [], focusScans: [], aiReviews: [], guideReviews: [], overviews: [], explains: [], reviewMemory: [], reviewProfile: null });
 
 export type StateStorePaths = {
   statePath: string;
@@ -65,6 +65,8 @@ export type StateStore = {
   listGuideReviews: (prKey: string) => Promise<GuideReviewRecord[]>;
   listOverviews: (prKey: string) => Promise<GuideReviewRecord[]>;
   saveOverview: (record: Omit<GuideReviewRecord, "id" | "createdAt" | "updatedAt" | "stepStates">) => Promise<GuideReviewRecord>;
+  listExplains: (prKey: string) => Promise<GuideReviewRecord[]>;
+  saveExplain: (record: Omit<GuideReviewRecord, "id" | "createdAt" | "updatedAt" | "stepStates">) => Promise<GuideReviewRecord>;
   saveGuideReview: (review: Omit<GuideReviewRecord, "id" | "createdAt" | "updatedAt"> & Partial<Pick<GuideReviewRecord, "id" | "createdAt">>) => Promise<GuideReviewRecord>;
   saveReviewMemory: (record: Omit<ReviewMemoryRecord, "id" | "createdAt">) => Promise<ReviewMemoryRecord>;
   currentReviewMemoryPrompt: () => Promise<string>;
@@ -96,7 +98,7 @@ const defaultRuntime: StateStoreRuntime = {
 };
 
 function normalizeState(state: Partial<AppState>): AppState {
-  return { prs: state.prs ?? [], fileReviews: state.fileReviews ?? [], draftReviews: state.draftReviews ?? [], focusScans: state.focusScans ?? [], aiReviews: state.aiReviews ?? [], guideReviews: state.guideReviews ?? [], overviews: state.overviews ?? [], reviewMemory: state.reviewMemory ?? [], reviewProfile: state.reviewProfile ?? null };
+  return { prs: state.prs ?? [], fileReviews: state.fileReviews ?? [], draftReviews: state.draftReviews ?? [], focusScans: state.focusScans ?? [], aiReviews: state.aiReviews ?? [], guideReviews: state.guideReviews ?? [], overviews: state.overviews ?? [], explains: state.explains ?? [], reviewMemory: state.reviewMemory ?? [], reviewProfile: state.reviewProfile ?? null };
 }
 
 function reviewMemoryLocation(comment: ReviewMemoryRecord["comments"][number]): string {
@@ -474,24 +476,21 @@ export function createStateStore(runtime: StateStoreRuntime = defaultRuntime, pa
     });
   }
 
-  async function listOverviews(prKey: string): Promise<GuideReviewRecord[]> {
-    return (await readState()).overviews.filter((record) => record.prKey === prKey).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  /** The overview page and its text explanation: immutable records, newest first, capped per PR. */
+  function orientationStore(key: "overviews" | "explains") {
+    return {
+      list: async (prKey: string): Promise<GuideReviewRecord[]> => (await readState())[key].filter((record) => record.prKey === prKey).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      save: (record: Omit<GuideReviewRecord, "id" | "createdAt" | "updatedAt" | "stepStates">): Promise<GuideReviewRecord> => mutateState(async (state) => {
+        const now = runtime.now();
+        const next: GuideReviewRecord = { ...record, id: runtime.uuid(), createdAt: now, updatedAt: now };
+        state[key] = capRecordsPerPr([next, ...state[key]], maxGuideReviewsPerPr);
+        await writeState(state);
+        return next;
+      }),
+    };
   }
-
-  async function saveOverview(record: Omit<GuideReviewRecord, "id" | "createdAt" | "updatedAt" | "stepStates">): Promise<GuideReviewRecord> {
-    return mutateState(async (state) => {
-      const now = runtime.now();
-      const next: GuideReviewRecord = {
-        ...record,
-        id: runtime.uuid(),
-        createdAt: now,
-        updatedAt: now,
-      };
-      state.overviews = capRecordsPerPr([next, ...state.overviews.filter((stored) => stored.id !== next.id)], maxGuideReviewsPerPr);
-      await writeState(state);
-      return next;
-    });
-  }
+  const { list: listOverviews, save: saveOverview } = orientationStore("overviews");
+  const { list: listExplains, save: saveExplain } = orientationStore("explains");
 
   async function saveReviewMemory(record: Omit<ReviewMemoryRecord, "id" | "createdAt">): Promise<ReviewMemoryRecord> {
     return mutateState(async (state) => {
@@ -512,11 +511,12 @@ export function createStateStore(runtime: StateStoreRuntime = defaultRuntime, pa
       state.aiReviews = state.aiReviews.filter((review) => review.prKey !== prKey);
       state.guideReviews = state.guideReviews.filter((review) => review.prKey !== prKey);
       state.overviews = state.overviews.filter((review) => review.prKey !== prKey);
+      state.explains = state.explains.filter((review) => review.prKey !== prKey);
       await writeState(state);
     });
   }
 
-  return { readState, currentReviewMemoryDistillationSource, currentReviewProfile, listReviewMemoryRecords, listArchivedReviews, reviewMemoryStats, saveReviewProfile, listRecentPullRequests, upsertPullRequest, markPullRequestReviewed, listFileReviews, setFileViewed, getDraftReview, saveDraftReview, appendDraftReviewComment, updateDraftReviewComment, deleteDraftReviewComment, clearDraftReview, updateFocusScanProgress, updateGuideReviewProgress, listFocusScans, saveFocusScan, listAiReviews, saveAiReview, saveReviewPair, listGuideReviews, saveGuideReview, listOverviews, saveOverview, saveReviewMemory, currentReviewMemoryPrompt, removePullRequest };
+  return { readState, currentReviewMemoryDistillationSource, currentReviewProfile, listReviewMemoryRecords, listArchivedReviews, reviewMemoryStats, saveReviewProfile, listRecentPullRequests, upsertPullRequest, markPullRequestReviewed, listFileReviews, setFileViewed, getDraftReview, saveDraftReview, appendDraftReviewComment, updateDraftReviewComment, deleteDraftReviewComment, clearDraftReview, updateFocusScanProgress, updateGuideReviewProgress, listFocusScans, saveFocusScan, listAiReviews, saveAiReview, saveReviewPair, listGuideReviews, saveGuideReview, listOverviews, saveOverview, listExplains, saveExplain, saveReviewMemory, currentReviewMemoryPrompt, removePullRequest };
 }
 
 export const {
@@ -532,6 +532,7 @@ export const {
   listFocusScans,
   listGuideReviews,
   listOverviews,
+  listExplains,
   listRecentPullRequests,
   listReviewMemoryRecords,
   listArchivedReviews,
@@ -544,6 +545,7 @@ export const {
   saveFocusScan,
   saveGuideReview,
   saveOverview,
+  saveExplain,
   saveReviewMemory,
   saveReviewProfile,
   setFileViewed,

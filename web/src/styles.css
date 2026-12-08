@@ -1473,7 +1473,26 @@ body:has(.review-page) {
 
 .guide-overview-actions {
   display: flex;
+  align-items: center;
   gap: var(--space-2);
+}
+
+.overview-format {
+  display: flex;
+  margin-right: var(--space-2);
+}
+
+.overview-format .side-tab {
+  flex: 0 0 auto;
+  min-height: var(--control-h-sm);
+  padding: 0 var(--space-3);
+  font-size: var(--text-sm);
+}
+
+/* The text explanation reads like a terminal answer, kept to a comfortable reading width. */
+.overview-text {
+  max-width: 960px;
+  padding: var(--space-2) 0 var(--space-4);
 }
 
 /* The show-me page brings its own palette; the frame only gives it the pane. */

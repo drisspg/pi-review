@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Code, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
-import { ANALYSIS_VERSION, OVERVIEW_VERSION, REVIEW_PAIR_VERSION, sameReviewPair, type AnalysisKind, type AnalysisProvenance, type AnalysisResult, type AnalysisRun } from "./analysis-types.js";
+import { ANALYSIS_KINDS, ANALYSIS_VERSION, EXPLAIN_VERSION, OVERVIEW_VERSION, REVIEW_PAIR_VERSION, sameReviewPair, type AnalysisKind, type AnalysisProvenance, type AnalysisResult, type AnalysisRun } from "./analysis-types.js";
 import { focusReviewIsInconclusive, parseFocusAreas, publishedFocusSection, splitFocusFinding } from "./focus.js";
 import { parseGuideChapters } from "./guide.js";
 import { extractOverviewHtml } from "./overview-html.js";
@@ -21,6 +21,8 @@ export type AnalysisApiDeps = Pick<SavedAnalysisApiDeps, "saveGuideReview" | "sa
   listFocusScans: (prKey: string) => Promise<FocusScanRecord[]>;
   listGuideReviews: (prKey: string) => Promise<GuideReviewRecord[]>;
   listOverviews: (prKey: string) => Promise<GuideReviewRecord[]>;
+  listExplains: (prKey: string) => Promise<GuideReviewRecord[]>;
+  saveExplain: SavedAnalysisApiDeps["saveOverview"];
   buildPrompt: ReviewPromptApi["build"];
   askPi: (prKey: string, prompt: string, purpose: string, freshConversation?: boolean) => Promise<string>;
   modelForRun: (prKey: string, purpose: string) => Promise<{ model: string; thinkingLevel: string }>;
@@ -215,6 +217,7 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
       "focus-review": deps.listFocusScans,
       "guide-review": deps.listGuideReviews,
       "code-walk": deps.listOverviews,
+      "explain": deps.listExplains,
     }[kind])(prKey);
     return records.find((record) => record.headSha === headSha) ?? records[0];
   }
@@ -334,7 +337,7 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
   async function walkthrough(run: AnalysisRun, context: ReviewDraftToolContext, force: boolean) {
     const [previous, prs] = await Promise.all([previousRecord(run.kind, run.prKey, run.headSha), deps.listRecentPullRequests()]);
     assertCurrent(run, context);
-    const version = run.kind === "code-walk" ? OVERVIEW_VERSION : ANALYSIS_VERSION;
+    const version = run.kind === "code-walk" ? OVERVIEW_VERSION : run.kind === "explain" ? EXPLAIN_VERSION : ANALYSIS_VERSION;
     if (!force && currentArtifact(previous, run.headSha, version)) {
       run.result = resultFor(run.kind, previous, context);
       return;
@@ -350,6 +353,7 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
     const validated = resultFor(run.kind, { ...base, id: run.id, createdAt: run.startedAt, updatedAt: run.startedAt }, context);
     if (validated.kind === "guide-review") run.result = { ...validated, record: await deps.saveGuideReview(base) };
     else if (validated.kind === "code-walk") run.result = { ...validated, record: await deps.saveOverview(base) };
+    else if (validated.kind === "explain") run.result = { ...validated, record: await deps.saveExplain(base) };
   }
 
   function newRun(prKey: string, headSha: string, kind: AnalysisKind): AnalysisRun {
@@ -385,8 +389,9 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
   }
 
   async function start(payload: Record<string, unknown>): Promise<{ run: AnalysisRun }> {
-    const { prKey, headSha, kind } = payload;
-    if (typeof prKey !== "string" || typeof headSha !== "string" || (kind !== "main-review" && kind !== "focus-review" && kind !== "guide-review" && kind !== "code-walk")) throw new Error("Expected prKey, headSha, and analysis kind");
+    const { prKey, headSha } = payload;
+    const kind = payload.kind as AnalysisKind;
+    if (typeof prKey !== "string" || typeof headSha !== "string" || !ANALYSIS_KINDS.includes(kind)) throw new Error("Expected prKey, headSha, and analysis kind");
     const context = deps.contextForPr(prKey);
     if (context == null || context.headSha !== headSha) throw new Error("Open the current PR revision before starting analysis.");
     const existing = active.get(JSON.stringify([prKey, headSha, kind]));

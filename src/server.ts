@@ -46,7 +46,7 @@ import { createShutdownRequest } from "./server-shutdown.js";
 import { createShellApi } from "./shell-api.js";
 import { withTtlCache } from "./ttl-cache.js";
 import { createUsageApi, defaultUsageApiDeps, defaultUsageLogPath } from "./usage-api.js";
-import { appendDraftReviewComment, clearDraftReview, currentReviewMemoryDistillationSource, currentReviewMemoryPrompt, currentReviewProfile, getDraftReview, listAiReviews, listFileReviews, listFocusScans, listGuideReviews, listOverviews, listRecentPullRequests, listReviewMemoryRecords, listArchivedReviews, markPullRequestReviewed, removePullRequest, reviewMemoryStats, updateDraftReviewComment, deleteDraftReviewComment, saveAiReview, saveDraftReview, saveFocusScan, saveGuideReview, saveOverview, saveReviewPair, saveReviewMemory, saveReviewProfile, setFileViewed, updateFocusScanProgress, updateGuideReviewProgress, upsertPullRequest } from "./state.js";
+import { appendDraftReviewComment, clearDraftReview, currentReviewMemoryDistillationSource, currentReviewMemoryPrompt, currentReviewProfile, getDraftReview, listAiReviews, listFileReviews, listFocusScans, listGuideReviews, listOverviews, listExplains, listRecentPullRequests, listReviewMemoryRecords, listArchivedReviews, markPullRequestReviewed, removePullRequest, reviewMemoryStats, updateDraftReviewComment, deleteDraftReviewComment, saveAiReview, saveDraftReview, saveFocusScan, saveGuideReview, saveOverview, saveExplain, saveReviewPair, saveReviewMemory, saveReviewProfile, setFileViewed, updateFocusScanProgress, updateGuideReviewProgress, upsertPullRequest } from "./state.js";
 import { cleanupPrWorktree, deletePrWorktree, prefetchPrHead, preparePrWorktree, preservePublishedRevisions, repoDirForRef, worktreeDirForRef, withPrWorktree } from "./worktrees.js";
 import { createCheckoutPruneApi } from "./checkout-prune-api.js";
 import { createStackApi } from "./stack-api.js";
@@ -75,12 +75,12 @@ const cachedFetchCommitChecks = withTtlCache(fetchCommitChecks, (ref, sha) => `$
 const reviewPromptApi = createReviewPromptApi({ currentReviewMemoryPrompt });
 const analysisApi = createAnalysisApi({
   contextForPr: piSessionReviewContext,
-  listRecentPullRequests, listAiReviews, listFocusScans, listGuideReviews, listOverviews,
+  listRecentPullRequests, listAiReviews, listFocusScans, listGuideReviews, listOverviews, listExplains,
   buildPrompt: reviewPromptApi.build,
   askPi: (prKey, prompt, purpose, freshConversation) => askPi(prKey, prompt, purpose, undefined, undefined, freshConversation),
   modelForRun: piRunModel,
   activity: piActivity,
-  saveReviewPair, saveGuideReview, saveOverview,
+  saveReviewPair, saveGuideReview, saveOverview, saveExplain,
   record: (name, data) => usageApi.record("server", name, data),
 });
 const piTerminalManager = createPiTerminalManager({
@@ -275,6 +275,7 @@ const prApi = createPrApi(defaultPrApiDeps({
   listFocusScans,
   listGuideReviews,
   listOverviews,
+  listExplains,
   preparePrWorktree,
   prefetchPrHead,
   prewarmPiSession: process.env.PI_REVIEW_DISABLE_AUTO_REVIEWS === "1" ? () => undefined : prewarmPiSession,

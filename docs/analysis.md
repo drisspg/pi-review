@@ -1,10 +1,10 @@
 # Analysis lifecycle
 
-`src/analysis-api.ts` owns review, focus, guide, and overview runs. The browser requests an analysis; it does not construct its prompt or save the result. Native Pi terminals remain separate from SDK analyses.
+`src/analysis-api.ts` owns review, focus, guide, overview, and explanation runs. The browser requests an analysis; it does not construct its prompt or save the result. Native Pi terminals remain separate from SDK analyses.
 
 ## API
 
-- `POST /api/analysis/start`: `{ prKey, headSha, kind, force? }`. Kinds: `main-review`, `focus-review`, `guide-review`, `code-walk`. Returns `{ run }`. Concurrent requests for the same PR/HEAD/kind join one run, including forced refreshes. Without `force`, a saved, validated artifact for the current analysis version is reused.
+- `POST /api/analysis/start`: `{ prKey, headSha, kind, force? }`. Kinds: `main-review`, `focus-review`, `guide-review`, `code-walk` (the visual overview page), `explain` (its terminal-style markdown counterpart, stored separately). Returns `{ run }`. Concurrent requests for the same PR/HEAD/kind join one run, including forced refreshes. Without `force`, a saved, validated artifact for the current analysis version is reused.
 - `POST /api/analysis/status`: `{ runId }`. Returns `{ run }`, with activity while running and a typed result after persistence. Starting either review view runs the coordinated pair. Its completed response includes the requested `result` and the other view as `companion`; both have the same `provenance.reviewPairId`. Outcomes are `complete`, `failed`, `invalid`, or `cancelled`.
 - `POST /api/focus-scan/progress`: `{ prKey, id, areaStates }`.
 - `POST /api/guide-review/progress`: `{ prKey, id, stepStates }`.
@@ -21,7 +21,7 @@ The old `/api/pi/review` and `/api/pi/focus-review` job routes have been replace
 6. Streaming commentary is separate from the settled final assistant answer. Successful SDK retries do not inherit an earlier attempt's failure.
 7. New findings start unreviewed. A nearby old location is not evidence that the reviewer already handled a new concern.
 
-`REVIEW_PAIR_VERSION` in `src/analysis-types.ts` controls General/Focus freshness; `ANALYSIS_VERSION` covers the guide and `OVERVIEW_VERSION` the overview page. Increment the applicable version when previously successful artifacts need regeneration. Legacy saved artifacts without provenance are regenerated on the next automatic analysis.
+`REVIEW_PAIR_VERSION` in `src/analysis-types.ts` controls General/Focus freshness; `ANALYSIS_VERSION` covers the guide, `OVERVIEW_VERSION` the overview page and `EXPLAIN_VERSION` the text explanation. Increment the applicable version when previously successful artifacts need regeneration. Legacy saved artifacts without provenance are regenerated on the next automatic analysis.
 
 ## Validation
 

@@ -3,7 +3,7 @@ import { reviewVisualInstructions } from "./review-visual.js";
 import { reviewStandards } from "./pi-review-workspace.js";
 import { AI_DRAFT_FORMAT_GUIDELINE } from "./review-draft-actions.js";
 
-type ReviewPromptMode = "code-walk" | "guide-review" | "main-review" | "focus-review" | "review-verify" | "review-synthesis" | "test-pr" | "ai-chat" | "inline-chat" | "focus-chat" | "review-feedback" | "github-draft-handoff" | "pytorch-pre-review";
+type ReviewPromptMode = "code-walk" | "explain" | "guide-review" | "main-review" | "focus-review" | "review-verify" | "review-synthesis" | "test-pr" | "ai-chat" | "inline-chat" | "focus-chat" | "review-feedback" | "github-draft-handoff" | "pytorch-pre-review";
 
 type PromptFile = {
   additions?: number;
@@ -192,6 +192,28 @@ Page contract:
 - Fit a review pane about 1000px wide without horizontal scrolling. Any interaction supports the keyboard and prefers-reduced-motion.
 
 Return only the HTML document. Do not create files, open a browser, or mention your process.
+
+PR title: ${prTitle}
+
+${diffSummary}`,
+  };
+}
+
+/** The plain-text counterpart of the overview: what a reviewer gets by asking a Pi terminal "what is this PR doing?". */
+function explainPrompt(payload: Record<string, unknown>): ReviewPromptResponse {
+  const prKey = requiredString(payload, "prKey");
+  const prTitle = requiredString(payload, "prTitle");
+  const diffSummary = statusPatchSummary(promptFiles(payload));
+  return {
+    purpose: "explain",
+    prompt: `What is PR ${prKey} doing? Explain it to a reviewer the way the show-me skill's terminal route would (when the skill is available, read its SKILL.md and terminal.md unless already loaded): skip the preamble, keep prose brief, and pick the smallest view that makes each point clear. Read the code you cite in this worktree; ground every claim and number in the real change. This is an orientation, not a findings review.
+
+Return markdown only, in this shape:
+- One opening sentence or two: what the PR changes and why, then any side effects it fixes along the way.
+- Numbered \`###\` sections, only the ones the change needs, for example: the new flow (a Mermaid flowchart of the real decisions and branches, labeled with real conditions and values), why it works or why it is faster (a short \`diff\` or \`text\` block of the deciding condition or numbers before and after), the side effects or fixes that came with it (a short numbered list, each with its before/after), and the files touched (a shallow \`text\` file tree with a few-word comment per file).
+- Use real identifiers, shapes, dtypes and measured numbers from the PR; label estimates as estimates. Mermaid renders in the app; keep node labels short.
+
+No file list beyond the tree, no reviewer notes, no verdict.
 
 PR title: ${prTitle}
 
@@ -602,6 +624,8 @@ export function createReviewPromptApi(deps: ReviewPromptApiDeps): ReviewPromptAp
     switch (mode as ReviewPromptMode) {
       case "code-walk":
         return codeWalkPrompt(payload);
+      case "explain":
+        return explainPrompt(payload);
       case "guide-review":
         return guideReviewPrompt(payload);
       case "main-review":

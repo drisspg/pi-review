@@ -70,6 +70,8 @@ async function mockAnalysis(page: Page, kind: AnalysisKind, answer: string | (()
   await page.route("**/api/analysis/start", async (route) => {
     const input = route.request().postDataJSON() as { prKey: string; headSha: string; kind: AnalysisKind; force: boolean };
     if (input.kind !== kind) return route.fallback();
+    // Like the server, an unforced request reuses this head's artifact instead of generating again.
+    if (!input.force && run?.headSha === input.headSha) return route.fulfill({ json: { run } });
     const text = typeof answer === "function" ? answer() : answer;
     const endpoints = {
       "main-review": ["ai-review", "review"],
@@ -77,12 +79,17 @@ async function mockAnalysis(page: Page, kind: AnalysisKind, answer: string | (()
       "guide-review": ["guide-review", "guide"],
       "code-walk": ["overview", "overview"],
     } as const;
-    const [endpoint, field] = endpoints[kind];
-    const saved = await page.request.post(`/api/${endpoint}/save`, {
-      data: { prKey: input.prKey, headSha: input.headSha, answer: text, areaStates: {}, stepStates: {} },
-    });
-    expect(saved.ok()).toBe(true);
-    const record = (await saved.json())[field];
+    let record;
+    // The text explanation has no legacy save route; its record lives only in this run.
+    if (kind === "explain") record = { id: "mock-explain", prKey: input.prKey, headSha: input.headSha, answer: text, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    else {
+      const [endpoint, field] = endpoints[kind];
+      const saved = await page.request.post(`/api/${endpoint}/save`, {
+        data: { prKey: input.prKey, headSha: input.headSha, answer: text, areaStates: {}, stepStates: {} },
+      });
+      expect(saved.ok()).toBe(true);
+      record = (await saved.json())[field];
+    }
     const result: AnalysisResult = kind === "focus-review"
       ? { kind, record, areas: parseFocusAreas(text) }
       : kind === "guide-review" ? { kind, record, chapters: parseGuideChapters(text) } : { kind, record };
@@ -145,6 +152,8 @@ test.beforeEach(async ({ page }, testInfo) => {
   openedPr = null;
   // Terminal assertions read xterm's DOM rows; only the WebGL test keeps the default GPU renderer.
   if (!testInfo.title.includes("WebGL")) await page.addInitScript(() => localStorage.setItem("pi-review-terminal-renderer", "dom"));
+  // Guide tests exercise the visual overview page; the text explanation test switches format itself.
+  if (!testInfo.title.includes("Text tab")) await page.addInitScript(() => localStorage.setItem("pi-review-overview-format", "visual"));
   // Unexpected analysis must never escape to live Pi, including after a reload.
   await page.route("**/api/analysis/{start,status}", (route) => route.fulfill({ status: 500, json: { error: "Unmocked analysis request" } }));
   await page.goto("/");
@@ -1780,6 +1789,32 @@ test("shows the overview page even when the walkthrough could not be built", asy
   await expect(guide.frameLocator("iframe.overview-page-frame").getByRole("heading", { name: "1. Only the overview" })).toBeVisible();
   await expect(guide.getByRole("status").filter({ hasText: "missing or invalid review stops" })).toBeVisible();
   await expect(guide.getByRole("button", { name: "Build walkthrough" })).toBeEnabled();
+});
+
+test("the overview opens on the Text tab with a terminal-style explanation and remembers a switch to Visual", async ({ page }) => {
+  let explainRequests = 0;
+  await mockAnalysis(page, "explain", () => {
+    explainRequests += 1;
+    return "Widens the CPU micro-GEMM tiles so Q @ Kᵀ takes the faster kernel.\n\n### 1. Why it is faster\n\n```diff\n- BLOCK_M = 1  -> 24 * 1 > D is false\n+ BLOCK_M = 8  -> 24 * 8 > D is true\n```\n\n### 2. Files touched\n\n```text\ntorch/_inductor/codegen/\n`-- cpp_micro_gemm.py   # dispatch\n```";
+  });
+  await page.route("**/api/analysis/start", async (route) => {
+    const input = route.request().postDataJSON() as { kind: AnalysisKind };
+    if (input.kind === "guide-review") return route.fulfill({ json: { run: { id: "no-guide", kind: "guide-review", status: "invalid", error: "No walkthrough in this test.", startedAt: new Date().toISOString() } } });
+    return route.fallback();
+  });
+  await page.getByRole("button", { name: "Guide" }).click();
+  const guide = page.getByRole("main", { name: "Guided review" });
+  await expect(guide.getByRole("tab", { name: "Text" })).toHaveAttribute("aria-selected", "true");
+  await expect(guide.getByRole("heading", { name: "1. Why it is faster" })).toBeVisible();
+  await expect(guide.locator(".overview-text")).toContainText("BLOCK_M = 8");
+  await expect(guide.getByRole("button", { name: "Refresh explanation" })).toBeEnabled();
+  await expect(guide.locator("iframe.overview-page-frame")).toHaveCount(0);
+  expect(explainRequests).toBe(1);
+
+  await guide.getByRole("tab", { name: "Visual" }).click();
+  await page.getByRole("button", { name: "Diff" }).click();
+  await page.getByRole("button", { name: "Guide" }).click();
+  await expect(page.getByRole("main", { name: "Guided review" }).getByRole("tab", { name: "Visual" })).toHaveAttribute("aria-selected", "true");
 });
 
 test("runs a separate focus areas review and opens native focus terminals", async ({ page }) => {

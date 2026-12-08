@@ -42,6 +42,16 @@ test("review prompt API builds code walk prompts with flow-dag purpose", async (
   assert.match(result.prompt, /Status: modified, \+3\/-1/);
 });
 
+test("the explain prompt asks for a terminal-style markdown explanation grounded in the diff", async () => {
+  const result = await api().build({ mode: "explain", prKey: "pr", prTitle: "Title", files });
+  assert.equal(result.purpose, "explain");
+  assert.match(result.prompt, /What is PR pr doing\? Explain it to a reviewer the way the show-me skill's terminal route would/);
+  assert.match(result.prompt, /Return markdown only/);
+  assert.match(result.prompt, /Mermaid flowchart/);
+  assert.match(result.prompt, /PR title: Title/);
+  assert.match(result.prompt, /Status: modified, \+3\/-1/);
+});
+
 test("review prompt API builds conceptual guide walkthroughs", async () => {
   const result = await api().build({ mode: "guide-review", prKey: "pr", prTitle: "Title", files });
 

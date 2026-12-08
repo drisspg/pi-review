@@ -263,6 +263,7 @@ export type PullRequestReviewResponse = PullRequestReviewData & {
   aiReviews: AiReviewRecord[];
   guideReview: GuideReviewRecord | null;
   overview: GuideReviewRecord | null;
+  explain: GuideReviewRecord | null;
   worktreeDir?: string;
 };
 
@@ -274,6 +275,8 @@ export type AppState = {
   aiReviews: AiReviewRecord[];
   guideReviews: GuideReviewRecord[];
   overviews: GuideReviewRecord[];
+  /** Terminal-style text explanations of a PR, shown beside the overview page. */
+  explains: GuideReviewRecord[];
   reviewMemory: ReviewMemoryRecord[];
   reviewProfile: ReviewMemoryProfile | null;
 };

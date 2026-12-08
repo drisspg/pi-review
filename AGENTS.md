@@ -90,9 +90,11 @@ src/                    Node server (TypeScript, ESM, run via tsx)
 web/src/                React frontend (Vite)
   main.tsx              Almost all screens/components: App, AppToolbar, StartPage/PrCard,
                         ReviewPage, PrHeaderStrip, PrSummary, GuideReview (Review route rail +
-                        the Overview: a model-written show-me HTML page (code-walk, OVERVIEW_VERSION),
-                        shown even without a walkthrough and landed on until the walkthrough is
-                        under way; reviewed stops persist via guide stepStates),
+                        the Overview, with Text / Visual tabs (choice kept in localStorage): Text is a
+                        terminal-style markdown explanation (explain, EXPLAIN_VERSION, warmed on open),
+                        Visual a model-written show-me HTML page (code-walk, OVERVIEW_VERSION, built on
+                        first visit); shown even without a walkthrough and landed on until the
+                        walkthrough is under way; reviewed stops persist via guide stepStates),
                         FileNavigator, FileDiff/DiffRowView (files marked viewed-and-unchanged
                         start collapsed), ThreadBox, FocusAreaInline,
                         GitHubDraftReviewPanel, ReviewSummary, AiReviewPanel, and the modals

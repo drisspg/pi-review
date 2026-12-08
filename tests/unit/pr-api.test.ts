@@ -108,6 +108,10 @@ function fakeDeps() {
         calls.push(`overview:${prKey}`);
         return [{ ...guideReview, id: "overview" }];
       },
+      async listExplains(prKey: string) {
+        calls.push(`explain:${prKey}`);
+        return [{ ...guideReview, id: "explain" }];
+      },
       parsePullRequestRef(input: string) {
         calls.push(`parse:${input}`);
         return ref;
@@ -215,6 +219,7 @@ test("PR API explicit refresh resets the worktree, Pi context, and review respon
   assert.equal(response.aiReview?.id, "ai");
   assert.equal(response.guideReview?.id, "guide");
   assert.equal(response.overview?.id, "overview");
+  assert.equal(response.explain?.id, "explain");
   assert.deepEqual(calls, [
     "parse:url",
     "fetch-fresh:1",
@@ -227,6 +232,7 @@ test("PR API explicit refresh resets the worktree, Pi context, and review respon
     "ai:github.com/pytorch/pytorch#1",
     "guide:github.com/pytorch/pytorch#1",
     "overview:github.com/pytorch/pytorch#1",
+    "explain:github.com/pytorch/pytorch#1",
     "fileReviews:github.com/pytorch/pytorch#1",
   ]);
 });
@@ -251,6 +257,7 @@ test("PR API open prepares worktree, registers Pi cwd, prewarms sessions, and hy
     "ai:github.com/pytorch/pytorch#1",
     "guide:github.com/pytorch/pytorch#1",
     "overview:github.com/pytorch/pytorch#1",
+    "explain:github.com/pytorch/pytorch#1",
     "fileReviews:github.com/pytorch/pytorch#1",
   ]);
 });

@@ -19,6 +19,7 @@ export type PrApiDeps = {
   listFocusScans: (prKey: string) => Promise<FocusScanRecord[]>;
   listGuideReviews: (prKey: string) => Promise<GuideReviewRecord[]>;
   listOverviews: (prKey: string) => Promise<GuideReviewRecord[]>;
+  listExplains: (prKey: string) => Promise<GuideReviewRecord[]>;
   parsePullRequestRef: (input: string) => PullRequestRef;
   preparePrWorktree: (ref: PullRequestRef, cloneUrl: string, headSha: string, mode?: PrepareMode) => Promise<string>;
   /** Optional: begin fetching the PR head while GitHub is queried (must never reject). */
@@ -73,10 +74,10 @@ export function createPrApi(deps: PrApiDeps): PrApi {
   }
 
   async function hydrateReviewResponse(data: PullRequestReviewData, pr: StoredPullRequest, extra: Partial<Pick<PullRequestReviewResponse, "worktreeDir">> = {}): Promise<PullRequestReviewResponse> {
-    const [draftReview, focusScans, aiReviews, guideReviews, overviews, storedFileReviews] = await Promise.all([deps.getDraftReview(pr.key), deps.listFocusScans(pr.key), deps.listAiReviews(pr.key), deps.listGuideReviews(pr.key), deps.listOverviews(pr.key), deps.listFileReviews(pr.key)]);
+    const [draftReview, focusScans, aiReviews, guideReviews, overviews, explains, storedFileReviews] = await Promise.all([deps.getDraftReview(pr.key), deps.listFocusScans(pr.key), deps.listAiReviews(pr.key), deps.listGuideReviews(pr.key), deps.listOverviews(pr.key), deps.listExplains(pr.key), deps.listFileReviews(pr.key)]);
     // Viewed flags live in local state and the PR fetch may be cached, so resolve them here; a fingerprint mismatch means the file changed and the viewed mark no longer applies.
     const fileReviews = data.fileReviews.map((review) => storedFileReviews.find((stored) => stored.path === review.path && stored.fingerprint === review.fingerprint) ?? review);
-    return { ...data, fileReviews, pr, draftReview, focusScan: focusScans.find((scan) => scan.headSha === pr.headSha) ?? null, focusScans, aiReview: aiReviews.find((review) => review.headSha === pr.headSha) ?? null, aiReviews, guideReview: guideReviews.find((review) => review.headSha === pr.headSha) ?? null, overview: overviews.find((record) => record.headSha === pr.headSha) ?? null, ...extra };
+    return { ...data, fileReviews, pr, draftReview, focusScan: focusScans.find((scan) => scan.headSha === pr.headSha) ?? null, focusScans, aiReview: aiReviews.find((review) => review.headSha === pr.headSha) ?? null, aiReviews, guideReview: guideReviews.find((review) => review.headSha === pr.headSha) ?? null, overview: overviews.find((record) => record.headSha === pr.headSha) ?? null, explain: explains.find((record) => record.headSha === pr.headSha) ?? null, ...extra };
   }
 
   function parse(input: string): { ref: PullRequestRef } {

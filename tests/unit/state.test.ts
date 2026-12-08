@@ -11,7 +11,7 @@ const paths = {
 };
 
 function emptyState(): AppState {
-  return { prs: [], fileReviews: [], draftReviews: [], focusScans: [], aiReviews: [], guideReviews: [], overviews: [], reviewMemory: [], reviewProfile: null };
+  return { prs: [], fileReviews: [], draftReviews: [], focusScans: [], aiReviews: [], guideReviews: [], overviews: [], explains: [], reviewMemory: [], reviewProfile: null };
 }
 
 function fakeRuntime(initialState?: Partial<AppState>) {
@@ -249,6 +249,22 @@ test("saveOverview preserves generations for the same head", async () => {
   assert.notEqual(second.id, first.id);
   assert.equal((await store.listOverviews("pr")).length, 2);
   assert.equal((await store.listOverviews("pr"))[0].answer, "second");
+});
+
+test("text explanations are kept apart from overview pages and leave with their PR", async () => {
+  // A state file from before explanations existed has no `explains` key.
+  const { runtime } = fakeRuntime({ prs: [] });
+  const store = createStateStore(runtime, paths);
+  await store.saveOverview({ prKey: "pr", headSha: "head", answer: "<!doctype html>" });
+  await store.saveExplain({ prKey: "pr", headSha: "head", answer: "first" });
+  await store.saveExplain({ prKey: "pr", headSha: "head", answer: "second" });
+  await store.saveExplain({ prKey: "other", headSha: "head", answer: "other" });
+
+  assert.deepEqual((await store.listExplains("pr")).map((record) => record.answer), ["second", "first"]);
+  assert.deepEqual((await store.listOverviews("pr")).map((record) => record.answer), ["<!doctype html>"]);
+  await store.removePullRequest("pr");
+  assert.deepEqual(await store.listExplains("pr"), []);
+  assert.equal((await store.listExplains("other")).length, 1);
 });
 
 test("saveGuideReview persists step states and drops them when the answer changes", async () => {

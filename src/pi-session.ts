@@ -27,6 +27,7 @@ type ThinkingLevel = RpcSessionState["thinkingLevel"];
 const DEFAULT_PI_THINKING_LEVEL: ThinkingLevel = "high";
 const PI_THINKING_LEVEL_BY_PURPOSE: Record<string, ThinkingLevel> = {
   "chat": "medium",
+  "explain": "medium",
   "flow-dag": "medium",
   "guide-review": "medium",
   "focus-chat": "medium",
@@ -44,6 +45,7 @@ const DRAFT_TOOL_PURPOSES = new Set(["chat", "inline-chat", "focus-chat"]);
 
 const PI_TOOLS_BY_PURPOSE: Record<string, string[]> = {
   "chat": CHAT_TOOLS,
+  "explain": REVIEW_TOOLS,
   "flow-dag": REVIEW_TOOLS,
   "guide-review": REVIEW_TOOLS,
   "focus-chat": CHAT_TOOLS,
