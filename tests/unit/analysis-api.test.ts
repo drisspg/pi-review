@@ -310,13 +310,18 @@ test("a failed synthesis cannot publish a new focus artifact by itself", async (
   assert.equal(f.saved.length, 0);
 });
 
-test("a verified finding needs a visible visual of its own, not a diagram hidden in Evidence or in another finding", async () => {
-  const f = fixture(`### Makefile:2 — Build stops\nThe command fails.\n\n${visual}\n### Makefile:3 — Output is missing\nThe missing output breaks the caller.\n### Evidence\n${visual}`);
+test("a finding without a visual of its own gets one diagram repair, then publishes as written", async () => {
+  const answer = `### Makefile:2 — Build stops\nThe command fails.\n\n${visual}\n### Makefile:3 — Output is missing\nThe missing output breaks the caller.\n### Evidence\n${visual}`;
+  const f = fixture(answer);
+  const ask = f.deps.askPi;
+  let verify = 0;
+  f.deps.askPi = (...args) => (args[2] === "review-verify" && verify++, ask(...args));
   const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "focus-review" });
   await settled(run);
-  assert.equal(run.status, "invalid");
-  assert.match(run.error!, /visual/i);
-  assert.equal(f.saved.length, 0);
+  assert.equal(run.status, "complete", run.error);
+  assert.equal(verify, 2, "one repair turn, whose answer is not a lone diagram");
+  assert.deepEqual(run.result?.kind === "focus-review" && run.result.areas.map((area) => area.title), ["Build stops", "Output is missing"]);
+  assert.equal(run.result?.record.answer, answer);
 });
 
 test("a repaired focus visual reaches synthesis and the saved finding without changing Evidence", async () => {
@@ -424,20 +429,20 @@ test("a repair may answer with an untagged fenced sketch", async () => {
   assert.equal(run.result?.record.answer, `Land it.\n\n${sketch}`);
 });
 
-test("a general verdict needs exactly one figure with real relationships", async () => {
-  for (const figure of [assignment, assignment + "\n\n" + visual, graph([]), graph([{ from: "worker", to: "missing" }]), assignment.slice(0, -3)]) {
+test("a verdict with valid figures needs no repair; a malformed or missing figure never blocks publishing it", async () => {
+  for (const figure of [assignment, assignment + "\n\n" + visual, graph([]), graph([{ from: "worker", to: "missing" }]), assignment.slice(0, -3), ""]) {
     const f = fixture();
     const ask = f.deps.askPi;
-    const answer = "The worker owns the tile.\n\n" + figure;
-    f.deps.askPi = (...args) => args[2] === "review-synthesis" ? Promise.resolve(answer) : ask(...args);
+    const answer = ("The worker owns the tile.\n\n" + figure).trim();
+    let synthesis = 0;
+    f.deps.askPi = (...args) => args[2] === "review-synthesis" ? (synthesis++, Promise.resolve(answer)) : ask(...args);
     const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
     await settled(run);
-    if (figure === assignment) assert.equal(run.result?.record.answer, answer);
-    else {
-      assert.equal(run.status, "invalid");
-      assert.equal(run.rawAnswer, answer.trim());
-      assert.equal(f.saved.length, 0);
-    }
+    assert.equal(run.status, "complete", run.error);
+    // An unclosed figure fence is closed rather than repaired.
+    const unclosed = figure === assignment.slice(0, -3);
+    assert.equal(run.result?.record.answer, unclosed ? answer + "\n```" : answer);
+    assert.equal(synthesis, [assignment, assignment + "\n\n" + visual].includes(figure) || unclosed ? 1 : 2, figure);
   }
 });
 
@@ -459,16 +464,48 @@ test("repair only a malformed verdict visual in the existing maintainer session"
   assert.equal(f.prompts.length, 4, "discovery and verification aren't rerun");
 });
 
-for (const suffix of ["", "\n    ```"]) test(`a repair cannot replace evidence swallowed by ${suffix ? "an indented closer" : "an unterminated fence"}`, async () => {
+for (const suffix of ["", "\n    ```"]) test(`evidence swallowed by ${suffix ? "an indented closer" : "an unterminated fence"} is restored and only the empty figure is repaired`, async () => {
   const original = "## Focus areas\n### Makefile:2 — Build stops\nThe target fails.\n\n```review-visual\n### Evidence\nOriginal trace" + suffix;
   const f = fixture();
   const ask = f.deps.askPi;
   f.deps.askPi = (...args) => args[2] === "review-verify" ? Promise.resolve(args[1] === "review-verify" ? original : visual) : ask(...args);
   const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "focus-review" });
   await settled(run);
-  assert.equal(run.status, "invalid");
-  assert.equal(run.rawAnswer, original);
-  assert.equal(f.saved.length, 0);
+  assert.equal(run.status, "complete", run.error);
+  assert.equal(run.result?.record.answer, `### Makefile:2 — Build stops\nThe target fails.\n\n${visual}\n### Evidence\nOriginal trace${suffix}`);
+});
+
+test("an unclosed figure fence cannot swallow the next finding", async () => {
+  const f = fixture("### Makefile:2 — Build stops\nThe target fails.\n\n```text\nrow 0 | row 1\n### Makefile:3 — Output is missing\nThe caller breaks.\n\n```text\nout: none\n```");
+  const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "focus-review" });
+  await settled(run);
+  assert.equal(run.status, "complete", run.error);
+  assert.deepEqual(run.result?.kind === "focus-review" && run.result.areas.map((area) => area.title), ["Build stops", "Output is missing"]);
+});
+
+test("one repair turn fills what it can when several findings lack a visual", async () => {
+  const answer = "### Makefile:2 — Build stops\nThe target fails.\n### Makefile:3 — Output is missing\nThe caller breaks.";
+  const f = fixture(answer);
+  const ask = f.deps.askPi;
+  let verify = 0;
+  f.deps.askPi = (...args) => args[2] === "review-verify" && args[1] !== "review-verify" ? (verify++, Promise.resolve(visual)) : ask(...args);
+  const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "focus-review" });
+  await settled(run);
+  assert.equal(run.status, "complete", run.error);
+  assert.equal(verify, 1);
+  assert.equal(run.result?.record.answer, `### Makefile:2 — Build stops\nThe target fails.\n\n${visual}\n### Makefile:3 — Output is missing\nThe caller breaks.`);
+});
+
+test("a saved verdict without a figure still loads", async () => {
+  const f = fixture();
+  const provenance = { reviewPairId: "pair", version: REVIEW_PAIR_VERSION, model: "m", thinkingLevel: "medium", runId: "r" };
+  f.deps.listAiReviews = async () => [{ id: "review", prKey: "pr", headSha: "head", answer: "Ready to land.", createdAt: "now", updatedAt: "now", provenance }];
+  f.deps.listFocusScans = async () => [{ id: "scan", prKey: "pr", headSha: "head", answer: "No focus areas found.", areaStates: {}, createdAt: "now", updatedAt: "now", provenance }];
+  const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  await settled(run);
+  assert.equal(run.status, "complete", run.error);
+  assert.equal(run.result?.record.answer, "Ready to land.");
+  assert.equal(f.saved.length, 0, "reused, not regenerated");
 });
 
 test("a broken schematic cannot swallow reviewer prose during repair", async () => {
@@ -478,24 +515,42 @@ test("a broken schematic cannot swallow reviewer prose during repair", async () 
   f.deps.askPi = (...args) => args[2] === "review-synthesis" ? Promise.resolve(args[1] === "review-synthesis" ? original : assignment) : ask(...args);
   const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
   await settled(run);
-  assert.equal(run.status, "invalid");
-  assert.equal(run.rawAnswer, original);
-  assert.equal(f.saved.length, 0);
+  assert.equal(run.status, "complete", run.error);
+  assert.equal(run.result?.record.answer, original, "the prose stays; the repair is refused");
 });
 
-test("a clean scan still needs a visual beneath the general verdict", async () => {
+test("a verdict whose path step contains an arrow, beside a blocker's own sketch, publishes without a repair turn", async () => {
+  // Shape of a real verdict (pytorch#200433) that used to be thrown away as "invalid".
+  const answer = [
+    "**Do not land yet.** The fallback path upcasts before forcing a contiguous last dim.",
+    "```review-visual\nDecoding: FP8 K/V → contiguous_last_dim → micro_gemm FP8→FP32 loads → output\nFallback: FP8 K/V → to_dtype → contiguous_last_dim skipped → general template\n```",
+    "**Blocking defect:** column-major V is read along the wrong stride.",
+    "```python\nout = torch.compile(flex_attention)(q, k, v)  # predicted: silently diverges\n```",
+    "```text\noffset: 0 1 ... 128\nstored: (0,0) (1,0) ... (0,1)\n```",
+  ].join("\n\n");
+  const f = fixture();
+  const ask = f.deps.askPi;
+  let synthesis = 0;
+  f.deps.askPi = (...args) => args[2] === "review-synthesis" ? (synthesis++, Promise.resolve(answer)) : ask(...args);
+  const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  await settled(run);
+  assert.equal(run.status, "complete", run.error);
+  assert.equal(synthesis, 1);
+  assert.equal(run.result?.record.answer, answer);
+});
+
+test("a clean verdict without a visual is published after one repair attempt", async () => {
   const f = fixture();
   const ask = f.deps.askPi;
   f.deps.askPi = (...args) => args[2] === "review-synthesis" ? Promise.resolve("Ready to land. No regression.") : ask(...args);
   const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
   await settled(run);
-  assert.equal(run.status, "invalid");
-  assert.match(run.error!, /visual/i);
-  assert.equal(f.saved.length, 0);
+  assert.equal(run.status, "complete", run.error);
+  assert.equal(run.result?.record.answer, "Ready to land. No regression.");
 });
 
 for (const repair of ["## Focus areas\nNo focus areas found.", new Error("repair unavailable")]) {
-  test(`diagram repair preserves the original finding and diagnostics: ${repair instanceof Error ? "error" : "dropped finding"}`, async () => {
+  test(`a failed diagram repair publishes the original finding: ${repair instanceof Error ? "error" : "dropped finding"}`, async () => {
     const original = "## Focus areas\n### Makefile:2 — build stops\nBuild exits early.\n### Evidence\nConfirmed on base and HEAD.";
     const f = fixture();
     const ask = f.deps.askPi;
@@ -507,8 +562,7 @@ for (const repair of ["## Focus areas\nNo focus areas found.", new Error("repair
     };
     const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
     await settled(run);
-    assert.equal(run.rawAnswer, original);
-    assert.equal(f.saved.length, 0);
-    assert.equal(run.status, repair instanceof Error ? "failed" : "invalid");
+    assert.equal(run.status, "complete", run.error);
+    assert.equal(run.companion?.record.answer, original.slice("## Focus areas\n".length));
   });
 }

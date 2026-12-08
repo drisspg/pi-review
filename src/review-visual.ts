@@ -11,8 +11,11 @@ export function parseReviewVisual(code: string): ReviewVisual | null {
     const colon = line.indexOf(":");
     if (colon < 1) return null;
     const label = line.slice(0, colon).trim();
-    const steps = line.slice(colon + 1).split("→").map(step => step.trim());
-    if (!label || steps.length < 2 || steps.length > 4 || steps.some(step => !step)) return null;
+    // Steps are separated by a spaced arrow; a bare one may sit inside a step ("FP8→FP32 loads").
+    const body = line.slice(colon + 1);
+    const spaced = body.split(/\s+→\s+/);
+    const steps = (spaced.length > 1 ? spaced : body.split("→")).map(step => step.trim());
+    if (!label || steps.length < 2 || steps.length > 6 || steps.some(step => !step)) return null;
     return { label, steps };
   });
   const [left, right] = lanes;

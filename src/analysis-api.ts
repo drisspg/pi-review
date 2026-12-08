@@ -81,10 +81,14 @@ function validFigure(markdown: string, block: Code): boolean {
   try { parseSchematic(block.value, "review"); return true; } catch { return false; }
 }
 
+/**
+ * A quality target, not a publication gate: callers ask for one diagram-only repair and otherwise
+ * publish the reviewer's text as written. Several figures are fine; a malformed one is worth repairing.
+ */
 function requireIllustration(markdown: string, where: string) {
   const blocks = fromMarkdown(markdown).children;
   const figures = figureCandidates(markdown, blocks);
-  if (figures.length !== 1 || !validFigure(markdown, figures[0]) || !blocks.some(block => block.type === "paragraph" || block.type === "list")) {
+  if (!figures.length || !figures.every(block => validFigure(markdown, block)) || !blocks.some(block => block.type === "paragraph" || block.type === "list")) {
     throw new InvalidVisualError(markdown, where);
   }
 }
@@ -117,6 +121,31 @@ function insertRepair(answer: string, explanation: string, repair: string): stri
   return answer.slice(0, at + old.position!.start.offset!) + repair + answer.slice(at + old.position!.end.offset!);
 }
 
+/**
+ * A figure fence the model never closed swallows the review after it, including later findings.
+ * Close it before the next heading (or at the end) so the structure survives; only figure fences
+ * qualify, since a code block may legitimately contain heading-like comments.
+ */
+export function closeSwallowingFences(markdown: string): string {
+  const out: string[] = [];
+  let open: { marker: string; figure: boolean } | null = null;
+  for (const line of markdown.split("\n")) {
+    const indent = line.search(/\S|$/);
+    const opener = indent <= 3 ? fenceOpener.exec(line.slice(indent)) : null;
+    if (open == null) {
+      if (opener) open = { marker: opener[1], figure: ["", "schematic", "review-visual", "text", "diff"].includes(opener[2]) };
+    } else if (/^ {0,3}(`{3,}|~{3,})[ \t]*$/.test(line) && line.trim()[0] === open.marker[0] && line.trim().length >= open.marker.length) {
+      open = null;
+    } else if (open.figure && /^#{1,6}\s/.test(line)) {
+      out.push(open.marker);
+      open = null;
+    }
+    out.push(line);
+  }
+  if (open?.figure) out.push(open.marker);
+  return out.join("\n");
+}
+
 function checkedAnswer(text: string): string {
   const answer = text.trim();
   if (!answer || /^(?:Pi|AI review|Focus scan) completed without (?:assistant text|output)\.?$/i.test(answer)) throw new InvalidAnalysisError("Pi returned no final analysis.");
@@ -127,23 +156,23 @@ function currentArtifact<T extends { headSha: string; provenance?: AnalysisProve
   return record?.headSha === headSha && record.provenance?.version === version;
 }
 
-function verifiedAreas(answer: string, context: ReviewDraftToolContext) {
+function verifiedAreas(answer: string, context: ReviewDraftToolContext, illustrated: boolean) {
   const areas = parseFocusAreas(checkedAnswer(answer), "verified");
   if (!areas.length && !focusReviewIsInconclusive(answer) && answer.trim() !== "No focus areas found.") throw new InvalidAnalysisError("Expected verified findings, a clean result or an explicit investigation limitation. See the raw response.");
   validateLocations(context, areas);
   for (const area of areas) {
     const { explanation } = splitFocusFinding(area.body);
     if (!area.title || area.title === "Focus area" || !explanation) throw new InvalidAnalysisError("A verified finding needs an outcome title and a visible explanation below it.");
-    requireIllustration(explanation, area.title);
+    if (illustrated) requireIllustration(explanation, area.title);
   }
   return areas;
 }
 
-function publishedAreas(answer: string, context: ReviewDraftToolContext) {
+function publishedAreas(answer: string, context: ReviewDraftToolContext, illustrated: boolean) {
   const section = publishedFocusSection(answer);
   if (section === undefined && !focusReviewIsInconclusive(answer)) throw new InvalidAnalysisError("Verification did not separate its evidence from final focus areas.");
   const focusAnswer = section ?? answer;
-  return { focusAnswer, areas: verifiedAreas(focusAnswer, context) };
+  return { focusAnswer, areas: verifiedAreas(focusAnswer, context, illustrated) };
 }
 
 /** Validate HEAD-file navigation references, not publishable GitHub comment anchors. */
@@ -193,9 +222,8 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
   /** Parse once on the server; malformed output never becomes a successful empty result. */
   function resultFor(kind: AnalysisKind, record: AiReviewRecord | FocusScanRecord | GuideReviewRecord, context: ReviewDraftToolContext): AnalysisResult {
     const answer = checkedAnswer(record.answer);
-    if (kind === "main-review") requireIllustration(answer, "the general verdict");
     if (kind === "focus-review") {
-      return { kind, record: record as FocusScanRecord, areas: verifiedAreas(answer, context) };
+      return { kind, record: record as FocusScanRecord, areas: verifiedAreas(answer, context, false) };
     }
     if (kind === "guide-review") {
       const chapters = parseGuideChapters(answer);
@@ -221,27 +249,45 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
     return { answer: checkedAnswer(answer), purpose };
   }
 
-  /** Repair only the offending final turn, never restart discovery just to format a diagram. */
-  async function illustratedTurn<T>(run: AnalysisRun, companion: AnalysisRun, context: ReviewDraftToolContext, mode: string, extra: Record<string, unknown>, validate: (answer: string) => T) {
-    const { answer, purpose } = await ask(run, context, mode, extra);
+  /**
+   * Structure is checked first and gates publishing; the illustration is an upgrade, not a gate.
+   * A missing or malformed figure gets one diagram-only turn in the same session (never a rerun
+   * of discovery); whatever that turn fixes is kept, and otherwise the text is published as written
+   * (a malformed figure renders as its source).
+   */
+  async function illustratedTurn<T>(run: AnalysisRun, companion: AnalysisRun, context: ReviewDraftToolContext, mode: string, extra: Record<string, unknown>, validate: (answer: string, illustrated: boolean) => T) {
+    const asked = await ask(run, context, mode, extra);
+    const { purpose } = asked;
+    const answer = closeSwallowingFences(asked.answer);
+    let value: T;
     try {
-      return { answer, purpose, value: validate(answer) };
+      value = validate(answer, false);
     } catch (error) {
-      if (error instanceof InvalidVisualError) {
-        try {
-          assertCurrent(run, context);
-          const diagram = checkedAnswer(await deps.askPi(run.prKey, `${error.message} Return ONLY the replacement fenced diagram for that item, with no prose or review headings. ${reviewVisualInstructions}`, purpose));
-          assertCurrent(run, context);
-          const repaired = insertRepair(answer, error.explanation, diagram);
-          return { answer: repaired, purpose, value: validate(repaired) };
-        } catch (repairError) {
-          run.rawAnswer = companion.rawAnswer = answer;
-          throw repairError;
-        }
-      }
-      run.rawAnswer = companion.rawAnswer = answer;
+      run.rawAnswer = companion.rawAnswer = asked.answer;
       throw error;
     }
+    let visualError: InvalidVisualError;
+    try {
+      return { answer, purpose, value: validate(answer, true) };
+    } catch (error) {
+      if (!(error instanceof InvalidVisualError)) throw error;
+      visualError = error;
+    }
+    let outcome = "repaired";
+    let published = { answer, purpose, value };
+    try {
+      assertCurrent(run, context);
+      const diagram = checkedAnswer(await deps.askPi(run.prKey, `${visualError.message} Return ONLY the replacement fenced diagram for that item, with no prose or review headings. ${reviewVisualInstructions}`, purpose));
+      assertCurrent(run, context);
+      const repaired = insertRepair(answer, visualError.explanation, diagram);
+      published = { answer: repaired, purpose, value: validate(repaired, false) };
+      try { validate(repaired, true); } catch (error) { outcome = `partial: ${error instanceof Error ? error.message : String(error)}`; }
+    } catch (error) {
+      assertCurrent(run, context);
+      outcome = `published as written: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    deps.record?.("analysis:visual-repair", { runId: run.id, mode, outcome });
+    return published;
   }
 
   /** Only the reconciled verdict and surviving navigable evidence are durable. */
@@ -266,10 +312,10 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
       const verified = await illustratedTurn(focus, main, context, "review-verify", {
         maintainerDraft, investigation: independent.value.answer,
         previousAiReview: review?.answer, previousFocusAreas: scan?.answer,
-      }, answer => publishedAreas(answer, context));
+      }, (answer, illustrated) => publishedAreas(answer, context, illustrated));
       const { focusAnswer, areas } = verified.value;
       main.reviewStage = focus.reviewStage = "synthesis";
-      const final = await illustratedTurn(main, focus, context, "review-synthesis", { maintainerDraft, investigation: verified.answer }, answer => requireIllustration(answer, "the general verdict"));
+      const final = await illustratedTurn(main, focus, context, "review-synthesis", { maintainerDraft, investigation: verified.answer }, (answer, illustrated) => { if (illustrated) requireIllustration(answer, "the general verdict"); });
       const [maintainer, investigator] = await Promise.all([deps.modelForRun(main.prKey, final.purpose), deps.modelForRun(focus.prKey, verified.purpose)]);
       assertCurrent(main, context);
       const provenance = { reviewPairId: main.id, version: REVIEW_PAIR_VERSION };
