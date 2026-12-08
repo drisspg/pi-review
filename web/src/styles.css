@@ -1489,11 +1489,74 @@ body:has(.review-page) {
   font-size: var(--text-sm);
 }
 
-/* The text explanation reads like a terminal answer, kept to a comfortable reading width. */
+/* The text explanation: a lead, then each section as a card with its own accent. Wide panes
+   flow sections into two columns; a section with a diagram spans both so it stays readable. */
 .overview-text {
-  max-width: 960px;
+  container-type: inline-size;
   padding: var(--space-2) 0 var(--space-4);
 }
+
+.overview-text .markdown {
+  font-size: var(--text-md);
+  line-height: 1.6;
+}
+
+.overview-text .markdown > p {
+  max-width: 120ch;
+  margin-bottom: var(--space-4);
+  color: var(--text);
+  font-size: var(--text-lg);
+  line-height: 1.55;
+}
+
+.overview-text .markdown-section {
+  --section-color: var(--accent);
+  margin: 0 0 var(--space-4);
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--border-soft);
+  border-top: 2px solid var(--section-color);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  break-inside: avoid;
+}
+
+.overview-text .markdown-section:nth-of-type(4n + 2) { --section-color: var(--thread-accent); }
+.overview-text .markdown-section:nth-of-type(4n + 3) { --section-color: var(--success); }
+.overview-text .markdown-section:nth-of-type(4n + 4) { --section-color: var(--attention); }
+
+.overview-text .markdown-section > :is(h1, h2, h3):first-child {
+  margin: 0 0 var(--space-3);
+  color: var(--section-color);
+  font-size: var(--text-lg);
+}
+
+.overview-text .markdown-section > :last-child { margin-bottom: 0; }
+/* The block's own colors say what it is; the corner label would cover long first lines here. */
+.overview-text .markdown-code-language { display: none; }
+.overview-text .markdown-section li::marker { color: var(--section-color); font-weight: 600; }
+.overview-text .markdown-section strong { color: var(--text); }
+
+/* Long prose lines are hard to follow in a single wide column. */
+.overview-text .markdown-section > :is(p, ul, ol) { max-width: 96ch; }
+
+@container (min-width: 1100px) {
+  .overview-text .markdown { columns: 2; column-gap: var(--space-4); }
+  /* Only whole sections flow into columns; the lead, loose blocks and diagram sections span both. */
+  .overview-text .markdown > :not(.markdown-section),
+  .overview-text .markdown-section:has(.markdown-mermaid-block, .schematic-block, .schematic-placeholder) { column-span: all; }
+}
+
+/* Fenced diffs and text sketches in answers: tinted added/removed lines, accented flow arrows. */
+.markdown pre code:has(> .md-diff-line) {
+  display: inline-block;
+  min-width: 100%;
+}
+.md-diff-line { display: block; padding: 0 var(--space-1); border-radius: var(--radius-sm); }
+.md-diff-add { background: var(--add); color: color-mix(in srgb, var(--success) 65%, var(--text)); }
+.md-diff-del { background: var(--del); color: color-mix(in srgb, var(--danger) 65%, var(--text)); }
+.md-diff-comment { color: var(--syntax-comment); font-style: italic; }
+.md-diff-meta { color: var(--syntax-title); }
+.md-text-arrow { color: var(--accent); font-weight: 600; }
 
 /* The show-me page brings its own palette; the frame only gives it the pane. */
 .overview-page-frame {

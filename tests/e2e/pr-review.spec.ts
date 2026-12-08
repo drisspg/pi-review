@@ -1795,7 +1795,7 @@ test("the overview opens on the Text tab with a terminal-style explanation and r
   let explainRequests = 0;
   await mockAnalysis(page, "explain", () => {
     explainRequests += 1;
-    return "Widens the CPU micro-GEMM tiles so Q @ Kᵀ takes the faster kernel.\n\n### 1. Why it is faster\n\n```diff\n- BLOCK_M = 1  -> 24 * 1 > D is false\n+ BLOCK_M = 8  -> 24 * 8 > D is true\n```\n\n### 2. Files touched\n\n```text\ntorch/_inductor/codegen/\n`-- cpp_micro_gemm.py   # dispatch\n```";
+    return "Widens the CPU micro-GEMM tiles so Q @ Kᵀ takes the faster kernel.\n\n```mermaid\nflowchart TD\n  a[unpacked path] --> b{q_len < 16?}\n  b -- yes --> c[1x16]\n  b -- no --> d[8 x block_n]\n```\n\n### 1. Why it is faster\n\n```diff\n- BLOCK_M = 1  -> 24 * 1 > D is false\n+ BLOCK_M = 8  -> 24 * 8 > D is true\n```\n\n### 2. Files touched\n\n```text\ntorch/_inductor/codegen/\n`-- cpp_micro_gemm.py   # dispatch\n```";
   });
   await page.route("**/api/analysis/start", async (route) => {
     const input = route.request().postDataJSON() as { kind: AnalysisKind };
@@ -1807,6 +1807,22 @@ test("the overview opens on the Text tab with a terminal-style explanation and r
   await expect(guide.getByRole("tab", { name: "Text" })).toHaveAttribute("aria-selected", "true");
   await expect(guide.getByRole("heading", { name: "1. Why it is faster" })).toBeVisible();
   await expect(guide.locator(".overview-text")).toContainText("BLOCK_M = 8");
+  // Each section is its own card, and diff lines are tinted by kind.
+  await expect(guide.locator(".overview-text .markdown-section")).toHaveCount(2);
+  await expect(guide.locator(".overview-text .md-diff-add")).toHaveText("+ BLOCK_M = 8  -> 24 * 8 > D is true");
+  await expect(guide.locator(".overview-text .md-diff-del")).toHaveCount(1);
+  // A plain wheel over the flow diagram scrolls the page; pinch (ctrl+wheel) zooms the diagram.
+  const zoom = guide.locator(".mermaid-zoom-controls > span");
+  await expect(guide.locator(".mermaid-rendered svg")).toBeVisible();
+  const fitted = await zoom.textContent();
+  const canvas = (await guide.locator(".mermaid-viewport").boundingBox())!;
+  await page.mouse.move(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2);
+  await page.mouse.wheel(0, 200);
+  await expect(zoom).toHaveText(fitted!);
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -200);
+  await page.keyboard.up("Control");
+  await expect(zoom).not.toHaveText(fitted!);
   await expect(guide.getByRole("button", { name: "Refresh explanation" })).toBeEnabled();
   await expect(guide.locator("iframe.overview-page-frame")).toHaveCount(0);
   expect(explainRequests).toBe(1);

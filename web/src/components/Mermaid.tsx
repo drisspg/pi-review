@@ -3,6 +3,7 @@ import type mermaidNs from "mermaid";
 
 import { errorMessage } from "../api";
 import { cssVar } from "../lib/dom";
+import { naturalSize } from "../lib/mermaid-svg";
 import { isLightTheme } from "../lib/theme";
 import { Button } from "./Button";
 
@@ -13,6 +14,8 @@ const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 4;
 const ZOOM_STEP = 0.2;
 const FIT_PADDING = 24;
+const MIN_HEIGHT = 200;
+const MAX_HEIGHT = 1600;
 
 type MermaidModule = typeof mermaidNs;
 
@@ -118,10 +121,12 @@ export function Mermaid({ code }: { code: string }) {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<PanPoint>({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
+  const [height, setHeight] = useState<number | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const zoomRef = useRef(1);
   zoomRef.current = zoom;
+  const applyZoomRef = useRef<(nextZoom: number, anchor?: PanPoint) => void>(() => undefined);
   const themeRef = useRef<string>(document.documentElement.dataset.theme ?? "github-dark");
 
   useEffect(() => {
@@ -158,7 +163,7 @@ export function Mermaid({ code }: { code: string }) {
           document.getElementById(`d${renderId}`)?.remove();
         }
         if (!cancelled) {
-          setSvg(rendered);
+          setSvg(naturalSize(rendered));
           setZoom(1);
           setPan({ x: 0, y: 0 });
         }
@@ -171,28 +176,73 @@ export function Mermaid({ code }: { code: string }) {
     return () => { cancelled = true; };
   }, [code, themeTick]);
 
-  function fitView() {
-    const viewport = viewportRef.current;
-    const svgEl = viewport?.querySelector("svg");
-    if (viewport == null || svgEl == null) return;
+  /** The drawing's size at zoom 1, or null while it has no layout (e.g. a hidden pane). */
+  function baseSize(): { width: number; height: number } | null {
+    const svgEl = viewportRef.current?.querySelector("svg");
+    if (svgEl == null) return null;
     const rect = svgEl.getBoundingClientRect();
-    const baseWidth = rect.width / zoomRef.current;
-    const baseHeight = rect.height / zoomRef.current;
-    if (baseWidth <= 0 || baseHeight <= 0) return;
-    const fit = Math.min((viewport.clientWidth - FIT_PADDING * 2) / baseWidth, (viewport.clientHeight - FIT_PADDING * 2) / baseHeight, 1.5);
-    const nextZoom = Math.max(MIN_ZOOM, fit);
-    setZoom(nextZoom);
-    setPan({ x: (viewport.clientWidth - baseWidth * nextZoom) / 2, y: Math.max((viewport.clientHeight - baseHeight * nextZoom) / 2, FIT_PADDING) });
+    const size = { width: rect.width / zoomRef.current, height: rect.height / zoomRef.current };
+    return size.width > 0 && size.height > 0 ? size : null;
   }
 
-  // Start each diagram fitted and centered like a canvas, instead of 100% pinned top-left.
+  /** Fit and center the drawing in a canvas of this size. */
+  function fitTo(canvasWidth: number, canvasHeight: number, base: { width: number; height: number }) {
+    const nextZoom = Math.max(MIN_ZOOM, Math.min((canvasWidth - FIT_PADDING * 2) / base.width, (canvasHeight - FIT_PADDING * 2) / base.height, 1.5));
+    setZoom(nextZoom);
+    setPan({ x: (canvasWidth - base.width * nextZoom) / 2, y: Math.max((canvasHeight - base.height * nextZoom) / 2, FIT_PADDING) });
+  }
+
+  function fitView() {
+    const viewport = viewportRef.current;
+    const base = baseSize();
+    if (viewport == null || base == null) return;
+    interactedRef.current = false;
+    fitTo(viewport.clientWidth, viewport.clientHeight, base);
+  }
+
+  // Size the canvas to the diagram at real size where the width allows, so a tall flowchart makes
+  // a tall canvas (read by scrolling the page) instead of shrinking into a short box, and fit it in
+  // the same pass. Redo it when the pane's width changes, until the reader pans or zooms.
+  const interactedRef = useRef(false);
   useEffect(() => {
     if (svg == null) return;
-    const frame = requestAnimationFrame(fitView);
-    return () => cancelAnimationFrame(frame);
+    interactedRef.current = false;
+    const viewport = viewportRef.current;
+    if (viewport == null) return;
+    let frame = 0;
+    let lastWidth = -1;
+    const layout = () => {
+      const base = baseSize();
+      const canvasWidth = viewport.clientWidth;
+      if (base == null || canvasWidth <= 0 || interactedRef.current || canvasWidth === lastWidth) return;
+      lastWidth = canvasWidth;
+      const widthZoom = Math.min((canvasWidth - FIT_PADDING * 2) / base.width, 1);
+      const canvasHeight = Math.round(Math.min(Math.max(base.height * widthZoom + FIT_PADDING * 2, MIN_HEIGHT), MAX_HEIGHT));
+      setHeight(canvasHeight);
+      fitTo(canvasWidth, canvasHeight, base);
+    };
+    frame = requestAnimationFrame(layout);
+    const observer = new ResizeObserver(() => { cancelAnimationFrame(frame); frame = requestAnimationFrame(layout); });
+    observer.observe(viewport);
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+  }, [svg]);
+
+  // The diagram sits in a scrolling page: a plain wheel scrolls it; pinch (ctrl+wheel) or ⌘+wheel
+  // zooms. React's wheel listeners are passive, so preventing the browser zoom needs a native one.
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (viewport == null) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      applyZoomRef.current(zoomRef.current * (event.deltaY > 0 ? 0.9 : 1.1), { x: event.clientX, y: event.clientY });
+    };
+    viewport.addEventListener("wheel", onWheel, { passive: false });
+    return () => viewport.removeEventListener("wheel", onWheel);
   }, [svg]);
 
   function applyZoom(nextZoom: number, anchor?: PanPoint) {
+    interactedRef.current = true;
     const clampedZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, nextZoom));
     const viewport = viewportRef.current;
     if (viewport == null || anchor == null) {
@@ -201,22 +251,21 @@ export function Mermaid({ code }: { code: string }) {
     }
     const rect = viewport.getBoundingClientRect();
     const cursor = { x: anchor.x - rect.left, y: anchor.y - rect.top };
+    const previous = zoomRef.current;
     setPan((current) => ({
-      x: cursor.x - ((cursor.x - current.x) / zoom) * clampedZoom,
-      y: cursor.y - ((cursor.y - current.y) / zoom) * clampedZoom,
+      x: cursor.x - ((cursor.x - current.x) / previous) * clampedZoom,
+      y: cursor.y - ((cursor.y - current.y) / previous) * clampedZoom,
     }));
     setZoom(clampedZoom);
   }
+  applyZoomRef.current = applyZoom;
 
-  function handleWheel(event: React.WheelEvent<HTMLDivElement>) {
-    event.preventDefault();
-    applyZoom(zoom * (event.deltaY > 0 ? 0.9 : 1.1), { x: event.clientX, y: event.clientY });
-  }
 
   function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, originX: pan.x, originY: pan.y };
+    interactedRef.current = true;
     setDragging(true);
   }
 
@@ -248,11 +297,11 @@ export function Mermaid({ code }: { code: string }) {
       <Button variant="muted" onClick={() => applyZoom(zoom + ZOOM_STEP)}>+</Button>
       <Button variant="muted" onClick={fitView}>Fit</Button>
     </div>
-    <span className="mermaid-zoom-hint">Drag to pan · wheel to zoom</span>
+    <span className="mermaid-zoom-hint">Drag to pan · pinch or Ctrl/⌘ + wheel to zoom</span>
     <div
       ref={viewportRef}
       className={`mermaid-viewport${dragging ? " dragging" : ""}`}
-      onWheel={handleWheel}
+      style={height == null ? undefined : { height, minHeight: 0 }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={stopDragging}

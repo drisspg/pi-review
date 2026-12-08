@@ -55,6 +55,26 @@ function highlightedStringLine(code: string): string {
   return `${escapeHtml(prefix)}<span class="hljs-string">${escapeHtml(text)}</span>`;
 }
 
+/** A fenced diff block: GitHub-style tinted added/removed lines, muted comments and hunk headers. */
+export function diffBlockHtml(code: string): string {
+  return code.split("\n").map((line) => {
+    // A context line starts with a space, so only a column-0 "#" is the author's annotation.
+    const kind = /^(\+\+\+|---) (a\/|b\/|\/dev\/null)/.test(line) || line.startsWith("@@") ? "meta" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("#") ? "comment" : "context";
+    return `<span class="md-diff-line md-diff-${kind}">${escapeHtml(line)}\n</span>`;
+  }).join("");
+}
+
+/** A fenced text sketch: muted `# comments` and accented arrows, so the eye follows the flow. */
+export function textBlockHtml(code: string): string {
+  return code.split("\n").map((line) => {
+    const comment = /(^|\s)#\s/.exec(line);
+    const body = comment == null ? line : line.slice(0, comment.index + comment[1].length);
+    const rest = comment == null ? "" : line.slice(body.length);
+    const flow = escapeHtml(body).replace(/((?:&lt;)?[-=]+&gt;|&lt;[-=]+|[→←↓↑]|\|--|`--)/g, '<span class="md-text-arrow">$1</span>');
+    return flow + (rest ? `<span class="hljs-comment">${escapeHtml(rest)}</span>` : "");
+  }).join("\n");
+}
+
 function escapeHtml(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
