@@ -4,24 +4,31 @@
  * the app and turns file:line chips and the walkthrough's `j` key into messages to the app.
  */
 
-export const overviewMessages = { ref: "pi-review-ref", key: "pi-review-key", theme: "pi-review-theme" } as const;
+export const overviewMessages = { ref: "pi-review-ref", key: "pi-review-key", theme: "pi-review-theme", activity: "pi-review-activity" } as const;
 
 export type OverviewTheme = "light" | "dark";
 
 // Ahead of any page content, so it governs everything the page loads.
 const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:">`;
 
-function bridge(theme: OverviewTheme): string {
+/**
+ * Input inside the frame never reaches the app, so the bridge reports real (trusted) input at most
+ * every few seconds for activity tracking. Its token lives only in the bridge's closure and the
+ * script removes itself, so page script cannot forge the report.
+ */
+function bridge(theme: OverviewTheme, activityToken: string): string {
   const m = JSON.stringify(overviewMessages);
-  return `<script>(function(){var m=${m};var d=document.documentElement;d.dataset.theme=${JSON.stringify(theme)};`
+  return `<script>(function(){var m=${m};var t=${JSON.stringify(activityToken)};var d=document.documentElement;d.dataset.theme=${JSON.stringify(theme)};`
+    + `if(document.currentScript)document.currentScript.remove();var P=parent,N=Date.now,a=0;function act(e){if(!e.isTrusted)return;var n=N();if(n-a<5000)return;a=n;P.postMessage({type:m.activity,token:t},"*")}`
+    + `["mousemove","wheel","scroll","keydown","pointerdown","touchstart"].forEach(function(k){addEventListener(k,act,{capture:true,passive:true})});`
     + `addEventListener("message",function(e){if(e.source===parent&&e.data&&e.data.type===m.theme)d.dataset.theme=e.data.theme});`
     + `addEventListener("click",function(e){var a=e.target.closest&&e.target.closest("[data-ref]");if(!a)return;e.preventDefault();parent.postMessage({type:m.ref,ref:a.getAttribute("data-ref")},"*")});`
     + `addEventListener("keydown",function(e){if(e.key==="j"&&!e.defaultPrevented&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!(e.target.closest&&e.target.closest("input,textarea,select,[contenteditable]")))parent.postMessage({type:m.key,key:"j"},"*")});})();</script>`;
 }
 
 /** The frame's srcdoc: the page with the CSP and bridge first in its head. */
-export function overviewFrameDocument(html: string, theme: OverviewTheme): string {
-  const preamble = csp + bridge(theme);
+export function overviewFrameDocument(html: string, theme: OverviewTheme, activityToken = ""): string {
+  const preamble = csp + bridge(theme, activityToken);
   // Only a head before the body counts, and `<head` must not match `<header`; a page without
   // one gets a head before its body.
   const body = html.search(/<body[\s>]/i);

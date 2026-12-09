@@ -51,10 +51,14 @@ src/                    Node server (TypeScript, ESM, run via tsx)
                         label, review decision, viewer review vs head); feeds the header StackStrip and
                         the terminal `read_stack` tool
   activity-api.ts       Review activity: append-only JSONL ledger of focused-time heartbeats (client
-                        counts only visible + focused + input within 90s; <=2 min per beat) and
-                        server-recorded workflow actions; `summary(range)` merges reviewMemory with the
-                        viewer's GitHub review contributions (daily sync, 1-year backfill) as one
-                        review per PR per day, adds weekly trend, and labels pre-ledger time as estimated
+                        counts only visible + focused + activity within 5 min: input, input inside the
+                        overview frame via its bridge, or Pi terminal/analysis output being watched;
+                        <=2 min per beat) and server-recorded workflow actions; `summary(range)` adds
+                        the reviewer's turns in a PR's Pi sessions (pi-session-activity.ts: app terminals
+                        + Pi runs in the PR checkout; 5 min per turn, only time the app wasn't counting),
+                        merges reviewMemory with the viewer's GitHub review contributions (daily sync,
+                        1-year backfill) as one review per PR per day, adds weekly trend, and labels
+                        pre-ledger time as estimated
   pre-review-assessor.ts  One background agent: walks owed pre-reviews (queue order), gathers
                         read-only evidence, runs headless Pi with `--no-tools` + its own system
                         prompt, saves suggestions. Disabled by PI_REVIEW_DISABLE_AUTO_REVIEWS=1 or

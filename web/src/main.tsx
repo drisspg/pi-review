@@ -15,7 +15,7 @@ import { ActivityBadge, ActivityModal } from "./components/Activity";
 import { InboxPanel } from "./components/Inbox";
 import { PruneCheckoutsModal, type PruneResult } from "./components/PruneCheckouts";
 import { StackStrip } from "./components/StackStrip";
-import { useActivityTracker } from "./lib/activity";
+import { noteActivity, useActivityTracker } from "./lib/activity";
 import { useCollapsedSection } from "./lib/collapse";
 import { splitStackBlock } from "./lib/stack";
 import { PytorchQueuesPanel, PytorchWorkflowStrip } from "./components/PytorchWorkflow";
@@ -1053,8 +1053,14 @@ function App() {
     analysisObserversRef.current[observerKind] = observer;
     const isCurrent = () => activeReviewKeyRef.current === target.pr.key && activeReviewHeadRef.current === target.pr.headSha && analysisObserversRef.current[observerKind] === observer;
     const activity = runningAgentActivity();
+    let lastProgress: string | undefined;
     const onActivity = (next: PiAgentActivity | undefined) => {
       if (!isCurrent()) return;
+      // A run that is visibly making progress is being watched; a stalled or queued one is not.
+      if (next?.lastActivityAt != null && next.lastActivityAt !== lastProgress) {
+        if (lastProgress != null) noteActivity();
+        lastProgress = next.lastActivityAt;
+      }
       const update = { running: true, activity: next ?? activity };
       switch (kind) {
         case "main-review":

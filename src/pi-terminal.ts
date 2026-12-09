@@ -173,6 +173,13 @@ function safe(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "unknown";
 }
 
+/** Where a PR's terminal sessions are stored under the terminal session root. */
+export function terminalSessionsDirFor(sessionRoot: string, prKey: string): string {
+  return resolve(sessionRoot, safe(prKey));
+}
+
+export const defaultTerminalSessionRoot = (): string => resolve(reviewSessionRoot(), "terminal-sessions");
+
 function boundedDimension(value: unknown, fallback: number, max: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
   return Math.max(2, Math.min(max, Math.round(value)));
@@ -236,7 +243,7 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
   // Keep failed cleanup independent of session/disposal promise eviction. A retry must never
   // forget an unverified process group merely because the PTY leader already exited.
   const terminationFailures = new Map<string, { session: TerminalSession; error: Error; signal?: string; reported?: boolean }>();
-  const sessionRoot = deps.sessionRoot ?? resolve(reviewSessionRoot(), "terminal-sessions");
+  const sessionRoot = deps.sessionRoot ?? defaultTerminalSessionRoot();
   const idleTimeoutMs = deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const maxSessions = deps.maxSessions ?? DEFAULT_MAX_SESSIONS;
   const processExitTimeoutMs = deps.processExitTimeoutMs ?? PROCESS_EXIT_TIMEOUT_MS;
@@ -320,7 +327,7 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
     const cwd = deps.cwdForPr(request.prKey);
     if (cwd == null) throw new Error("Open this pull request before starting its terminal.");
     const key = `${request.prKey}\0${request.session}`;
-    const sessionDir = resolve(sessionRoot, safe(request.prKey), safe(request.session));
+    const sessionDir = resolve(terminalSessionsDirFor(sessionRoot, request.prKey), safe(request.session));
     await mkdir(sessionDir, { recursive: true });
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -574,7 +581,7 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
     const deletion = (async () => {
       if (pending != null) await stopSessions([pending], "Terminal deleted");
       if (sessions.get(key) === pending) sessions.delete(key);
-      await rm(resolve(sessionRoot, safe(prKey), safe(sessionName)), { recursive: true, force: true });
+      await rm(resolve(terminalSessionsDirFor(sessionRoot, prKey), safe(sessionName)), { recursive: true, force: true });
     })();
     deletions.set(key, deletion);
     void deletion.finally(() => { if (deletions.get(key) === deletion) deletions.delete(key); }).catch(() => undefined);

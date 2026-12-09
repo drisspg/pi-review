@@ -6,9 +6,20 @@ import { api } from "../api";
 export type ActivityContext = { surface: "review"; prKey: string } | { surface: "home" };
 
 const TICK_MS = 5_000;
-/** No keyboard/mouse/scroll input for this long means you stepped away; time stops counting. */
-const IDLE_MS = 90_000;
+/** No activity for this long means you stepped away; long enough to read a review or diff without touching anything. */
+export const IDLE_MS = 5 * 60_000;
 const FLUSH_MS = 30_000;
+
+let lastActivityAt = Date.now();
+
+/**
+ * Something the reviewer is engaging with happened: input in this window, input inside the
+ * sandboxed overview page, or output streaming from a Pi terminal or analysis they are watching.
+ * Time still counts only while this tab is visible and focused.
+ */
+export function noteActivity(): void {
+  lastActivityAt = Date.now();
+}
 
 function send(context: ActivityContext, ms: number, keepalive: boolean): void {
   if (ms <= 0) return;
@@ -17,13 +28,12 @@ function send(context: ActivityContext, ms: number, keepalive: boolean): void {
 
 /**
  * Count focused review time: only while the tab is visible, the window has focus, and there was
- * input in the last 90s. Time accrues in 5s ticks and flushes every 30s, on context switches,
- * and when the page is hidden, so closing a tab loses at most one tick.
+ * activity (see noteActivity) in the last 5 minutes. Time accrues in 5s ticks and flushes every
+ * 30s, on context switches, and when the page is hidden, so closing a tab loses at most one tick.
  */
 export function useActivityTracker(context: ActivityContext): void {
   const contextRef = useRef(context);
   const pendingRef = useRef(0);
-  const lastInputRef = useRef(Date.now());
   const key = context.surface === "review" ? `review:${context.prKey}` : "home";
 
   useEffect(() => {
@@ -33,13 +43,12 @@ export function useActivityTracker(context: ActivityContext): void {
       pendingRef.current = 0;
     }
     contextRef.current = context;
-    lastInputRef.current = Date.now();
+    noteActivity();
     // `key` identifies the context; the object itself is recreated on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
   useEffect(() => {
-    const markInput = () => { lastInputRef.current = Date.now(); };
     const flush = (keepalive: boolean) => {
       send(contextRef.current, pendingRef.current, keepalive);
       pendingRef.current = 0;
@@ -47,18 +56,18 @@ export function useActivityTracker(context: ActivityContext): void {
     const onHidden = () => { if (document.visibilityState === "hidden") flush(true); };
     const onPageHide = () => flush(true);
     const events = ["keydown", "mousedown", "mousemove", "wheel", "scroll", "touchstart"] as const;
-    for (const name of events) window.addEventListener(name, markInput, { passive: true, capture: true });
+    for (const name of events) window.addEventListener(name, noteActivity, { passive: true, capture: true });
     document.addEventListener("visibilitychange", onHidden);
     window.addEventListener("pagehide", onPageHide);
     const timer = window.setInterval(() => {
       const focused = document.visibilityState === "visible" && document.hasFocus();
-      if (focused && Date.now() - lastInputRef.current < IDLE_MS) pendingRef.current += TICK_MS;
+      if (focused && Date.now() - lastActivityAt < IDLE_MS) pendingRef.current += TICK_MS;
       if (pendingRef.current >= FLUSH_MS) flush(false);
     }, TICK_MS);
     return () => {
       flush(true);
       window.clearInterval(timer);
-      for (const name of events) window.removeEventListener(name, markInput, { capture: true });
+      for (const name of events) window.removeEventListener(name, noteActivity, { capture: true });
       document.removeEventListener("visibilitychange", onHidden);
       window.removeEventListener("pagehide", onPageHide);
     };

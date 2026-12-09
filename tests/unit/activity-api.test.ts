@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createActivityApi, estimateUsageSessions, MAX_HEARTBEAT_MS, renderActivityReport, resolveActivityLedgerPath, weekStartOf, type ActivityApiDeps, type GithubReview, type GithubReviewStore } from "../../src/activity-api.js";
+import { createActivityApi, estimateUsageSessions, MAX_HEARTBEAT_MS, sessionTurnIntervals, subtractIntervals, unionIntervals, renderActivityReport, resolveActivityLedgerPath, weekStartOf, type ActivityApiDeps, type GithubReview, type GithubReviewStore } from "../../src/activity-api.js";
 import type { ReviewMemoryRecord, StoredPullRequest } from "../../src/types.js";
 
 const PR = "github.com/pytorch/pytorch#100";
@@ -81,6 +81,40 @@ test("summary joins measured time, workflow actions, and submitted reviews per d
   assert.equal(today.totals.activeMs, 120_000);
   assert.equal(today.totals.reviews.ARCHIVED, 0);
   assert.equal((await h.api.summary("all")).totals.reviews.APPROVE, 1);
+});
+
+test("turns in a PR's Pi sessions add only wall-clock time nothing else counted", async () => {
+  const OTHER = "github.com/pytorch/pytorch#200";
+  const turns = ["2026-09-10T10:00:00Z", "2026-09-10T10:02:00Z", "2026-09-10T11:00:00Z", "2026-09-09T23:58:00Z", "2026-09-10T11:58:00Z"];
+  const h = harness({ listSessionTurns: async () => [{ prKey: PR, turns }, { prKey: OTHER, turns: ["2026-09-10T11:02:00Z"] }, { prKey: "not a pr", turns }] });
+  // Measurement began the evening before; the app then counted 10:01–10:03 on the home page.
+  h.setNow("2026-09-09T20:00:00Z");
+  await h.api.heartbeat({ surface: "review", ms: 1000, prKey: PR });
+  h.setNow("2026-09-10T10:03:00Z");
+  await h.api.heartbeat({ surface: "home", ms: 120_000 });
+  h.setNow("2026-09-10T12:00:00Z");
+
+  const today = await h.api.summary("today");
+  // PR: 10:00–10:02 + 10:02–10:07 + 11:00–11:05 + 11:58–12:00 (not past now) = 14 min, minus the home page's 10:01–10:03 = 12.
+  // OTHER: 11:02–11:07 overlaps PR's 11:00–11:05, so only 11:05–11:07 = 2 more. The 23:58 turn's 00:00–00:03 tail is today's too.
+  assert.equal(today.totals.piSessionMs, (12 + 2 + 3) * 60_000);
+  assert.equal(today.totals.activeMs, (12 + 2 + 3 + 2) * 60_000);
+  assert.equal(today.prs.find((entry) => entry.prKey === OTHER)?.ms, 2 * 60_000);
+  assert.ok(today.prs.every((entry) => entry.lastAt <= "2026-09-10T12:00:00Z"), "credit never runs past now");
+  const week = await h.api.summary("7d");
+  assert.deepEqual(week.days.slice(-2).map((entry) => entry.activeMs), [2 * 60_000 + 1000, (12 + 2 + 3 + 2) * 60_000], "a turn crossing midnight is split between its days");
+
+  const early = harness({ listSessionTurns: async () => [{ prKey: PR, turns }] });
+  early.setNow("2026-09-10T11:30:00Z");
+  await early.api.heartbeat({ surface: "home", ms: 1000 });
+  early.setNow("2026-09-10T12:00:00Z");
+  assert.equal((await early.api.summary("today")).totals.piSessionMs, 2 * 60_000, "before measurement began only the estimate counts");
+});
+
+test("interval helpers credit turns until the next one and subtract covered time", () => {
+  assert.deepEqual(sessionTurnIntervals(["1970-01-01T00:00:10.000Z", "1970-01-01T00:00:00.000Z"], 60_000), [{ start: 0, end: 10_000 }, { start: 10_000, end: 70_000 }]);
+  assert.deepEqual(unionIntervals([{ start: 5, end: 9 }, { start: 0, end: 5 }, { start: 20, end: 30 }]), [{ start: 0, end: 9 }, { start: 20, end: 30 }]);
+  assert.deepEqual(subtractIntervals([{ start: 0, end: 100 }], [{ start: 10, end: 20 }, { start: 90, end: 120 }]), [{ start: 0, end: 10 }, { start: 20, end: 90 }]);
 });
 
 test("time before measurement began is estimated from interactive usage bursts and kept separate", async () => {

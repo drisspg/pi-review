@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { openFileInEditor } from "../api";
+import { noteActivity } from "../lib/activity";
 import { overviewFrameDocument, overviewMessages, overviewTabDocument, parseOverviewRef, type OverviewTheme } from "../lib/overview-page";
 import { isLightTheme } from "../lib/theme";
 
@@ -32,15 +33,22 @@ export function OverviewPage({ html, prUrl }: { html: string; prUrl: string }) {
   const currentTheme = useRef(theme);
   currentTheme.current = theme;
   // Theme changes are posted in place so the page keeps its interactive state.
-  const srcDoc = useMemo(() => overviewFrameDocument(html, currentTheme.current), [html]);
+  const activityToken = useMemo(() => crypto.randomUUID(), [html]);
+  const srcDoc = useMemo(() => overviewFrameDocument(html, currentTheme.current, activityToken), [html, activityToken]);
   const postTheme = () => frame.current?.contentWindow?.postMessage({ type: overviewMessages.theme, theme: currentTheme.current }, "*");
   useEffect(postTheme, [theme]);
   useEffect(() => {
     const last = { ref: 0, key: 0 };
     function onMessage(event: MessageEvent): void {
+      if (event.source !== frame.current?.contentWindow) return;
+      // Reading and scrolling the page counts as review activity; the token proves the bridge sent it.
+      if (event.data?.type === overviewMessages.activity) {
+        if (event.data.token === activityToken) noteActivity();
+        return;
+      }
       // Act only on the frame's messages, right after the user clicked or typed inside it: the frame
       // holds focus only after a gesture in it, and activation alone may come from the app.
-      if (event.source !== frame.current?.contentWindow || document.activeElement !== frame.current || !navigator.userActivation?.isActive) return;
+      if (document.activeElement !== frame.current || !navigator.userActivation?.isActive) return;
       const kind = event.data?.type === overviewMessages.key ? "key" : "ref";
       if (performance.now() - last[kind] < MESSAGE_GAP_MS) return;
       if (kind === "key") {
@@ -56,6 +64,6 @@ export function OverviewPage({ html, prUrl }: { html: string; prUrl: string }) {
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [prUrl]);
+  }, [prUrl, activityToken]);
   return <iframe ref={frame} className="overview-page-frame" title="PR overview" sandbox="allow-scripts" srcDoc={srcDoc} onLoad={postTheme} />;
 }

@@ -7,6 +7,11 @@ import "@xterm/xterm/css/xterm.css";
 import "./PiTerminal.css";
 
 import type { DraftReview } from "../types";
+import { noteActivity } from "../lib/activity";
+
+/** Output this size within a few seconds is Pi working, not a footer or status-line redraw. */
+const WATCHED_OUTPUT_CHARS = 1024;
+const WATCH_WINDOW_MS = 5_000;
 
 export type PiTerminalTarget = {
   path: string;
@@ -170,6 +175,7 @@ export function PiTerminal({ prKey, headSha, session = "main", context, target, 
       return false;
     });
 
+    let watch = { since: 0, chars: 0 };
     socket.addEventListener("message", (event) => {
       let message: PiTerminalServerMessage;
       try {
@@ -186,6 +192,11 @@ export function PiTerminal({ prKey, headSha, session = "main", context, target, 
         });
       } else if (message.type === "output") {
         const chars = message.data.length;
+        // Watching Pi work in a terminal is review time, even without touching the keyboard.
+        const now = Date.now();
+        if (now - watch.since > WATCH_WINDOW_MS) watch = { since: now, chars: 0 };
+        watch.chars += chars;
+        if (watch.chars >= WATCHED_OUTPUT_CHARS) noteActivity();
         terminal.write(message.data, () => acknowledgeOutput(chars));
       } else if (message.type === "draftReview") {
         onDraftReviewRef.current?.(message.draftReview);

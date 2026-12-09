@@ -32,7 +32,9 @@ import { createPiApi } from "./pi-api.js";
 import { createAnalysisApi } from "./analysis-api.js";
 import { createPiTerminalApi } from "./pi-terminal-api.js";
 import { createPiTerminalDraftApi } from "./pi-terminal-draft-api.js";
-import { createPiTerminalManager } from "./pi-terminal.js";
+import { createPiTerminalManager, defaultTerminalSessionRoot, terminalSessionsDirFor } from "./pi-terminal.js";
+import { createPiSessionActivity, piSessionDirName } from "./pi-session-activity.js";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { attachPiTerminalWebSocketServer } from "./pi-terminal-websocket.js";
 import { askPi, disposePiSession, disposePiSessions, piActivity, piDiagnostics, piSessionCwd, piSessionReviewContext, piRunModel, prewarmPiSession, registerPiSessionContext, setPiModel } from "./pi-session.js";
 import { createPrApi, defaultPrApiDeps } from "./pr-api.js";
@@ -157,6 +159,13 @@ const activityApi = createActivityApi({
   readGithubReviews: async () => existsSync(activityGithubPath) ? JSON.parse(await readFile(activityGithubPath, "utf8")) as GithubReviewStore : null,
   writeGithubReviews: (store) => writeFileAtomic(activityGithubPath, `${JSON.stringify(store)}\n`),
   writeReport: (markdown) => writeFileAtomic(activityReportPath, markdown),
+  // A PR's Pi sessions: this app's terminals for it, and Pi runs elsewhere (e.g. Herdr) in its checkout.
+  ...(activitySyncEnabled ? {
+    listSessionTurns: createPiSessionActivity(async () => (await listRecentPullRequests()).map((pr) => ({
+      prKey: pr.key,
+      dirs: [terminalSessionsDirFor(defaultTerminalSessionRoot(), pr.key), join(getAgentDir(), "sessions", piSessionDirName(worktreeDirForRef(pr.ref)))],
+    }))),
+  } : {}),
 });
 logger.info("activity", "ledger path", { path: activityLedgerPath, report: activityReportPath, githubSync: activitySyncEnabled });
 const ACTIVITY_SYNC_CHECK_MS = 6 * 60 * 60 * 1000;

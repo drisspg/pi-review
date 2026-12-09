@@ -1,3 +1,4 @@
+import type { PrSessionTurns } from "./pi-session-activity.js";
 import type { ReviewMemoryRecord, StoredPullRequest } from "./types.js";
 
 /**
@@ -11,6 +12,11 @@ import type { ReviewMemoryRecord, StoredPullRequest } from "./types.js";
  * PR on one local day with its strongest verdict, because GitHub records every thread reply as a
  * separate COMMENTED review. Days before the ledger existed get an explicitly labeled time
  * estimate from bursts of interactive events in the usage log.
+ *
+ * Time in a PR's Pi sessions counts too, from the reviewer's own turns in them (see
+ * pi-session-activity.ts): each turn credits up to five minutes, until the next turn, and adds only
+ * wall-clock time nothing else counted, so working in an in-app terminal while the tab is
+ * counting, or in two PRs' sessions at once, is not counted twice.
  */
 export type ActivitySurface = "review" | "home";
 export type ActivityAction = "pre-review:accept" | "pre-review:draft" | "pre-review:close" | "send-back" | `triage:${string}`;
@@ -39,6 +45,8 @@ export type ActivitySummary = {
     activeMs: number;
     reviewMs: number;
     homeMs: number;
+    /** Part of activeMs credited only from PR Pi-session turns, when the app was not counting. */
+    piSessionMs: number;
     estimatedMs: number;
     reviews: { APPROVE: number; REQUEST_CHANGES: number; COMMENT: number; ARCHIVED: number };
     /** Where submitted reviews (PR-days) happened: through Pi Review, or only on GitHub. */
@@ -76,6 +84,8 @@ export type ActivityApiDeps = {
   writeGithubReviews: (store: GithubReviewStore) => Promise<void>;
   /** Readable year-to-date note (e.g. in a notes vault), rewritten after each sync. */
   writeReport?: (markdown: string) => Promise<void>;
+  /** The reviewer's turns in each PR's Pi sessions since an instant (null: all time). */
+  listSessionTurns?: (since: string | null) => Promise<PrSessionTurns[]>;
 };
 
 export type ActivityApi = {
@@ -188,6 +198,42 @@ export function resolveActivityLedgerPath(input: { env: NodeJS.ProcessEnv; confi
 
 /** One heartbeat may cover at most this much time, so a stuck or replayed client cannot inflate totals. */
 export const MAX_HEARTBEAT_MS = 2 * 60 * 1000;
+/** A turn in a PR's Pi session credits this much reading and waiting, matching the app's idle cutoff. */
+export const SESSION_TURN_CREDIT_MS = 5 * 60 * 1000;
+
+type Interval = { start: number; end: number };
+
+/** Each turn credits [turn, min(next turn, turn + credit)]. */
+export function sessionTurnIntervals(turns: string[], creditMs = SESSION_TURN_CREDIT_MS): Interval[] {
+  const times = [...new Set(turns.map((turn) => Date.parse(turn)).filter(Number.isFinite))].sort((a, b) => a - b);
+  return times.map((start, index) => ({ start, end: Math.min(times[index + 1] ?? Infinity, start + creditMs) }));
+}
+
+/** The parts of `intervals` not covered by `covered`; both sorted and non-overlapping. */
+export function subtractIntervals(intervals: Interval[], covered: Interval[]): Interval[] {
+  const out: Interval[] = [];
+  for (const interval of intervals) {
+    let start = interval.start;
+    for (const cut of covered) {
+      if (cut.end <= start || cut.start >= interval.end) continue;
+      if (cut.start > start) out.push({ start, end: cut.start });
+      start = Math.max(start, cut.end);
+    }
+    if (start < interval.end) out.push({ start, end: interval.end });
+  }
+  return out;
+}
+
+/** Overlapping or touching intervals merged, in order. */
+export function unionIntervals(intervals: Interval[]): Interval[] {
+  const merged: Interval[] = [];
+  for (const next of [...intervals].sort((a, b) => a.start - b.start)) {
+    const last = merged.at(-1);
+    if (last != null && next.start <= last.end) last.end = Math.max(last.end, next.end);
+    else merged.push({ ...next });
+  }
+  return merged;
+}
 const PR_KEY = /^github\.com\/[\w.-]+\/[\w.-]+#\d+$/;
 const ESTIMATE_GAP_MS = 10 * 60 * 1000;
 const ESTIMATE_SESSION_CREDIT_MS = 3 * 60 * 1000;
@@ -284,7 +330,7 @@ export function createActivityApi(deps: ActivityApiDeps): ActivityApi {
       const from = range === "all" ? null : range === "year" ? startOfYear(now) : startOfDay(now, range === "today" ? 0 : range === "7d" ? 6 : 29);
       const inRange = (at: string) => from == null || at >= from;
       await writes;
-      const [ledgerText, memory, prs, githubStore] = await Promise.all([deps.readLedger().catch(() => ""), deps.listReviewMemoryRecords(), deps.listRecentPullRequests(), deps.readGithubReviews().catch(() => null)]);
+      const [ledgerText, memory, prs, githubStore, sessionTurns] = await Promise.all([deps.readLedger().catch(() => ""), deps.listReviewMemoryRecords(), deps.listRecentPullRequests(), deps.readGithubReviews().catch(() => null), deps.listSessionTurns?.(from).catch(() => []) ?? Promise.resolve([])]);
       const ledger = parseLines(ledgerText, isLedgerEvent);
       const trackingSince = ledger.find((event) => event.kind === "time")?.at ?? null;
       // The usage log only grows and the estimate only covers time before measurement began, so it is computed once.
@@ -313,18 +359,48 @@ export function createActivityApi(deps: ActivityApiDeps): ActivityApi {
         if (at > entry.lastAt) entry.lastAt = at;
         return entry;
       };
-      const totals: ActivitySummary["totals"] = { activeMs: 0, reviewMs: 0, homeMs: 0, estimatedMs: 0, reviews: { APPROVE: 0, REQUEST_CHANGES: 0, COMMENT: 0, ARCHIVED: 0 }, reviewsVia: { piReview: 0, githubOnly: 0 }, reviewComments: 0, preReview: { accept: 0, draft: 0, close: 0 }, triage: 0, sendBack: 0, prsTouched: 0, avgMsPerReviewedPr: null };
+      const totals: ActivitySummary["totals"] = { activeMs: 0, reviewMs: 0, homeMs: 0, piSessionMs: 0, estimatedMs: 0, reviews: { APPROVE: 0, REQUEST_CHANGES: 0, COMMENT: 0, ARCHIVED: 0 }, reviewsVia: { piReview: 0, githubOnly: 0 }, reviewComments: 0, preReview: { accept: 0, draft: 0, close: 0 }, triage: 0, sendBack: 0, prsTouched: 0, avgMsPerReviewedPr: null };
 
       for (const event of ledger) {
-        if (!inRange(event.at)) continue;
-        if (event.kind === "time") {
-          totals.activeMs += event.ms;
-          if (event.surface === "review") totals.reviewMs += event.ms;
-          else totals.homeMs += event.ms;
-          day(event.at).activeMs += event.ms;
-          if (event.prKey != null) pr(event.prKey, event.at).ms += event.ms;
-          continue;
+        if (event.kind !== "time" || !inRange(event.at)) continue;
+        totals.activeMs += event.ms;
+        if (event.surface === "review") totals.reviewMs += event.ms;
+        else totals.homeMs += event.ms;
+        day(event.at).activeMs += event.ms;
+        if (event.prKey != null) pr(event.prKey, event.at).ms += event.ms;
+      }
+
+      // Pi-session turns add only wall-clock time nothing else counted: not while the app was counting
+      // (any PR or the home page), not twice for overlapping turns in two PRs, and not before
+      // measurement began (that period has its own estimate).
+      const startMs = Math.max(from == null ? -Infinity : Date.parse(from), trackingSince == null ? Infinity : Date.parse(trackingSince));
+      const nowMs = Date.parse(now);
+      let covered = unionIntervals(ledger.flatMap((event) => event.kind === "time" ? [{ start: Date.parse(event.at) - event.ms, end: Date.parse(event.at) }] : []));
+      const turnIntervals = sessionTurns.filter(({ prKey }) => PR_KEY.test(prKey))
+        .flatMap(({ prKey, turns }) => sessionTurnIntervals(turns).map((interval) => ({ prKey, start: Math.max(interval.start, startMs), end: Math.min(interval.end, nowMs) })))
+        .filter(({ start, end }) => end > start)
+        .sort((x, y) => x.start - y.start);
+      for (const { prKey, start, end } of turnIntervals) {
+        const credited = subtractIntervals([{ start, end }], covered);
+        covered = unionIntervals([...covered, ...credited]);
+        for (const piece of credited) {
+          // A piece that crosses local midnight is split so each day gets its own share.
+          for (let at = piece.start; at < piece.end;) {
+            const nextMidnight = Date.parse(startOfDay(new Date(at).toISOString(), -1));
+            const stop = Math.min(piece.end, nextMidnight > at ? nextMidnight : piece.end);
+            const ms = stop - at;
+            totals.activeMs += ms;
+            totals.reviewMs += ms;
+            totals.piSessionMs += ms;
+            day(new Date(at).toISOString()).activeMs += ms;
+            pr(prKey, new Date(stop).toISOString()).ms += ms;
+            at = stop;
+          }
         }
+      }
+
+      for (const event of ledger) {
+        if (!inRange(event.at) || event.kind === "time") continue;
         pr(event.prKey, event.at, event.title, event.url).actions.push(event.action);
         if (event.action.startsWith("pre-review:")) {
           totals.preReview[event.action.slice("pre-review:".length) as "accept" | "draft" | "close"] += 1;

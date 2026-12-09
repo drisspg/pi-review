@@ -24,6 +24,15 @@ test("the frame document puts the CSP and bridge first in the head, never in a <
   assert.match(headless, /^<!doctype html><html><head><meta http-equiv="Content-Security-Policy"[\s\S]*<\/head><body>hi/);
 });
 
+test("the bridge reports trusted input with a token page script cannot read", () => {
+  const framed = overviewFrameDocument(page, "dark", "tok-123");
+  assert.match(framed, /var t="tok-123"/);
+  assert.match(framed, /document\.currentScript\.remove\(\)/, "the bridge removes itself so the token is not in the DOM");
+  assert.match(framed, /if\(!e\.isTrusted\)return/, "synthetic events are not reported");
+  assert.match(framed, /var P=parent,N=Date\.now/, "parent is captured before page script can replace it");
+  assert.match(framed, /P\.postMessage\(\{type:m\.activity,token:t\}/);
+});
+
 test("the new-tab document only frames the page in the same sandbox", () => {
   const tab = overviewTabDocument('<!doctype html><html><head></head><body><script>fetch("/api")</script><a title="a&b">x</a></body></html>', "dark");
   assert.match(tab, /<iframe sandbox="allow-scripts" srcdoc="/);
