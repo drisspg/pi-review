@@ -36,6 +36,7 @@ const PI_THINKING_LEVEL_BY_PURPOSE: Record<string, ThinkingLevel> = {
   "inline-chat": "low",
   "main-review": "medium",
   "review-memory-distill": "low",
+  "review-distill": "low",
   "test-pr": "medium",
 };
 
@@ -53,6 +54,8 @@ const PI_TOOLS_BY_PURPOSE: Record<string, string[]> = {
   "inline-chat": CHAT_TOOLS,
   "main-review": REVIEW_TOOLS,
   "review-memory-distill": CHAT_TOOLS,
+  // An editor of finished findings, not an investigator: nothing to read or run.
+  "review-distill": [],
   "test-pr": REVIEW_TOOLS,
 };
 

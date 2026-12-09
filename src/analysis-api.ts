@@ -3,9 +3,10 @@ import type { Code, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { ANALYSIS_KINDS, ANALYSIS_VERSION, EXPLAIN_VERSION, OVERVIEW_VERSION, REVIEW_PAIR_VERSION, sameReviewPair, type AnalysisKind, type AnalysisProvenance, type AnalysisResult, type AnalysisRun } from "./analysis-types.js";
-import { focusReviewIsInconclusive, parseFocusAreas, publishedFocusSection, splitFocusFinding } from "./focus.js";
+import { focusAreaLocation, focusReviewIsInconclusive, parseFocusAreas, publishedFocusSection, splitFocusFinding, type FocusArea } from "./focus.js";
 import { parseGuideChapters } from "./guide.js";
 import { extractOverviewHtml } from "./overview-html.js";
+import { parseDistilledReview, spliceFindingProse, type FindingProseEdit } from "./review-distill.js";
 import type { ReviewDraftToolContext } from "./review-draft-tool.js";
 import { parseReviewVisual, reviewVisualInstructions } from "./review-visual.js";
 import type { ReviewPromptApi } from "./review-prompt-api.js";
@@ -26,6 +27,8 @@ export type AnalysisApiDeps = Pick<SavedAnalysisApiDeps, "saveGuideReview" | "sa
   buildPrompt: ReviewPromptApi["build"];
   askPi: (prKey: string, prompt: string, purpose: string, freshConversation?: boolean) => Promise<string>;
   modelForRun: (prKey: string, purpose: string) => Promise<{ model: string; thinkingLevel: string }>;
+  /** Whether a finished paired review gets the opt-in editor pass (`distillModel`). */
+  distillReviews?: () => boolean;
   activity?: (prKey: string, purpose: string) => Promise<NonNullable<AnalysisRun["activity"]>>;
   record?: (name: string, data: Record<string, unknown>) => void;
 };
@@ -247,7 +250,7 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
   async function ask(run: AnalysisRun, context: ReviewDraftToolContext, mode: string, extra: Record<string, unknown>) {
     const { prompt, purpose } = await deps.buildPrompt({ ...extra, mode, prKey: run.prKey, files: context.files });
     assertCurrent(run, context);
-    const answer = await deps.askPi(run.prKey, prompt, purpose, mode === "main-review" || mode === "focus-review");
+    const answer = await deps.askPi(run.prKey, prompt, purpose, mode === "main-review" || mode === "focus-review" || mode === "review-distill");
     assertCurrent(run, context);
     return { answer: checkedAnswer(answer), purpose };
   }
@@ -293,6 +296,60 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
     return published;
   }
 
+  function illustrated(markdown: string, where: string): boolean {
+    try { requireIllustration(markdown, where); return true; } catch { return false; }
+  }
+
+  /**
+   * Opt-in editor pass: a separate model rewrites the verdict and each finding's title and
+   * explanation for a human reader. Locations, Repro and Evidence never pass through it. A part
+   * whose rewrite drops the reviewer's figure or cannot be spliced back keeps the reviewer's text;
+   * a failed pass publishes the review as reviewed. Like the figure repair, never a publication gate.
+   */
+  async function distill(main: AnalysisRun, focus: AnalysisRun, context: ReviewDraftToolContext, verdict: string, focusAnswer: string, areas: FocusArea[]) {
+    let published = { verdict, focusAnswer, areas, distilledBy: undefined as string | undefined };
+    if (!deps.distillReviews?.()) return published;
+    main.reviewStage = focus.reviewStage = "distill";
+    const sections = areas.map(area => splitFocusFinding(area.body));
+    let outcome: string;
+    try {
+      const { answer, purpose } = await ask(main, context, "review-distill", {
+        verdict, findings: areas.map((area, index) => ({ location: focusAreaLocation(area), title: area.title, ...sections[index] })),
+      });
+      const rewrite = parseDistilledReview(answer, areas.length);
+      const keepsFigure = (before: string, after: string, where: string) => !illustrated(before, where) || illustrated(after, where);
+      const nextVerdict = keepsFigure(verdict, rewrite.verdict, "the verdict") ? rewrite.verdict : verdict;
+      const nonBlocking = /^\*\*Non-blocking\.\*\*/;
+      const kept: string[] = [];
+      const edits: FindingProseEdit[] = areas.flatMap((area, index) => {
+        const explanation = sections[index].explanation;
+        const finding = rewrite.findings[index];
+        const lost = !keepsFigure(explanation, finding.explanation, area.title) ? "dropped its figure"
+          : nonBlocking.test(explanation) && !nonBlocking.test(finding.explanation) ? "dropped its Non-blocking marker" : null;
+        if (lost) kept.push(`${focusAreaLocation(area)}: ${lost}`);
+        return lost ? [] : [{ area, explanation, rewrite: finding }];
+      });
+      const spliced = spliceFindingProse(focusAnswer, edits);
+      kept.push(...spliced.kept);
+      const nextAnswer = spliced.answer;
+      const nextAreas = verifiedAreas(nextAnswer, context, false);
+      const unchanged = nextAreas.length === areas.length && nextAreas.every((area, index) => {
+        const { repro, evidence } = splitFocusFinding(area.body);
+        return area.id === areas[index].id && repro === sections[index].repro && evidence === sections[index].evidence;
+      });
+      if (!unchanged) throw new InvalidAnalysisError("The rewrite moved a finding or changed its Repro or Evidence.");
+      const verdictRewritten = nextVerdict !== verdict;
+      outcome = `rewrote ${verdictRewritten ? "the verdict" : "no verdict"} and ${areas.length - kept.length}/${areas.length} findings${kept.length ? `; kept as reviewed: ${kept.join("; ")}` : ""}`;
+      if (verdictRewritten || kept.length < areas.length) published = { verdict: nextVerdict, focusAnswer: nextAnswer, areas: nextAreas, distilledBy: (await deps.modelForRun(main.prKey, purpose)).model };
+    } catch (error) {
+      assertCurrent(main, context);
+      outcome = `published as reviewed: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    assertCurrent(main, context);
+    deps.record?.("analysis:distill", { runId: main.id, outcome });
+    return published;
+  }
+
   /** Only the reconciled verdict and surviving navigable evidence are durable. */
   async function reviewPair(main: AnalysisRun, focus: AnalysisRun, context: ReviewDraftToolContext, force: boolean) {
     const [review, scan, prs] = await Promise.all([previousRecord(main.kind, main.prKey, main.headSha), previousRecord(focus.kind, focus.prKey, focus.headSha), deps.listRecentPullRequests()]);
@@ -316,14 +373,14 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
         maintainerDraft, investigation: independent.value.answer,
         previousAiReview: review?.answer, previousFocusAreas: scan?.answer,
       }, (answer, illustrated) => publishedAreas(answer, context, illustrated));
-      const { focusAnswer, areas } = verified.value;
       main.reviewStage = focus.reviewStage = "synthesis";
       const final = await illustratedTurn(main, focus, context, "review-synthesis", { maintainerDraft, investigation: verified.answer }, (answer, illustrated) => { if (illustrated) requireIllustration(answer, "the general verdict"); });
       const [maintainer, investigator] = await Promise.all([deps.modelForRun(main.prKey, final.purpose), deps.modelForRun(focus.prKey, verified.purpose)]);
       assertCurrent(main, context);
-      const provenance = { reviewPairId: main.id, version: REVIEW_PAIR_VERSION };
+      const { verdict, focusAnswer, areas, distilledBy } = await distill(main, focus, context, final.answer, verified.value.focusAnswer, verified.value.areas);
+      const provenance = { reviewPairId: main.id, version: REVIEW_PAIR_VERSION, ...(distilledBy ? { distilledBy } : {}) };
       const saved = await deps.saveReviewPair({
-        review: { prKey: main.prKey, headSha: main.headSha, answer: final.answer, messages: [{ role: "pi", kind: "general-review", title: "General review", text: final.answer }], provenance: { ...provenance, ...maintainer, runId: main.id } },
+        review: { prKey: main.prKey, headSha: main.headSha, answer: verdict, messages: [{ role: "pi", kind: "general-review", title: "General review", text: verdict }], provenance: { ...provenance, ...maintainer, runId: main.id } },
         scan: { prKey: main.prKey, headSha: main.headSha, answer: focusAnswer, areaStates: {}, provenance: { ...provenance, ...investigator, runId: focus.id } },
       });
       assertCurrent(main, context);
@@ -411,7 +468,7 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
     const run = runs.get(payload.runId);
     if (run == null) throw new Error("Unknown analysis run; reopen the PR to load saved results.");
     if (run.status === "running" && deps.activity != null) {
-      const purpose = run.reviewStage === "verification" ? "focus-review" : run.reviewStage === "synthesis" ? "main-review" : run.kind === "code-walk" ? "flow-dag" : run.kind;
+      const purpose = run.reviewStage === "verification" ? "focus-review" : run.reviewStage === "synthesis" ? "main-review" : run.reviewStage === "distill" ? "review-distill" : run.kind === "code-walk" ? "flow-dag" : run.kind;
       const activity = await deps.activity(run.prKey, purpose).catch(() => undefined);
       return { run: { ...run, activity: activity && run.reviewStage ? { ...activity, label: `${run.reviewStage} · ${activity.label}` } : activity } };
     }

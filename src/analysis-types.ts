@@ -19,6 +19,8 @@ export type AnalysisProvenance = {
   version: number;
   model: string;
   thinkingLevel: string;
+  /** The editor model that rewrote this paired review's prose for readability, when one did. */
+  distilledBy?: string;
 };
 
 export type AnalysisResult =
@@ -42,7 +44,7 @@ export type AnalysisRun = {
   finishedAt?: string;
   result?: AnalysisResult;
   companion?: AnalysisResult;
-  reviewStage?: "discovery" | "verification" | "synthesis";
+  reviewStage?: "discovery" | "verification" | "synthesis" | "distill";
   error?: string;
   rawAnswer?: string;
   activity?: import("./pi-session.js").PiActivity;

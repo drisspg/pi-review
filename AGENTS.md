@@ -65,9 +65,10 @@ src/                    Node server (TypeScript, ESM, run via tsx)
                         PI_REVIEW_PRE_REVIEW_ASSESSOR=0; never posts to GitHub
   schematic.ts          Shared JSON graph contract for the overview and review figures.
   analysis-api.ts       Either General or Focus starts one coordinated review for the current HEAD:
-                        independent maintainer/investigator passes, verification, then one verdict.
-                        Persist both final projections atomically; never copy provisional or refuted
-                        claims. Keep paired history/progress attached to the matching generation.
+                        independent maintainer/investigator passes, verification, then one verdict;
+                        with `distillModel` set, an editor pass (review-distill.ts) rewrites only
+                        the verdict and finding prose, never locations, Repro or Evidence. Persist
+                        both final projections atomically; never copy provisional or refuted claims. Keep paired history/progress attached to the matching generation.
                         See docs/analysis.md for lifecycle and output contracts.
   state.ts              StateStore: JSON persistence of AppState (PRs, drafts, viewed files,
                         AI/guide/focus-scan records, reviewer memory) at PI_REVIEW_STATE_PATH

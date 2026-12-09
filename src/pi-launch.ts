@@ -14,9 +14,10 @@ export type PiModelRef = { provider: string; id: string };
  * Machine-local Pi Review overrides. `model` is `provider/id` or an ordered list of them: the first
  * is requested, and any listed model is accepted (launchers may route one provider to another,
  * e.g. openai -> plugboard-codex). `models` is that list; `model` stays the first entry.
- * `activityLedgerPath` relocates the review activity ledger (e.g. into a notes vault).
+ * `reviewModel` runs the background analyses; `distillModel` (opt-in) rewrites a finished paired
+ * review for readability. `activityLedgerPath` relocates the review activity ledger (e.g. into a notes vault).
  */
-export type PiReviewLocalConfig = { piCommand?: string; model?: PiModelRef; models?: PiModelRef[]; reviewModels?: PiModelRef[]; thinkingLevel?: string; activityLedgerPath?: string };
+export type PiReviewLocalConfig = { piCommand?: string; model?: PiModelRef; models?: PiModelRef[]; reviewModels?: PiModelRef[]; distillModels?: PiModelRef[]; thinkingLevel?: string; activityLedgerPath?: string };
 
 /** Read this app checkout's optional machine-local config, never a reviewed PR's config. */
 export function readPiReviewLocalConfig(configPath = localConfigPath()): PiReviewLocalConfig {
@@ -51,6 +52,7 @@ export function readPiReviewLocalConfig(configPath = localConfigPath()): PiRevie
     result.model = result.models[0];
   }
   if (config?.reviewModel !== undefined) result.reviewModels = modelList(config.reviewModel);
+  if (config?.distillModel !== undefined) result.distillModels = modelList(config.distillModel);
   const thinkingLevel = text("thinkingLevel");
   if (thinkingLevel) result.thinkingLevel = thinkingLevel;
   const activityLedgerPath = text("activityLedgerPath");
@@ -95,8 +97,17 @@ export function piLaunch(args: string[], env: NodeJS.ProcessEnv = process.env, l
  */
 const REVIEW_MODEL_PURPOSES: ReadonlySet<string> = new Set<Extract<AnalysisKind, "main-review" | "focus-review" | "explain"> | "flow-dag">(["main-review", "focus-review", "flow-dag", "explain"]);
 
+/** The editor pass that rewrites a finished paired review; it uses `distillModel` and runs only when one is configured. */
+export const REVIEW_DISTILL_PURPOSE = "review-distill";
+
+/** Whether finished paired reviews get a readability pass (`distillModel` is set). */
+export function reviewDistillEnabled(local = readPiReviewLocalConfig()): boolean {
+  return (local.distillModels?.length ?? 0) > 0;
+}
+
 /** Acceptable models in preference order: the Pi Review list, else the single global default (empty = Pi decides). */
 export function piModelCandidates(cwd = process.cwd(), purpose?: string, agentDir = getAgentDir(), local = readPiReviewLocalConfig()): PiModelRef[] {
+  if (purpose === REVIEW_DISTILL_PURPOSE && local.distillModels?.length) return local.distillModels;
   if (purpose != null && REVIEW_MODEL_PURPOSES.has(purpose) && local.reviewModels?.length) return local.reviewModels;
   if (local.models?.length) return local.models;
   const args = piModelArgs(cwd, agentDir, local);

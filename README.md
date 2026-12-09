@@ -59,6 +59,7 @@ Machine-local settings live in the gitignored `.pi-review.local.json` in this ch
 | `piCommand` | Pi launcher for terminals and background agents (else `PI_BIN`, else `pi` on PATH) |
 | `model` | Model for Pi Review only: `provider/id`, or a preference list. The first is requested; any listed model is accepted (launchers may route one provider to another); anything else is refused |
 | `reviewModel` | Optional model or preference list for the background analyses: the paired review (maintainer draft, Focus investigation, verification and final verdict) and the Guide overview (its Visual page and Text explanation). Omit to use `model`. Chat, terminals and the walkthrough still use `model`. Applies when a new agent process starts. |
+| `distillModel` | Optional model or preference list for an editor pass after the paired review: it rewrites the verdict and each finding's title and explanation for a human reader, while locations, Repro and Evidence stay as reviewed. Omit to publish the review as reviewed. A failed or lossy rewrite falls back to the reviewer's text. |
 | `thinkingLevel` | Thinking level for every Pi Review agent and terminal |
 | `activityLedgerPath` | Where review-activity data and the year report are written (e.g. a notes vault) |
 

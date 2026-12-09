@@ -588,3 +588,155 @@ for (const repair of ["## Focus areas\nNo focus areas found.", new Error("repair
     assert.equal(run.companion?.record.answer, original.slice("## Focus areas\n".length));
   });
 }
+
+
+/** A distill-enabled fixture whose editor returns `rewrite` (or fails) for the review-distill turn. */
+function distillFixture(finding: string, rewrite: string | Error) {
+  const f = fixture(finding);
+  f.deps.distillReviews = () => true;
+  const ask = f.deps.askPi;
+  const records: Record<string, unknown>[] = [];
+  f.deps.record = (name, data) => { if (name === "analysis:distill") records.push(data); };
+  f.deps.modelForRun = async (_pr, purpose) => ({ model: purpose === "review-distill" ? "google/gemini-4-neon" : "anthropic/opus", thinkingLevel: "high" });
+  f.deps.askPi = async (...args) => {
+    if (args[2] !== "review-distill") return ask(...args);
+    if (rewrite instanceof Error) throw rewrite;
+    return rewrite;
+  };
+  return { ...f, records };
+}
+
+const reviewedFinding = `### Makefile:2-3 — guard row is overwritten when the split is empty
+The kernel's epilogue, which runs after the main loop in the case where a split has no rows assigned, nonetheless proceeds to write.
+
+${visual}
+
+### Repro
+\`\`\`python
+out = run(rows=64)  # expected: guard unchanged
+\`\`\`
+Not run.
+
+### Evidence
+Makefile:2 writes row 64.`;
+
+test("the editor pass rewrites prose only; locations, Repro and Evidence stay as reviewed", async () => {
+  const rewrite = `## Verdict\nDon't land yet: empty splits corrupt the guard row.\n\n${visual}\n## Finding 1\nTitle: Empty split overwrites the guard row\nAn empty split still writes one row.\n\n${visual}`;
+  const f = distillFixture(reviewedFinding, rewrite);
+  const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  await settled(run);
+  assert.equal(run.status, "complete", run.error);
+  assert.equal(run.result?.record.answer, `Don't land yet: empty splits corrupt the guard row.\n\n${visual}`);
+  const scan = run.companion;
+  assert.equal(scan?.kind, "focus-review");
+  if (scan?.kind !== "focus-review") return;
+  assert.deepEqual(scan.areas.map(area => [area.path, area.startLine, area.endLine, area.title]), [["Makefile", 2, 3, "Empty split overwrites the guard row"]]);
+  assert.ok(scan.record.answer.includes("An empty split still writes one row."));
+  assert.ok(scan.record.answer.endsWith(reviewedFinding.slice(reviewedFinding.indexOf("### Repro"))), "Repro and Evidence are verbatim");
+  assert.ok(!scan.record.answer.includes("nonetheless"));
+  assert.equal(run.result?.record.provenance?.distilledBy, "google/gemini-4-neon");
+  assert.equal(scan.record.provenance?.model, "anthropic/opus", "the reviewer stays the finding's author");
+  const editorPayload = f.prompts.find(p => p.mode === "review-distill");
+  assert.equal(editorPayload?.verdict, verdict);
+  assert.deepEqual(f.prompts.map(p => p.mode).slice(-1), ["review-distill"]);
+});
+
+for (const [name, rewrite] of [
+  ["a malformed rewrite", "Here is a clearer version: ..."],
+  ["a missing finding", `## Verdict\nShorter verdict.\n\n${visual}`],
+  ["an editor error", new Error("model unavailable")],
+] as const) {
+  test(`${name} publishes the review as reviewed`, async () => {
+    const f = distillFixture(reviewedFinding, rewrite);
+    const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+    await settled(run);
+    assert.equal(run.status, "complete", run.error);
+    assert.equal(run.result?.record.answer, verdict);
+    assert.equal(run.companion?.record.answer, reviewedFinding);
+    assert.equal(run.result?.record.provenance?.distilledBy, undefined);
+    assert.match(String(f.records[0]?.outcome), /^published as reviewed/);
+  });
+}
+
+test("a rewrite that drops the reviewer's figure keeps that part as reviewed", async () => {
+  const rewrite = `## Verdict\nShorter verdict, figure dropped.\n## Finding 1\nTitle: Empty split overwrites the guard row\nAn empty split still writes one row.`;
+  const f = distillFixture(reviewedFinding, rewrite);
+  const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  await settled(run);
+  assert.equal(run.status, "complete", run.error);
+  assert.equal(run.result?.record.answer, verdict);
+  assert.equal(run.companion?.record.answer, reviewedFinding);
+});
+
+test("a clean scan distills only the verdict, and a heading inside a fence is not a section", async () => {
+  const rewrite = `## Verdict\nReady to land.\n\n\`\`\`text\n## Finding 1\nbase → HEAD\n\`\`\``;
+  const f = distillFixture("No focus areas found.", rewrite);
+  const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  await settled(run);
+  assert.equal(run.status, "complete", run.error);
+  assert.equal(run.result?.record.answer, rewrite.slice("## Verdict\n".length));
+  assert.equal(run.companion?.record.answer, "No focus areas found.");
+  assert.deepEqual(f.prompts.find(p => p.mode === "review-distill")?.findings, []);
+});
+
+test("without a distillModel the review is published exactly as reviewed", async () => {
+  const f = fixture(reviewedFinding);
+  const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  await settled(run);
+  assert.equal(run.status, "complete", run.error);
+  assert.ok(!f.prompts.some(p => p.mode === "review-distill"));
+  assert.equal(run.companion?.record.answer, reviewedFinding);
+});
+
+const secondFinding = `### Makefile:3 — output goes missing
+**Non-blocking.** The caller never sees the result.
+
+${visual}
+
+### Evidence
+Makefile:3 drops the write.`;
+
+test("two findings: one rewritten, one kept as reviewed when it loses its figure or Non-blocking marker", async () => {
+  for (const second of ["Title: Output vanishes\nThe result is dropped.", `Title: Output vanishes\nThe result is dropped.\n\n${visual}`]) {
+    const rewrite = `\`\`\`markdown\n## Verdict\nShort verdict.\n\n${visual}\n## Finding 1\n**Title:** Empty split overwrites the guard row\nAn empty split still writes one row.\n\n${visual}\n## Finding 2\n${second}\n\`\`\``;
+    const f = distillFixture(`${reviewedFinding}\n\n${secondFinding}`, rewrite);
+    const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+    await settled(run);
+    assert.equal(run.status, "complete", run.error);
+    const scan = run.companion;
+    if (scan?.kind !== "focus-review") return assert.fail("expected a focus result");
+    assert.deepEqual(scan.areas.map(area => area.title), ["Empty split overwrites the guard row", "output goes missing"]);
+    assert.ok(scan.record.answer.endsWith(secondFinding), "the second finding is kept byte-for-byte");
+    assert.equal(run.result?.record.provenance?.distilledBy, "google/gemini-4-neon");
+    assert.match(String(f.records[0]?.outcome), /1\/2 findings; kept as reviewed: Makefile:3: dropped its (figure|Non-blocking marker)/);
+  }
+});
+
+test("a rewrite that smuggles in a heading or a Repro is rejected, keeping the review as reviewed", async () => {
+  for (const injected of ["### Repro\n\`\`\`python\nrun()\n\`\`\`", "### Makefile:1 — a new finding\nInvented."]) {
+    const rewrite = `## Verdict\nShort verdict.\n\n${visual}\n## Finding 1\nTitle: Empty split overwrites the guard row\nAn empty split still writes one row.\n\n${visual}\n\n${injected}`;
+    const f = distillFixture(reviewedFinding, rewrite);
+    const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+    await settled(run);
+    assert.equal(run.status, "complete", run.error);
+    assert.equal(run.companion?.record.answer, reviewedFinding);
+    assert.equal(run.result?.record.answer, verdict);
+  }
+});
+
+test("a workspace change during the editor pass cancels the review instead of publishing it", async () => {
+  for (const outcome of ["answer", "error"] as const) {
+    const f = distillFixture(reviewedFinding, "unused");
+    const ask = f.deps.askPi;
+    f.deps.askPi = async (...args) => {
+      if (args[2] !== "review-distill") return ask(...args);
+      f.setContext({ ...context, headSha: "newer" });
+      if (outcome === "error") throw new Error("session disposed");
+      return "## Verdict\nShort.";
+    };
+    const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+    await settled(run);
+    assert.notEqual(run.status, "complete", outcome);
+    assert.equal(f.saved.length, 0, outcome);
+  }
+});

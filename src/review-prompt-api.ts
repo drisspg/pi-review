@@ -1,9 +1,10 @@
+import { focusAreaLocation } from "./focus.js";
 import { ghstackWorkspaceInstructions } from "./ghstack-guidance.js";
 import { reviewVisualInstructions } from "./review-visual.js";
 import { reviewStandards } from "./pi-review-workspace.js";
 import { AI_DRAFT_FORMAT_GUIDELINE } from "./review-draft-actions.js";
 
-type ReviewPromptMode = "code-walk" | "explain" | "guide-review" | "main-review" | "focus-review" | "review-verify" | "review-synthesis" | "test-pr" | "ai-chat" | "inline-chat" | "focus-chat" | "review-feedback" | "github-draft-handoff" | "pytorch-pre-review";
+type ReviewPromptMode = "code-walk" | "explain" | "guide-review" | "main-review" | "focus-review" | "review-verify" | "review-synthesis" | "review-distill" | "test-pr" | "ai-chat" | "inline-chat" | "focus-chat" | "review-feedback" | "github-draft-handoff" | "pytorch-pre-review";
 
 type PromptFile = {
   additions?: number;
@@ -348,6 +349,55 @@ ${reviewHandoffEvidence(payload, "Verified investigation")}`,
   };
 }
 
+/** A reviewed finding handed to the editor pass; Repro and Evidence are reference only and kept verbatim. */
+export type DistillFindingInput = { location: string; title: string; explanation: string; repro: string; evidence: string };
+
+function distillFindings(payload: Record<string, unknown>): DistillFindingInput[] {
+  const value = payload.findings ?? [];
+  if (!Array.isArray(value)) throw new Error("Expected findings");
+  return value.map((item, index) => {
+    const finding = item as Record<string, unknown>;
+    const text = (key: string) => typeof finding[key] === "string" ? finding[key] as string : "";
+    if (!text("location") || !text("title") || !text("explanation")) throw new Error(`Expected location, title and explanation for finding ${index + 1}`);
+    return { location: text("location"), title: text("title"), explanation: text("explanation"), repro: text("repro"), evidence: text("evidence") };
+  });
+}
+
+/** Editor pass over a finished, verified review: clearer words, the same claims. See src/review-distill.ts for the output contract. */
+function reviewDistillPrompt(payload: Record<string, unknown>): ReviewPromptResponse {
+  const findings = distillFindings(payload);
+  const findingBlocks = findings.map((finding, index) => `<finding n="${index + 1}" location="${finding.location}">
+<title>${finding.title}</title>
+<explanation>
+${finding.explanation}
+</explanation>${finding.repro ? `\n<repro reference-only>\n${finding.repro}\n</repro>` : ""}${finding.evidence ? `\n<evidence reference-only>\n${finding.evidence}\n</evidence>` : ""}
+</finding>`).join("\n\n");
+  const findingShape = findings.length === 0 ? "" : `
+## Finding 1
+Title: <one line: what someone would notice, in a few plain words>
+<rewritten explanation of finding 1>
+## Finding 2
+...`;
+  return {
+    purpose: "review-distill",
+    prompt: `You are the editor of a finished code review of ${requiredString(payload, "prKey")}. Other reviewers already investigated and verified it; your job is to make it quick for a busy maintainer to understand, not to review again.
+
+Keep the substance: the landing decision and who it affects, each finding's severity (keep a leading **Non-blocking.**), its trigger, what goes wrong, and what remains unverified. Never add a claim, soften or strengthen one, or invent facts or checks.
+
+Then cut hard: aim for about half the length. Say what goes wrong and when before how. Keep the one example that shows it and only the numbers that make the contrast clear. Drop details a reader needs only to verify a claim, not to understand it (secondary identifiers, line-level mechanics, extra cases): each finding's Repro and Evidence stay visible below it. Use short, plain sentences; define a technical term the first time by what it does; cut process narration, hedging and repetition. Keep each fenced block (diagram, sketch, snippet) with its language tag. You may tidy its labels, never its data.
+
+Return only this Markdown, with these exact headings and one Finding section per finding below, in order:
+## Verdict
+<rewritten verdict>${findingShape}
+
+Do not write Repro or Evidence sections: they are shown to the reader verbatim and are given here only so you understand each finding.
+
+<verdict>
+${requiredString(payload, "verdict")}
+</verdict>${findingBlocks ? "\n\n" + findingBlocks : ""}`,
+  };
+}
+
 function testPrPrompt(payload: Record<string, unknown>): ReviewPromptResponse {
   const prKey = requiredString(payload, "prKey");
   const testIntent = requiredString(payload, "testIntent");
@@ -508,8 +558,7 @@ function formatAiMessages(messages: PromptAiMessage[]): string {
 function formatFocusAreas(areas: PromptFocusArea[]): string {
   if (areas.length === 0) return "No parsed focus areas were captured.";
   return areas.map((area, index) => {
-    const range = area.startLine === area.endLine ? String(area.startLine) : `${area.startLine}-${area.endLine}`;
-    return `### F${index + 1}. ${area.path}:${range} — ${area.title}${area.body.length > 0 ? `\n${area.body}` : ""}`;
+    return `### F${index + 1}. ${focusAreaLocation(area)} — ${area.title}${area.body.length > 0 ? `\n${area.body}` : ""}`;
   }).join("\n\n");
 }
 
@@ -636,6 +685,8 @@ export function createReviewPromptApi(deps: ReviewPromptApiDeps): ReviewPromptAp
         return reviewVerifyPrompt(payload);
       case "review-synthesis":
         return reviewSynthesisPrompt(payload);
+      case "review-distill":
+        return reviewDistillPrompt(payload);
       case "test-pr":
         return testPrPrompt(payload);
       case "ai-chat":

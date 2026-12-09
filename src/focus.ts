@@ -16,6 +16,11 @@ function maskFencedCode(text: string): string {
   }).join("\n");
 }
 
+/** `path:line` or `path:start-end`, the form finding headings use. */
+export function focusAreaLocation(area: Pick<FocusArea, "path" | "startLine" | "endLine">): string {
+  return area.startLine === area.endLine ? `${area.path}:${area.startLine}` : `${area.path}:${area.startLine}-${area.endLine}`;
+}
+
 export type FocusFindingSections = { explanation: string; repro: string; evidence: string };
 
 const findingSectionHeading = /^[ \t]*### (Repro|Evidence)[ \t]*\r?$/gm;

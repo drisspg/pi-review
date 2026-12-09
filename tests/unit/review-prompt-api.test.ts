@@ -136,6 +136,20 @@ test("both handoff stages require the two reports and the changed files", async 
   }
 });
 
+test("the editor pass gets the finished review, keeps its claims, and leaves Repro and Evidence out of its output", async () => {
+  const finding = { location: "src/a.ts:1", title: "guard row overwritten", explanation: "An empty split writes a row.", repro: "run(rows=64)", evidence: "src/a.ts:1 writes row 64." };
+  const { purpose, prompt } = await api().build({ mode: "review-distill", prKey: "pr", verdict: "Hold: empty splits corrupt the guard.", findings: [finding] });
+  assert.equal(purpose, "review-distill");
+  for (const input of Object.values(finding)) assert.ok(prompt.includes(input), input);
+  assert.ok(prompt.includes("Hold: empty splits corrupt the guard."));
+  assert.match(prompt, /## Verdict[\s\S]*## Finding 1\nTitle:/);
+  assert.match(prompt, /Never add a claim, soften or strengthen one/);
+  assert.match(prompt, /Repro and Evidence stay visible below it/);
+  assert.match(prompt, /Do not write Repro or Evidence sections/);
+  await assert.rejects(api().build({ mode: "review-distill", prKey: "pr", findings: [] }), /Expected verdict/);
+  await assert.rejects(api().build({ mode: "review-distill", prKey: "pr", verdict: "v", findings: [{ ...finding, explanation: "" }] }), /finding 1/);
+});
+
 test("review prompt API builds test-pr prompts for CLI-first validation", async () => {
   const result = await api().build({ mode: "test-pr", prKey: "pr", testIntent: "verify the new backend endpoint", gpuRequired: true, files });
 

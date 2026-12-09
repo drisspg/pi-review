@@ -120,6 +120,15 @@ test("a configured model list accepts launcher routing between listed providers 
         assert.equal(session.model?.id, reviewPurposes.includes(scope) ? "fable" : "neon", scope);
       } finally { await session.dispose(); }
     }
+
+    // The editor pass runs on its own model while the reviewers keep theirs.
+    await writeFile(process.env.PI_REVIEW_LOCAL_CONFIG!, JSON.stringify({ model: "google/neon", reviewModel: "anthropic/fable", distillModel: "google/lite" }));
+    for (const [scope, id] of [["review-distill", "lite"], ["main-review", "fable"], ["chat", "neon"]]) {
+      const session = await PiAgentProcess.create({ cwd: root, sessionDir: root, thinkingLevel: "low", customTools: [], purpose: scope });
+      try {
+        assert.equal(session.model?.id, id, scope);
+      } finally { await session.dispose(); }
+    }
   } finally {
     if (previous.command == null) delete process.env.PI_REVIEW_PI_COMMAND;
     else process.env.PI_REVIEW_PI_COMMAND = previous.command;
