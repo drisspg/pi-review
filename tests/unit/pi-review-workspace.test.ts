@@ -23,8 +23,8 @@ test("review workspace guidance gives concrete scope and bounded dependency disc
 
 test("review standards apply to full and focus reviews without changing other sessions", () => {
   const instructions = (scope: string) => reviewWorkspaceInstructions({ ...workspace, scope }, { platform: "linux", arch: "x64" });
-  for (const scope of ["main-review", "focus-review"]) {
-    assert.match(instructions(scope), /AGENTS\.md/);
+  for (const scope of ["main-review", "focus-review", "main-review-pass-2", "focus-review-pass-3"]) {
+    assert.match(instructions(scope), /AGENTS\.md/, scope);
     assert.match(instructions(scope), /REVIEW\.md/);
     assert.match(instructions(scope), /skills/);
   }

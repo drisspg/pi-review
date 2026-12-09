@@ -740,3 +740,96 @@ test("a workspace change during the editor pass cancels the review instead of pu
     assert.equal(f.saved.length, 0, outcome);
   }
 });
+
+
+/** Real timers drive the discovery deadline; poll until the run settles. */
+async function settledWithin(run: AnalysisRun, ms = 2_000): Promise<AnalysisRun> {
+  const end = Date.now() + ms;
+  while (run.status === "running" && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.notEqual(run.status, "running");
+  return run;
+}
+
+function fanoutFixture(fanout: { general: number; focus: number; deadlineMs?: number }) {
+  const f = fixture();
+  const purposes: string[] = [];
+  const aborted: string[] = [];
+  const records: Record<string, unknown>[] = [];
+  const hangs = new Map<string, (error: Error) => void>();
+  f.deps.reviewFanout = () => fanout;
+  f.deps.modelForRun = async (_pr, purpose) => ({ model: `model-of-${purpose}`, thinkingLevel: "high" });
+  f.deps.record = (name, data) => { if (name === "analysis:discovery") records.push(data); };
+  f.deps.abortPi = async (_pr, purpose) => { aborted.push(purpose); if (behave.get(purpose) === "hang") hangs.get(purpose)?.(new Error("Pi prompt aborted.")); };
+  f.deps.plannedModel = (purpose) => `planned-${purpose}`;
+  f.deps.discoveryAbortGraceMs = 20;
+  const freshTurns: string[] = [];
+  const laterStages: string[] = [];
+  const behave = new Map<string, "hang" | "ignore-abort" | "fail">();
+  const ask = f.deps.askPi;
+  f.deps.askPi = (pr, prompt, purpose, fresh) => {
+    if (fresh) freshTurns.push(prompt);
+    if (purpose.startsWith("main-review") || purpose.startsWith("focus-review")) {
+      if (prompt === "main-review" || prompt === "focus-review") purposes.push(purpose);
+      if (behave.get(purpose) === "hang" || behave.get(purpose) === "ignore-abort") return new Promise((_resolve, reject) => { hangs.set(purpose, reject); });
+      if (behave.get(purpose) === "fail") return Promise.reject(new Error(`${purpose} crashed`));
+      if (prompt === "main-review" || prompt === "focus-review") return Promise.resolve(`report from ${purpose}`);
+    }
+    // Later stages can run in an extra pass's session; the base fixture answers by stage.
+    if (purpose.startsWith("focus-review") || purpose.startsWith("main-review")) laterStages.push(`${prompt}@${purpose}`);
+    return ask(pr, prompt, purpose.includes("-pass-") ? prompt : purpose, fresh);
+  };
+  return { ...f, purposes, aborted, records, behave, freshTurns, laterStages };
+}
+
+test("fan-out runs every pass in its own session and hands verification all labeled reports", async () => {
+  const f = fanoutFixture({ general: 3, focus: 3 });
+  const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  await settledWithin(run);
+  assert.equal(run.status, "complete", run.error);
+  assert.deepEqual(f.purposes.sort(), ["focus-review", "focus-review-pass-2", "focus-review-pass-3", "main-review", "main-review-pass-2", "main-review-pass-3"]);
+  const verify = f.prompts.find(p => p.mode === "review-verify")!;
+  assert.deepEqual([verify.generalPasses, verify.focusPasses], [3, 3]);
+  for (const index of [1, 2, 3]) assert.match(String(verify.investigation), new RegExp(`\\[Focus pass ${index} of 3 · model-of-focus-review${index === 1 ? "" : `-pass-${index}`}\\]\\nreport from focus-review`));
+  assert.match(String(f.prompts.find(p => p.mode === "review-synthesis")?.maintainerDraft), /\[General pass 3 of 3 · model-of-main-review-pass-3\]/);
+});
+
+test("at the deadline unfinished passes are aborted and the review continues without them", async () => {
+  const f = fanoutFixture({ general: 2, focus: 3, deadlineMs: 20 });
+  f.behave.set("focus-review-pass-3", "hang");
+  f.behave.set("main-review-pass-2", "fail");
+  const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  await settledWithin(run);
+  assert.equal(run.status, "complete", run.error);
+  assert.deepEqual(f.aborted, ["focus-review-pass-3"]);
+  const verify = f.prompts.find(p => p.mode === "review-verify")!;
+  assert.match(String(verify.investigation), /\[Focus pass 3 of 3: timed out; no report\]/);
+  assert.match(String(verify.maintainerDraft), /\[General pass 2 of 2: failed; no report\]/, "a crash is not a timeout");
+  const passes = (f.records[0].passes as Array<Record<string, unknown>>).map(p => `${p.side}${p.pass}:${p.outcome}:${p.model}`).sort();
+  assert.deepEqual(passes, ["Focus1:complete:model-of-focus-review", "Focus2:complete:model-of-focus-review-pass-2", "Focus3:timed out:planned-focus-review-pass-3", "General1:complete:model-of-main-review", "General2:failed:planned-main-review-pass-2"]);
+  assert.deepEqual(f.laterStages, [], "with pass 1 finished, later stages stay in its sessions");
+});
+
+test("a pass 1 that ignores its abort is left behind, and verification continues the first finished pass", async () => {
+  const f = fanoutFixture({ general: 1, focus: 2, deadlineMs: 20 });
+  f.behave.set("focus-review", "ignore-abort");
+  const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  await settledWithin(run);
+  assert.equal(run.status, "complete", run.error);
+  assert.deepEqual(f.aborted, ["focus-review"]);
+  const verify = f.prompts.find(p => p.mode === "review-verify")!;
+  assert.match(String(verify.investigation), /\[Focus pass 1 of 2: timed out; no report\]\n\n\[Focus pass 2 of 2 · model-of-focus-review-pass-2\]/);
+  assert.equal(verify.maintainerDraft, "report from main-review", "a single General pass is handed over as written");
+  assert.deepEqual(f.laterStages, ["review-verify@focus-review-pass-2"], "verification avoids the stuck session's queue");
+  assert.equal(run.companion?.record.provenance?.model, "model-of-focus-review-pass-2", "the verifier is the finding's author");
+});
+
+test("a side with no finished pass fails the review without publishing", async () => {
+  const f = fanoutFixture({ general: 2, focus: 2, deadlineMs: 20 });
+  f.behave.set("focus-review", "hang");
+  f.behave.set("focus-review-pass-2", "fail");
+  const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "focus-review" });
+  await settledWithin(run);
+  assert.equal(run.status, "failed");
+  assert.equal(f.saved.length, 0);
+  assert.ok(!f.prompts.some(p => p.mode === "review-verify"));
+});

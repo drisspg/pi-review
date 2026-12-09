@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PiAgentProcess, PiAgentStartupError } from "../../src/pi-agent-process.js";
 
-import { askPi, disposePiSession, disposePiSessions, piActivity, piFinalAssistantAnswer, piSessionCwd, prewarmPiSession, registerPiSessionContext } from "../../src/pi-session.js";
+import { abortPiPrompt, askPi, disposePiSession, disposePiSessions, piActivity, piFinalAssistantAnswer, piSessionCwd, prewarmPiSession, registerPiSessionContext } from "../../src/pi-session.js";
 
 const key = "github.com/org/repo#123";
 
@@ -41,6 +41,36 @@ test("a fresh discovery waits for prior turns, then retains only the new pair's 
     assert.deepEqual(answers, ["old collaborator finding", '["old collaborator finding"]', "[]", "current finding", '["/history","current finding"]']);
   } finally {
     await disposePiSession(key);
+    for (const [name, value] of previous) {
+      if (value == null) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("an abort stops the running prompt and every prompt queued at that moment, but not later ones", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "pi-review-abort-"));
+  const env = { PI_REVIEW_PI_COMMAND: fileURLToPath(new URL("../fixtures/pi-rpc.mjs", import.meta.url)), PI_REVIEW_STATE_PATH: resolve(root, "state.json"), PI_REVIEW_LOCAL_CONFIG: resolve(root, "config.json") };
+  const previous = new Map(Object.keys(env).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, env);
+  const prKey = "github.com/org/repo#130";
+  try {
+    await writeFile(env.PI_REVIEW_LOCAL_CONFIG, JSON.stringify({ model: "openai/fixture" }));
+    await registerPiSessionContext(prKey, root, { headSha: "head", files: [] });
+    await abortPiPrompt(prKey, "focus-review-pass-2");
+    assert.equal(await askPi(prKey, "idle abort is a no-op", "focus-review-pass-2"), "idle abort is a no-op");
+    const running = askPi(prKey, "hang", "focus-review-pass-2");
+    const queued = askPi(prKey, "queued before the abort", "focus-review-pass-2");
+    // Abort mid-turn: the model is streaming the first prompt while the second waits in the queue.
+    while ((await piActivity(prKey, "focus-review-pass-2")).isStreaming !== true) await new Promise((done) => setTimeout(done, 5));
+    await abortPiPrompt(prKey, "focus-review-pass-2");
+    const later = askPi(prKey, "asked after the abort", "focus-review-pass-2");
+    await assert.rejects(running, /aborted/);
+    await assert.rejects(queued, /aborted/);
+    assert.equal(await later, "asked after the abort");
+  } finally {
+    await disposePiSession(prKey);
     for (const [name, value] of previous) {
       if (value == null) delete process.env[name];
       else process.env[name] = value;

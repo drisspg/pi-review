@@ -2,6 +2,7 @@ import type { AgentSessionEvent, RpcSessionState } from "@earendil-works/pi-codi
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 
+import { parseReviewPassPurpose } from "./analysis-types.js";
 import { createGpuWorkspaceTool } from "./gpu-workspace-tool.js";
 import { logger } from "./logger.js";
 import { reviewSessionRoot } from "./storage-paths.js";
@@ -67,6 +68,9 @@ const cwdByPr = new Map<string, string>();
 const reviewContextByPr = new Map<string, ReviewDraftToolContext>();
 const lastPromptByPr = new Map<string, { chars: number; preview: string; startedAt: string }>();
 const promptQueueByPr = new Map<string, Promise<void>>();
+/** Per session: the last prompt number issued, and the highest one an abort covers (pending prompts at abort time). */
+const promptSeqByPr = new Map<string, number>();
+const abortThroughByPr = new Map<string, number>();
 type PromptState = { status: "queued" | "running" | "complete" | "failed"; purpose: string; chars: number; queuedAt: string; startedAt?: string; finishedAt?: string; answerChars?: number; error?: string; lastActivityAt?: string; detail?: string };
 
 export type PiActivity = {
@@ -158,8 +162,10 @@ async function createSession(prKey: string, purpose = "chat"): Promise<PiAgentPr
   await mkdir(sessionDir, { recursive: true });
   const startedAt = performance.now();
   logger.info("pi", "create session", { prKey, purpose, cwd, sessionDir });
-  const thinkingLevel = PI_THINKING_LEVEL_BY_PURPOSE[purpose] ?? DEFAULT_PI_THINKING_LEVEL;
-  const scopedTools = PI_TOOLS_BY_PURPOSE[purpose];
+  // An extra discovery pass runs with its kind's policy in its own process.
+  const policy = parseReviewPassPurpose(purpose).base;
+  const thinkingLevel = PI_THINKING_LEVEL_BY_PURPOSE[policy] ?? DEFAULT_PI_THINKING_LEVEL;
+  const scopedTools = PI_TOOLS_BY_PURPOSE[policy];
   const reviewContext = reviewContextByPr.get(prKey);
   const draftTool = reviewContext == null || !DRAFT_TOOL_PURPOSES.has(purpose) ? null : createReviewDraftTool(prKey, reviewContext);
   const customTools = draftTool == null ? [] : [draftTool, createReviewSuggestionTool(draftTool)];
@@ -306,12 +312,27 @@ export async function setPiModel(prKey: string, provider: string, modelId: strin
   return piDiagnostics(prKey);
 }
 
+/**
+ * Abort every prompt pending on a session now (e.g. discovery passes past their deadline): the
+ * running one stops, and queued or still-starting ones reject instead of starting. Prompts asked
+ * later are unaffected, and an idle session is left alone; never creates a session.
+ */
+export async function abortPiPrompt(prKey: string, purpose: string): Promise<void> {
+  const sessionKey = sessionKeyForPr(prKey, purpose);
+  if (!promptQueueByPr.has(sessionKey)) return;
+  abortThroughByPr.set(sessionKey, promptSeqByPr.get(sessionKey) ?? 0);
+  const session = await settledSession(sessions.get(sessionKey)).catch(() => null);
+  if (session != null && !session.closed) await session.abort();
+}
+
 export function disposePiSession(prKey: string): Promise<void> {
   invalidatePiSession(prKey);
   const prefix = sessionPrefixForPr(prKey);
   deleteEntriesWithPrefix(lastPromptByPr, prefix);
   deleteEntriesWithPrefix(promptQueueByPr, prefix);
   deleteEntriesWithPrefix(promptStateByPr, prefix);
+  deleteEntriesWithPrefix(promptSeqByPr, prefix);
+  deleteEntriesWithPrefix(abortThroughByPr, prefix);
   const existingDisposal = disposalsByPr.get(prKey);
   if (existingDisposal != null) return existingDisposal.failed ? existingDisposal.retry() : existingDisposal.promise;
   const sessionEntries = sessionEntriesForPr(prKey);
@@ -455,7 +476,11 @@ function errorFromMessage(message: unknown): string | null {
   return errorMessage ?? "Assistant stopped with an error.";
 }
 
-async function runPiPrompt(prKey: string, prompt: string, generation: number, purpose: string, freshConversation: boolean, onDelta?: (delta: string) => void, onEvent?: (event: PiPromptEvent) => void): Promise<string> {
+function throwIfAborted(aborted: () => boolean): void {
+  if (aborted()) throw new Error("Pi prompt aborted.");
+}
+
+async function runPiPrompt(prKey: string, prompt: string, generation: number, purpose: string, freshConversation: boolean, aborted: () => boolean, onDelta?: (delta: string) => void, onEvent?: (event: PiPromptEvent) => void): Promise<string> {
   const startedAt = performance.now();
   const sessionKey = sessionKeyForPr(prKey, purpose);
   const session = await getSession(prKey, purpose);
@@ -485,6 +510,8 @@ async function runPiPrompt(prKey: string, prompt: string, generation: number, pu
   lastPromptByPr.set(sessionKey, { chars: prompt.length, preview: prompt.slice(0, 1600), startedAt: new Date().toISOString() });
   logger.info("pi", "prompt start", { prKey, purpose, chars: prompt.length });
   try {
+    // An abort that arrived while this prompt was queued or its session was starting still applies.
+    throwIfAborted(aborted);
     await session.prompt(prompt);
     assertGeneration(prKey, generation);
     const finalAnswer = piFinalAssistantAnswer(session.messages.filter((message) => !previousMessages.has(message)));
@@ -508,6 +535,9 @@ export async function askPi(prKey: string, prompt: string, purpose = "chat", onD
     releaseQueue = resolveQueue;
   }));
   promptQueueByPr.set(sessionKey, queued);
+  const seq = (promptSeqByPr.get(sessionKey) ?? 0) + 1;
+  promptSeqByPr.set(sessionKey, seq);
+  const aborted = () => seq <= (abortThroughByPr.get(sessionKey) ?? 0);
   await ready;
   try {
     assertGeneration(prKey, generation);
@@ -518,7 +548,8 @@ export async function askPi(prKey: string, prompt: string, purpose = "chat", onD
   const startedAt = new Date().toISOString();
   promptStateByPr.set(sessionKey, { status: "running", purpose, chars: prompt.length, queuedAt: promptStateByPr.get(sessionKey)?.queuedAt ?? startedAt, startedAt, lastActivityAt: startedAt });
   try {
-    const answer = await runPiPrompt(prKey, prompt, generation, purpose, freshConversation, onDelta, onEvent);
+    throwIfAborted(aborted);
+    const answer = await runPiPrompt(prKey, prompt, generation, purpose, freshConversation, aborted, onDelta, onEvent);
     assertGeneration(prKey, generation);
     promptStateByPr.set(sessionKey, { ...promptStateByPr.get(sessionKey)!, status: "complete", finishedAt: new Date().toISOString(), answerChars: answer.length });
     return answer;

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Code, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
-import { ANALYSIS_KINDS, ANALYSIS_VERSION, EXPLAIN_VERSION, OVERVIEW_VERSION, REVIEW_PAIR_VERSION, sameReviewPair, type AnalysisKind, type AnalysisProvenance, type AnalysisResult, type AnalysisRun } from "./analysis-types.js";
+import { ANALYSIS_KINDS, ANALYSIS_VERSION, EXPLAIN_VERSION, OVERVIEW_VERSION, REVIEW_PAIR_VERSION, reviewPassPurpose, sameReviewPair, type AnalysisKind, type AnalysisProvenance, type AnalysisResult, type AnalysisRun } from "./analysis-types.js";
 import { focusAreaLocation, focusReviewIsInconclusive, parseFocusAreas, publishedFocusSection, splitFocusFinding, type FocusArea } from "./focus.js";
 import { parseGuideChapters } from "./guide.js";
 import { extractOverviewHtml } from "./overview-html.js";
@@ -29,6 +29,14 @@ export type AnalysisApiDeps = Pick<SavedAnalysisApiDeps, "saveGuideReview" | "sa
   modelForRun: (prKey: string, purpose: string) => Promise<{ model: string; thinkingLevel: string }>;
   /** Whether a finished paired review gets the opt-in editor pass (`distillModel`). */
   distillReviews?: () => boolean;
+  /** Independent discovery passes per side (default one each) and the optional deadline for them. */
+  reviewFanout?: () => { general: number; focus: number; deadlineMs?: number } | undefined;
+  /** Stop a session's pending prompts; used for discovery passes past the deadline. */
+  abortPi?: (prKey: string, purpose: string) => Promise<void>;
+  /** The model a session purpose is configured to use, for reporting passes that never finished. */
+  plannedModel?: (purpose: string) => string | undefined;
+  /** How long aborted discovery passes get to settle before the review moves on (default 30s). */
+  discoveryAbortGraceMs?: number;
   activity?: (prKey: string, purpose: string) => Promise<NonNullable<AnalysisRun["activity"]>>;
   record?: (name: string, data: Record<string, unknown>) => void;
 };
@@ -40,6 +48,9 @@ export type AnalysisApi = {
 };
 
 class InvalidAnalysisError extends Error {}
+
+/** After aborting discovery passes at the deadline, how long to let them settle before moving on. */
+const DISCOVERY_ABORT_GRACE_MS = 30_000;
 
 class InvalidVisualError extends InvalidAnalysisError {
   constructor(readonly explanation: string, where: string) {
@@ -247,8 +258,10 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
     if (!isCurrent(run, context)) throw new Error("The PR workspace changed during analysis.");
   }
 
-  async function ask(run: AnalysisRun, context: ReviewDraftToolContext, mode: string, extra: Record<string, unknown>) {
-    const { prompt, purpose } = await deps.buildPrompt({ ...extra, mode, prKey: run.prKey, files: context.files });
+  async function ask(run: AnalysisRun, context: ReviewDraftToolContext, mode: string, extra: Record<string, unknown>, sessionPurpose?: string) {
+    const built = await deps.buildPrompt({ ...extra, mode, prKey: run.prKey, files: context.files });
+    const { prompt } = built;
+    const purpose = sessionPurpose ?? built.purpose;
     assertCurrent(run, context);
     const answer = await deps.askPi(run.prKey, prompt, purpose, mode === "main-review" || mode === "focus-review" || mode === "review-distill");
     assertCurrent(run, context);
@@ -261,8 +274,8 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
    * of discovery); whatever that turn fixes is kept, and otherwise the text is published as written
    * (a malformed figure renders as its source).
    */
-  async function illustratedTurn<T>(run: AnalysisRun, companion: AnalysisRun, context: ReviewDraftToolContext, mode: string, extra: Record<string, unknown>, validate: (answer: string, illustrated: boolean) => T) {
-    const asked = await ask(run, context, mode, extra);
+  async function illustratedTurn<T>(run: AnalysisRun, companion: AnalysisRun, context: ReviewDraftToolContext, mode: string, extra: Record<string, unknown>, validate: (answer: string, illustrated: boolean) => T, sessionPurpose?: string) {
+    const asked = await ask(run, context, mode, extra, sessionPurpose);
     const { purpose } = asked;
     const answer = closeSwallowingFences(asked.answer);
     let value: T;
@@ -350,6 +363,80 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
     return published;
   }
 
+  /** Wait for every pass or the deadline; then abort the unfinished ones and give them a bounded grace to settle. */
+  async function waitWithDeadline(main: AnalysisRun, context: ReviewDraftToolContext, passes: Array<{ settled: boolean; purpose: string }>, all: Promise<unknown>, deadlineMs: number): Promise<Set<string>> {
+    let deadline: NodeJS.Timeout | undefined;
+    const expired = await Promise.race([all.then(() => false), new Promise<boolean>(resolve => { deadline = setTimeout(() => resolve(true), deadlineMs); })]);
+    clearTimeout(deadline);
+    const aborted = new Set(expired ? passes.filter(pass => !pass.settled).map(pass => pass.purpose) : []);
+    // A stale review must not abort prompts a newer revision has queued on the same sessions.
+    if (!aborted.size || !isCurrent(main, context)) return aborted;
+    let grace: NodeJS.Timeout | undefined;
+    try {
+      // An abort normally settles its prompt at once; never wait on one that ignores it
+      // (later stages also avoid its session, whose queue it still holds).
+      await Promise.race([
+        Promise.allSettled([...aborted].map(purpose => deps.abortPi?.(main.prKey, purpose))).then(() => all),
+        new Promise(resolve => { grace = setTimeout(resolve, deps.discoveryAbortGraceMs ?? DISCOVERY_ABORT_GRACE_MS); }),
+      ]);
+    } finally {
+      clearTimeout(grace);
+    }
+    return aborted;
+  }
+
+  /**
+   * Independent discovery: N General and M Focus passes at once, each in its own session. With a
+   * deadline, unfinished passes are aborted and the review continues once each side has at least one
+   * finished pass; a pass that did not finish is reported to verification, never read as a clean result.
+   * One pass per side and no deadline is the original pair: its handoffs are the raw answers.
+   */
+  async function discover(main: AnalysisRun, focus: AnalysisRun, context: ReviewDraftToolContext, prTitle: string) {
+    const fanout = deps.reviewFanout?.() ?? { general: 1, focus: 1 };
+    const sides = [{ run: main, kind: "main-review" as const, label: "General", count: fanout.general }, { run: focus, kind: "focus-review" as const, label: "Focus", count: fanout.focus }];
+    const passes = sides.flatMap(side => Array.from({ length: side.count }, (_, offset) => {
+      const purpose = reviewPassPurpose(side.kind, offset + 1);
+      return { side, index: offset + 1, purpose, model: deps.plannedModel?.(purpose), answer: undefined as string | undefined, error: undefined as unknown, ms: 0, settled: false };
+    }));
+    const all = Promise.all(passes.map(pass => {
+      const startedAt = Date.now();
+      return ask(pass.side.run, context, pass.side.kind, { prTitle }, pass.purpose).then(
+        ({ answer }) => { pass.answer = answer; },
+        (error) => { pass.error = error; },
+      ).finally(() => { pass.ms = Date.now() - startedAt; pass.settled = true; });
+    }));
+    const aborted = fanout.deadlineMs == null ? (await all, new Set<string>()) : await waitWithDeadline(main, context, passes, all, fanout.deadlineMs);
+    assertCurrent(main, context);
+    // A finished pass reports the model its session actually selected.
+    await Promise.all(passes.filter(pass => pass.answer != null).map(async pass => { pass.model = (await deps.modelForRun(main.prKey, pass.purpose).catch(() => undefined))?.model ?? pass.model; }));
+    const outcome = (pass: typeof passes[number]) => pass.answer != null ? "complete" : aborted.has(pass.purpose) ? "timed out" : "failed";
+    deps.record?.("analysis:discovery", {
+      runId: main.id,
+      passes: passes.map(pass => ({ side: pass.side.label, pass: pass.index, model: pass.model, outcome: outcome(pass), ms: pass.ms, ...(outcome(pass) === "failed" ? { error: pass.error instanceof Error ? pass.error.message : String(pass.error) } : {}) })),
+    });
+    const handoff = (side: typeof sides[number]) => {
+      const own = passes.filter(pass => pass.side === side);
+      if (!own.some(pass => pass.answer != null)) throw own.find(pass => pass.error != null)?.error ?? new Error(`No ${side.label} pass finished before the deadline.`);
+      if (own.length === 1) return own[0].answer!;
+      return own.map(pass => pass.answer != null
+        ? `[${side.label} pass ${pass.index} of ${own.length}${pass.model ? ` · ${pass.model}` : ""}]\n${pass.answer}`
+        : `[${side.label} pass ${pass.index} of ${own.length}: ${outcome(pass)}; no report]`).join("\n\n");
+    };
+    // Later stages continue the first finished pass on their side: pass 1 normally. A pass that did not
+    // finish holds an aborted turn, and one that ignored its abort still holds its session's queue.
+    const continuing = (side: typeof sides[number]) => {
+      const first = passes.find(pass => pass.side === side && pass.answer != null)!;
+      return first.index === 1 ? undefined : first.purpose;
+    };
+    return {
+      maintainerDraft: handoff(sides[0]),
+      investigation: handoff(sides[1]),
+      passCounts: fanout.general > 1 || fanout.focus > 1 ? { generalPasses: fanout.general, focusPasses: fanout.focus } : {},
+      verifyPurpose: continuing(sides[1]),
+      synthesisPurpose: continuing(sides[0]),
+    };
+  }
+
   /** Only the reconciled verdict and surviving navigable evidence are durable. */
   async function reviewPair(main: AnalysisRun, focus: AnalysisRun, context: ReviewDraftToolContext, force: boolean) {
     const [review, scan, prs] = await Promise.all([previousRecord(main.kind, main.prKey, main.headSha), previousRecord(focus.kind, focus.prKey, focus.headSha), deps.listRecentPullRequests()]);
@@ -360,21 +447,14 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
     } else {
       const prTitle = prs.find(pr => pr.key === main.prKey)?.title ?? main.prKey;
       main.reviewStage = focus.reviewStage = "discovery";
-      const [draft, independent] = await Promise.allSettled([
-        ask(main, context, main.kind, { prTitle }),
-        ask(focus, context, focus.kind, { prTitle }),
-      ]);
-      if (draft.status === "rejected") throw draft.reason;
-      if (independent.status === "rejected") throw independent.reason;
-      assertCurrent(main, context);
-      const maintainerDraft = draft.value.answer;
+      const { maintainerDraft, investigation, passCounts, verifyPurpose, synthesisPurpose } = await discover(main, focus, context, prTitle);
       main.reviewStage = focus.reviewStage = "verification";
       const verified = await illustratedTurn(focus, main, context, "review-verify", {
-        maintainerDraft, investigation: independent.value.answer,
+        maintainerDraft, investigation, ...passCounts,
         previousAiReview: review?.answer, previousFocusAreas: scan?.answer,
-      }, (answer, illustrated) => publishedAreas(answer, context, illustrated));
+      }, (answer, illustrated) => publishedAreas(answer, context, illustrated), verifyPurpose);
       main.reviewStage = focus.reviewStage = "synthesis";
-      const final = await illustratedTurn(main, focus, context, "review-synthesis", { maintainerDraft, investigation: verified.answer }, (answer, illustrated) => { if (illustrated) requireIllustration(answer, "the general verdict"); });
+      const final = await illustratedTurn(main, focus, context, "review-synthesis", { maintainerDraft, investigation: verified.answer, ...passCounts }, (answer, illustrated) => { if (illustrated) requireIllustration(answer, "the general verdict"); }, synthesisPurpose);
       const [maintainer, investigator] = await Promise.all([deps.modelForRun(main.prKey, final.purpose), deps.modelForRun(focus.prKey, verified.purpose)]);
       assertCurrent(main, context);
       const { verdict, focusAnswer, areas, distilledBy } = await distill(main, focus, context, final.answer, verified.value.focusAnswer, verified.value.areas);

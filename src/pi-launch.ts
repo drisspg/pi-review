@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { delimiter, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { AnalysisKind } from "./analysis-types.js";
+import { parseReviewPassPurpose, type AnalysisKind } from "./analysis-types.js";
 
 const localConfigPath = () => process.env.PI_REVIEW_LOCAL_CONFIG?.trim() || fileURLToPath(new URL("../.pi-review.local.json", import.meta.url));
 
@@ -17,7 +17,17 @@ export type PiModelRef = { provider: string; id: string };
  * `reviewModel` runs the background analyses; `distillModel` (opt-in) rewrites a finished paired
  * review for readability. `activityLedgerPath` relocates the review activity ledger (e.g. into a notes vault).
  */
-export type PiReviewLocalConfig = { piCommand?: string; model?: PiModelRef; models?: PiModelRef[]; reviewModels?: PiModelRef[]; distillModels?: PiModelRef[]; thinkingLevel?: string; activityLedgerPath?: string };
+export type PiReviewLocalConfig = { piCommand?: string; model?: PiModelRef; models?: PiModelRef[]; reviewModels?: PiModelRef[]; distillModels?: PiModelRef[]; reviewFanout?: ReviewFanout; thinkingLevel?: string; activityLedgerPath?: string };
+
+/**
+ * Independent discovery passes per side of the paired review. Pass 1 uses `reviewModel` and later
+ * verifies/synthesizes; pass N >= 2 uses `extraPassModels[(N - 2) % length]`, else `reviewModel`.
+ * At `deadlineMinutes` unfinished passes are aborted and the review continues with the finished ones.
+ * An extra pass accepts only its one listed model, never a launcher-routed substitute.
+ */
+export type ReviewFanout = { general: number; focus: number; deadlineMinutes?: number; extraPassModels?: PiModelRef[] };
+const MAX_REVIEW_PASSES = 5;
+const MAX_DEADLINE_MINUTES = 24 * 60;
 
 /** Read this app checkout's optional machine-local config, never a reviewed PR's config. */
 export function readPiReviewLocalConfig(configPath = localConfigPath()): PiReviewLocalConfig {
@@ -53,6 +63,23 @@ export function readPiReviewLocalConfig(configPath = localConfigPath()): PiRevie
   }
   if (config?.reviewModel !== undefined) result.reviewModels = modelList(config.reviewModel);
   if (config?.distillModel !== undefined) result.distillModels = modelList(config.distillModel);
+  if (config?.reviewFanout !== undefined) {
+    const fanout = config.reviewFanout;
+    if (typeof fanout !== "object" || fanout == null || Array.isArray(fanout)) throw new Error(`Expected reviewFanout to be an object in ${configPath}`);
+    const unknown = Object.keys(fanout).filter(key => !["general", "focus", "deadlineMinutes", "extraPassModels"].includes(key));
+    if (unknown.length) throw new Error(`Unknown reviewFanout keys ${unknown.join(", ")} in ${configPath}`);
+    const passes = (key: "general" | "focus"): number => {
+      const value = fanout[key] === undefined ? 1 : fanout[key];
+      if (!Number.isInteger(value) || value < 1 || value > MAX_REVIEW_PASSES) throw new Error(`Expected reviewFanout.${key} to be an integer from 1 to ${MAX_REVIEW_PASSES} in ${configPath}`);
+      return value;
+    };
+    result.reviewFanout = { general: passes("general"), focus: passes("focus") };
+    if (fanout.deadlineMinutes !== undefined) {
+      if (typeof fanout.deadlineMinutes !== "number" || !(fanout.deadlineMinutes > 0) || fanout.deadlineMinutes > MAX_DEADLINE_MINUTES) throw new Error(`Expected reviewFanout.deadlineMinutes above 0 and at most ${MAX_DEADLINE_MINUTES} in ${configPath}`);
+      result.reviewFanout.deadlineMinutes = fanout.deadlineMinutes;
+    }
+    if (fanout.extraPassModels !== undefined) result.reviewFanout.extraPassModels = modelList(fanout.extraPassModels);
+  }
   const thinkingLevel = text("thinkingLevel");
   if (thinkingLevel) result.thinkingLevel = thinkingLevel;
   const activityLedgerPath = text("activityLedgerPath");
@@ -108,7 +135,10 @@ export function reviewDistillEnabled(local = readPiReviewLocalConfig()): boolean
 /** Acceptable models in preference order: the Pi Review list, else the single global default (empty = Pi decides). */
 export function piModelCandidates(cwd = process.cwd(), purpose?: string, agentDir = getAgentDir(), local = readPiReviewLocalConfig()): PiModelRef[] {
   if (purpose === REVIEW_DISTILL_PURPOSE && local.distillModels?.length) return local.distillModels;
-  if (purpose != null && REVIEW_MODEL_PURPOSES.has(purpose) && local.reviewModels?.length) return local.reviewModels;
+  const pass = purpose == null ? null : parseReviewPassPurpose(purpose);
+  const extra = local.reviewFanout?.extraPassModels;
+  if (pass != null && pass.index > 1 && extra?.length) return [extra[(pass.index - 2) % extra.length]];
+  if (pass != null && REVIEW_MODEL_PURPOSES.has(pass.base) && local.reviewModels?.length) return local.reviewModels;
   if (local.models?.length) return local.models;
   const args = piModelArgs(cwd, agentDir, local);
   return args.length === 0 ? [] : [{ provider: args[1], id: args[3] }];

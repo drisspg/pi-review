@@ -315,6 +315,19 @@ ${statusPatchSummary(promptFiles(payload))}`,
   };
 }
 
+/** With fan-out, a handoff can hold several labeled independent passes; agreement is a signal, not proof. */
+function independentPassesNote(payload: Record<string, unknown>, stage: "verify" | "synthesis"): string {
+  const count = (key: string) => typeof payload[key] === "number" ? payload[key] as number : 1;
+  const general = count("generalPasses");
+  const focus = stage === "verify" ? count("focusPasses") : 1;
+  const sources = [general > 1 ? `the maintainer draft from ${general} independent General passes` : "", focus > 1 ? `the investigation from ${focus} independent Focus passes` : ""].filter(Boolean);
+  if (!sources.length) return "";
+  const task = stage === "verify"
+    ? "Merge candidates that describe the same issue into one finding, and start its Evidence with how many passes raised it (for example \"Raised by 2 of 3 Focus passes\")."
+    : "Reconcile the maintainer drafts into one judgment; do not count votes.";
+  return ` Below are ${sources.join(" and ")}, each labeled with its pass and model. ${task} Agreement between passes is not proof and a lone candidate is not noise; settle each against the code. A pass marked "no report" did not finish, which is not evidence of a clean result.`;
+}
+
 function reviewHandoffEvidence(payload: Record<string, unknown>, investigationLabel: string): string {
   return `Provisional maintainer draft:\n${requiredString(payload, "maintainerDraft")}\n\n${investigationLabel}:\n${requiredString(payload, "investigation")}\n\nChanged files (the diff was supplied to both initial passes):\n${promptFiles(payload).map(file => file.filename).join("\n")}`;
 }
@@ -322,7 +335,7 @@ function reviewHandoffEvidence(payload: Record<string, unknown>, investigationLa
 function reviewVerifyPrompt(payload: Record<string, unknown>): ReviewPromptResponse {
   return {
     purpose: "focus-review",
-    prompt: `Verify the review of ${requiredString(payload, "prKey")}. Try to disprove each provisional blocker and settle each independent candidate against the code. Compare the supported trigger, caller, scope and base behavior. Silence from a pass that checked a different path is not counterevidence. Distinguish introduced or newly exposed problems from pre-existing ones. ${blockerBar} Keep a surviving follow-up as a finding whose body starts with **Non-blocking.** ${readOnlyReview}
+    prompt: `Verify the review of ${requiredString(payload, "prKey")}. Try to disprove each provisional blocker and settle each independent candidate against the code. Compare the supported trigger, caller, scope and base behavior. Silence from a pass that checked a different path is not counterevidence. Distinguish introduced or newly exposed problems from pre-existing ones. ${blockerBar} Keep a surviving follow-up as a finding whose body starts with **Non-blocking.** ${readOnlyReview}${independentPassesNote(payload, "verify")}
 
 Put private verification notes before the standalone Markdown heading \`## Focus areas\`. For refuted or uncertain claims give the decisive evidence or the missing check and why it was unavailable. Put only surviving navigable findings below the heading, one per distinct issue. If a verified issue cannot be anchored in a changed HEAD file (for example, removed code), explain it in the notes for the final verdict instead of inventing a location. ${focusLocationFormat}
 
@@ -343,7 +356,7 @@ function reviewSynthesisPrompt(payload: Record<string, unknown>): ReviewPromptRe
     purpose: "main-review",
     prompt: `Answer the maintainer who asks “what is the review actually saying?” for ${requiredString(payload, "prKey")}. Lead with the landing decision and its scope: distinguish the ordinary caller from any affected override, helper or special input. In one sentence explain what changed for the main caller. If a finding changes the decision, name its trigger and observable consequence in plain words, For a behavior blocker whose card has a Repro, also show its triggering call as a short fenced snippet tagged with the caller's language (never \`text\` or \`diff\`); the full repro stays on its card and the snippet does not replace the illustration. For two distinct blockers, two short numbered lines are clearer than “the two verified issues below.” Give one concrete value or boundary when it makes the consequence obvious. Never just point at the cards or narrate the review process.
 
-Keep this a summary, not a second list of proposed changes: leave their details and action items inline. For a verified issue without a navigable anchor, explain it here. Do not resurrect refuted claims, treat a pre-existing behavior as a regression, or promote a question or follow-up into a blocker. ${blockerBar} End the prose with what remains materially unverified and why. Illustrate the PR’s main change even for a clean review. Let the example determine the shape of the picture. ${reviewVisualInstructions} ${readOnlyReview}
+Keep this a summary, not a second list of proposed changes: leave their details and action items inline. For a verified issue without a navigable anchor, explain it here. Do not resurrect refuted claims, treat a pre-existing behavior as a regression, or promote a question or follow-up into a blocker. ${blockerBar} End the prose with what remains materially unverified and why.${independentPassesNote(payload, "synthesis")} Illustrate the PR’s main change even for a clean review. Let the example determine the shape of the picture. ${reviewVisualInstructions} ${readOnlyReview}
 
 ${reviewHandoffEvidence(payload, "Verified investigation")}`,
   };

@@ -127,6 +127,20 @@ test("every stage that can create, keep or state a blocker shares the realistic-
   assert.match(synthesis, /promote a question or follow-up into a blocker/);
 });
 
+test("with fan-out, verification merges duplicates with a pass count and synthesis reconciles without voting", async () => {
+  const handoff = { mode: "review-verify", prKey: "pr", files, maintainerDraft: "Draft", investigation: "Investigation" };
+  const single = await api().build(handoff);
+  assert.doesNotMatch(single.prompt, /independent passes/);
+  const verify = await api().build({ ...handoff, generalPasses: 1, focusPasses: 3 });
+  assert.match(verify.prompt, /the investigation from 3 independent Focus passes/);
+  assert.doesNotMatch(verify.prompt, /General passes/, "a single General pass is handed over unlabeled");
+  assert.match(verify.prompt, /how many passes raised it/);
+  assert.match(verify.prompt, /"no report" did not finish, which is not evidence of a clean result/);
+  const synthesis = (generalPasses: number) => api().build({ ...handoff, mode: "review-synthesis", generalPasses, focusPasses: 3 });
+  assert.match((await synthesis(3)).prompt, /the maintainer draft from 3 independent General passes[\s\S]*do not count votes/);
+  assert.doesNotMatch((await synthesis(1)).prompt, /independent .* passes/, "synthesis sees one verified investigation, so only its drafts can be plural");
+});
+
 test("both handoff stages require the two reports and the changed files", async () => {
   for (const mode of ["review-verify", "review-synthesis"]) {
     const complete = { mode, prKey: "pr", files, maintainerDraft: "Draft", investigation: "Investigation" };

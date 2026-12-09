@@ -13,6 +13,17 @@ export const REVIEW_PAIR_VERSION = 4;
 export type AnalysisKind = "main-review" | "focus-review" | "guide-review" | "code-walk" | "explain";
 export const ANALYSIS_KINDS: readonly AnalysisKind[] = ["main-review", "focus-review", "guide-review", "code-walk", "explain"];
 
+/** Session purpose of discovery pass `index` (1-based): pass 1 keeps the kind's own session, which later verifies or synthesizes. */
+export function reviewPassPurpose(kind: "main-review" | "focus-review", index: number): string {
+  return index === 1 ? kind : `${kind}-pass-${index}`;
+}
+
+/** Split an extra discovery pass purpose into its kind and 1-based index; any other purpose is pass 1 of itself. */
+export function parseReviewPassPurpose(purpose: string): { base: string; index: number } {
+  const match = /^(main-review|focus-review)-pass-(\d+)$/.exec(purpose);
+  return match ? { base: match[1], index: Number(match[2]) } : { base: purpose, index: 1 };
+}
+
 export type AnalysisProvenance = {
   runId: string;
   reviewPairId?: string;

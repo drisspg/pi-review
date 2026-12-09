@@ -21,7 +21,7 @@ import { gpuWorkspaceCreateResponse, gpuWorkspaceDeleteResponse, gpuWorkspaceExe
 import { createInboxApi, type InboxSnapshot } from "./inbox-api.js";
 import { createPreReviewAssessor, formatPreReviewEvidence } from "./pre-review-assessor.js";
 import { createPreReviewChat } from "./pre-review-chat.js";
-import { piLaunch, piModelArgs, piModelLabel, piThinkingLevel, readPiReviewLocalConfig, reviewDistillEnabled } from "./pi-launch.js";
+import { piLaunch, piModelArgs, piModelCandidates, piModelLabel, piThinkingLevel, readPiReviewLocalConfig, reviewDistillEnabled } from "./pi-launch.js";
 import { createPytorchWorkflowApi, PYTORCH_REPO, type PytorchStore } from "./pytorch-workflow-api.js";
 import { createGitInterdiff } from "./interdiff-git.js";
 import { createMissingPatchRecovery } from "./missing-patches.js";
@@ -36,7 +36,7 @@ import { createPiTerminalManager, defaultTerminalSessionRoot, terminalSessionsDi
 import { createPiSessionActivity, piSessionDirName } from "./pi-session-activity.js";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { attachPiTerminalWebSocketServer } from "./pi-terminal-websocket.js";
-import { askPi, disposePiSession, disposePiSessions, piActivity, piDiagnostics, piSessionCwd, piSessionReviewContext, piRunModel, prewarmPiSession, registerPiSessionContext, setPiModel } from "./pi-session.js";
+import { abortPiPrompt, askPi, disposePiSession, disposePiSessions, piActivity, piDiagnostics, piSessionCwd, piSessionReviewContext, piRunModel, prewarmPiSession, registerPiSessionContext, setPiModel } from "./pi-session.js";
 import { createPrApi, defaultPrApiDeps } from "./pr-api.js";
 import { createReviewArchiveApi, defaultReviewArchiveApiDeps } from "./review-archive-api.js";
 import { createReviewMemoryApi } from "./review-memory-api.js";
@@ -82,6 +82,17 @@ const analysisApi = createAnalysisApi({
   askPi: (prKey, prompt, purpose, freshConversation) => askPi(prKey, prompt, purpose, undefined, undefined, freshConversation),
   modelForRun: piRunModel,
   distillReviews: () => reviewDistillEnabled(),
+  reviewFanout: () => {
+    const fanout = readPiReviewLocalConfig().reviewFanout;
+    return fanout && { general: fanout.general, focus: fanout.focus, ...(fanout.deadlineMinutes == null ? {} : { deadlineMs: fanout.deadlineMinutes * 60_000 }) };
+  },
+  abortPi: abortPiPrompt,
+  plannedModel: (purpose) => {
+    try {
+      const [model] = piModelCandidates(process.cwd(), purpose);
+      return model && `${model.provider}/${model.id}`;
+    } catch { return undefined; }
+  },
   activity: piActivity,
   saveReviewPair, saveGuideReview, saveOverview, saveExplain,
   record: (name, data) => usageApi.record("server", name, data),

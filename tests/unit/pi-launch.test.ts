@@ -4,7 +4,34 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 
-import { modelDisplayName, piLaunch, piModelArgs, piModelLabel, piThinkingLevel, readPiLauncherCommand, readPiReviewLocalConfig } from "../../src/pi-launch.js";
+import { modelDisplayName, piLaunch, piModelArgs, piModelCandidates, piModelLabel, piThinkingLevel, readPiLauncherCommand, readPiReviewLocalConfig } from "../../src/pi-launch.js";
+
+test("review fan-out: pass 1 keeps reviewModel, extra passes cycle their own models, bad counts are refused", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-review-fanout-"));
+  try {
+    const configPath = join(dir, "config.json");
+    const config = (value: unknown) => writeFile(configPath, JSON.stringify({ model: "google/neon", reviewModel: "anthropic/opus", reviewFanout: value }));
+    await config({ general: 3, focus: 3, deadlineMinutes: 15, extraPassModels: ["openai/astra", "google/neon"] });
+    const local = readPiReviewLocalConfig(configPath);
+    assert.deepEqual(local.reviewFanout && { ...local.reviewFanout, extraPassModels: local.reviewFanout.extraPassModels?.map(m => m.id) }, { general: 3, focus: 3, deadlineMinutes: 15, extraPassModels: ["astra", "neon"] });
+    const model = (purpose: string) => piModelCandidates(dir, purpose, dir, local).map(m => m.id).join();
+    assert.equal(model("focus-review"), "opus", "pass 1 also verifies, on the review model");
+    assert.equal(model("main-review"), "opus");
+    assert.equal(model("focus-review-pass-2"), "astra");
+    assert.equal(model("main-review-pass-3"), "neon");
+    assert.equal(model("focus-review-pass-4"), "astra", "extra models cycle");
+    assert.equal(model("chat"), "neon");
+    await config({ general: 2 });
+    assert.deepEqual(readPiReviewLocalConfig(configPath).reviewFanout, { general: 2, focus: 1 });
+    assert.equal(piModelCandidates(dir, "main-review-pass-2", dir, readPiReviewLocalConfig(configPath)).map(m => m.id).join(), "opus", "without extra models every pass uses reviewModel");
+    for (const bad of [{ general: 0 }, { focus: 6 }, { general: 1.5 }, { deadlineMinutes: 0 }, { deadlineMinutes: 1e6 }, { deadline: 15 }, null, [], 3]) {
+      await config(bad);
+      assert.throws(() => readPiReviewLocalConfig(configPath), /reviewFanout/, JSON.stringify(bad));
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("Pi launch preserves the authenticated wrapper and removes parent session identity", () => {
   const env = { PI_BIN: "/user/pi-work", SHELL: "/bin/zsh", PI_SESSION_ID: "parent", PI_SESSION_FILE: "/parent.jsonl", PI_BINARY_OVERRIDE: "/fork", PATH: ["/repo/node_modules/.bin", "/user/bin"].join(delimiter) };
