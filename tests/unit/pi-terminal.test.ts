@@ -6,6 +6,7 @@ import { delimiter, join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { createPiTerminalManager, parsePiTerminalClientMessage, parsePiTerminalRequest, resolvePiTerminalCommand, terminalModePreamble, trackTerminalModes, type PiTerminalPeer, type PiTerminalServerMessage } from "../../src/pi-terminal.js";
+import { terminalWebSocketUrl } from "../../web/src/lib/terminal-url.js";
 
 // Keep the developer's machine-local launcher/model overrides out of these hermetic tests.
 process.env.PI_REVIEW_LOCAL_CONFIG = "/nonexistent/.pi-review.local.json";
@@ -221,6 +222,22 @@ test("native PTY stop verifies its process group without a post-exit force kill"
   assert.ok(peer.messages.some((message) => message.type === "output" && message.data.includes("fixture ready")));
   await manager.disposePr("github.com/fixture/repo#1");
   assert.equal(peer.messages.some((message) => message.type === "error"), false);
+});
+
+test("long focus findings still open a terminal from the browser URL", () => {
+  const findings = {
+    ascii: `Focus finding:\n${"assert (out - ref).abs().max() < 5e-2\n".repeat(400)}`,
+    punctuation: `Focus finding:\n${'\`x[i] = {"a": (b|c)}\`; '.repeat(600)}`,
+    unicode: `Focus finding:\n${"split 5 → wait_eq(5) — hangs ≤ 1s ".repeat(400)}`,
+  };
+  for (const [name, finding] of Object.entries(findings)) {
+    const url = terminalWebSocketUrl("http://127.0.0.1:43133/#/review", "github.com/org/repo#1", "focus", "abcdef1234567", finding);
+    // Node rejects upgrade requests whose headers exceed 16 KiB.
+    assert.ok(url.length < 16_000, `${name}: URL is ${url.length} bytes`);
+    const context = parsePiTerminalRequest(new URL(url).pathname + new URL(url).search)?.context;
+    assert.ok(context?.startsWith("Focus finding:"), `${name}: server rejected the context`);
+    assert.match(context, /Context truncated/);
+  }
 });
 
 test("validates Pi terminal connection URLs", () => {

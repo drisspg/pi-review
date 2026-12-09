@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import type { IPty } from "node-pty";
 
 import { ghstackWorkspaceInstructions } from "./ghstack-guidance.js";
+import { MAX_TERMINAL_CONTEXT_CHARS } from "./pi-terminal-context.js";
 import { reviewSessionRoot } from "./storage-paths.js";
 import { piLaunch, piModelArgs, readPiReviewLocalConfig } from "./pi-launch.js";
 import { reviewWorkspaceEnvironment } from "./pi-review-workspace.js";
@@ -199,7 +200,7 @@ export function parsePiTerminalRequest(url: string, host = "127.0.0.1"): PiTermi
   const side = parsed.searchParams.get("side");
   if (prKey.length === 0 || prKey.length > 300 || !/^[a-zA-Z0-9._:/#-]+$/.test(prKey) || prKey.split(/[/:#]/).includes("..")) return null;
   if (session.length > 160 || !/^[a-zA-Z0-9._:-]+$/.test(session)) return null;
-  if (context != null && (context.length > 6_000 || context.includes("\0"))) return null;
+  if (context != null && (context.length > MAX_TERMINAL_CONTEXT_CHARS || context.includes("\0"))) return null;
   if (headSha != null && !/^[a-fA-F0-9]{7,64}$/.test(headSha)) return null;
   if (path != null && (path.length > 1_000 || path.includes("\0"))) return null;
   if (path != null && (!Number.isInteger(line) || line < 1 || (side !== "RIGHT" && side !== "LEFT"))) return null;

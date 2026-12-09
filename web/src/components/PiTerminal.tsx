@@ -8,17 +8,13 @@ import "./PiTerminal.css";
 
 import type { DraftReview } from "../types";
 import { noteActivity } from "../lib/activity";
+import { terminalWebSocketUrl, type PiTerminalTarget } from "../lib/terminal-url";
+
+export type { PiTerminalTarget };
 
 /** Output this size within a few seconds is Pi working, not a footer or status-line redraw. */
 const WATCHED_OUTPUT_CHARS = 1024;
 const WATCH_WINDOW_MS = 5_000;
-
-export type PiTerminalTarget = {
-  path: string;
-  line: number;
-  startLine?: number;
-  side: "RIGHT" | "LEFT";
-};
 
 type PiTerminalServerMessage =
   | { type: "ready"; pid: number }
@@ -46,22 +42,6 @@ function terminalTheme(): NonNullable<ConstructorParameters<typeof Terminal>[0]>
     cyan: styles.getPropertyValue("--link").trim(),
     white: styles.getPropertyValue("--text").trim(),
   };
-}
-
-function terminalWebSocketUrl(prKey: string, session: string, headSha: string, context?: string, target?: PiTerminalTarget): string {
-  const url = new URL("/api/pi/terminal", window.location.href);
-  url.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  url.searchParams.set("prKey", prKey);
-  url.searchParams.set("session", session);
-  url.searchParams.set("headSha", headSha);
-  if (context != null) url.searchParams.set("context", context);
-  if (target != null) {
-    url.searchParams.set("path", target.path);
-    url.searchParams.set("line", String(target.line));
-    if (target.startLine != null) url.searchParams.set("startLine", String(target.startLine));
-    url.searchParams.set("side", target.side);
-  }
-  return url.toString();
 }
 
 /** Cmd+Up/Down -> the xterm Ctrl+Home/Ctrl+End sequences Pi binds to transcript top/bottom. */
@@ -124,7 +104,7 @@ export function PiTerminal({ prKey, headSha, session = "main", context, target, 
     terminal.loadAddon(new ImageAddon({ sixelSupport: false }));
     terminal.open(container);
     useGpuRenderer(terminal, container);
-    const socket = new WebSocket(terminalWebSocketUrl(prKey, session, headSha, context, target));
+    const socket = new WebSocket(terminalWebSocketUrl(window.location.href, prKey, session, headSha, context, target));
     socketRef.current = socket;
     let ready = false;
     let pendingAckChars = 0;
