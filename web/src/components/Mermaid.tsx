@@ -3,7 +3,7 @@ import type mermaidNs from "mermaid";
 
 import { errorMessage } from "../api";
 import { cssVar } from "../lib/dom";
-import { naturalSize } from "../lib/mermaid-svg";
+import { naturalSize, withExactLabelMeasurement } from "../lib/mermaid-svg";
 import { isLightTheme } from "../lib/theme";
 import { Button } from "./Button";
 
@@ -160,7 +160,7 @@ export function Mermaid({ code }: { code: string }) {
         const renderId = nextRenderId();
         let rendered: string;
         try {
-          ({ svg: rendered } = await mermaid.render(renderId, code));
+          ({ svg: rendered } = await withExactLabelMeasurement(() => mermaid.render(renderId, code)));
         } finally {
           document.getElementById(`d${renderId}`)?.remove();
         }
