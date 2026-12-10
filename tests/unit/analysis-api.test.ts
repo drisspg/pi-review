@@ -756,6 +756,7 @@ function fanoutFixture(fanout: { general: number; focus: number; deadlineMs?: nu
   const aborted: string[] = [];
   const records: Record<string, unknown>[] = [];
   const hangs = new Map<string, (error: Error) => void>();
+  const late = new Map<string, (answer: string) => void>();
   f.deps.reviewFanout = () => fanout;
   f.deps.modelForRun = async (_pr, purpose) => ({ model: `model-of-${purpose}`, thinkingLevel: "high" });
   f.deps.record = (name, data) => { if (name === "analysis:discovery") records.push(data); };
@@ -770,7 +771,7 @@ function fanoutFixture(fanout: { general: number; focus: number; deadlineMs?: nu
     if (fresh) freshTurns.push(prompt);
     if (purpose.startsWith("main-review") || purpose.startsWith("focus-review")) {
       if (prompt === "main-review" || prompt === "focus-review") purposes.push(purpose);
-      if (behave.get(purpose) === "hang" || behave.get(purpose) === "ignore-abort") return new Promise((_resolve, reject) => { hangs.set(purpose, reject); });
+      if (behave.get(purpose) === "hang" || behave.get(purpose) === "ignore-abort") return new Promise((resolve, reject) => { hangs.set(purpose, reject); late.set(purpose, resolve); });
       if (behave.get(purpose) === "fail") return Promise.reject(new Error(`${purpose} crashed`));
       if (prompt === "main-review" || prompt === "focus-review") return Promise.resolve(`report from ${purpose}`);
     }
@@ -778,7 +779,7 @@ function fanoutFixture(fanout: { general: number; focus: number; deadlineMs?: nu
     if (purpose.startsWith("focus-review") || purpose.startsWith("main-review")) laterStages.push(`${prompt}@${purpose}`);
     return ask(pr, prompt, purpose.includes("-pass-") ? prompt : purpose, fresh);
   };
-  return { ...f, purposes, aborted, records, behave, freshTurns, laterStages };
+  return { ...f, purposes, aborted, records, behave, freshTurns, laterStages, late };
 }
 
 test("fan-out runs every pass in its own session and hands verification all labeled reports", async () => {
@@ -835,15 +836,56 @@ test("at the deadline unfinished passes are aborted and the review continues wit
   const passes = (f.records[0].passes as Array<Record<string, unknown>>).map(p => `${p.side}${p.pass}:${p.outcome}:${p.model}`).sort();
   assert.deepEqual(passes, ["Focus1:complete:model-of-focus-review", "Focus2:complete:model-of-focus-review-pass-2", "Focus3:timed out:planned-focus-review-pass-3", "General1:complete:model-of-main-review", "General2:failed:planned-main-review-pass-2"]);
   assert.deepEqual(f.laterStages, [], "with pass 1 finished, later stages stay in its sessions");
+  // The pipeline a viewer follows, live and as saved with the review.
+  const live = run.progress!;
+  assert.deepEqual(live.passes.map(p => `${p.side}${p.index}:${p.status}`), ["General1:complete", "General2:failed", "Focus1:complete", "Focus2:complete", "Focus3:timed out"]);
+  assert.match(String(live.passes[1].error), /main-review-pass-2 crashed/);
+  assert.deepEqual(live.stages.map(s => s.stage), ["discovery", "verification", "synthesis"], "no distill stage when distill is off");
+  assert.ok(live.stages.every(s => s.startedAt && s.finishedAt && s.startedAt <= s.finishedAt) && live.deadlineAt);
+  const saved = f.saved[0].review.provenance?.progress;
+  assert.deepEqual(saved?.passes.map(p => [p.side, p.index, p.status, p.model]), live.passes.map(p => [p.side, p.index, p.status, p.model]));
+  assert.ok(saved?.passes.every(p => p.purpose === undefined && p.activity === undefined) && saved.stages.every(s => s.purpose === undefined), "saved without session purposes");
+});
+
+test("status reports every running pass's activity, then the stage's own session", async () => {
+  const f = fanoutFixture({ general: 2, focus: 2, deadlineMs: 400 });
+  f.behave.set("focus-review", "ignore-abort");
+  const asked: string[] = [];
+  f.deps.activity = async (_pr, purpose) => { asked.push(purpose); return { purpose, status: "running", label: `using ${purpose}`, elapsedMs: 1, idleMs: 0, answerChars: 0 }; };
+  const api = createAnalysisApi(f.deps);
+  const { run } = await api.start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  for (let i = 0; i < 100 && run.progress?.passes.filter(p => p.status === "complete").length !== 3; i++) await new Promise(resolve => setTimeout(resolve, 2));
+  const during = (await api.status({ runId: run.id })).run;
+  assert.equal(during.reviewStage, "discovery");
+  assert.deepEqual(during.progress?.passes.map(p => [p.index, p.status, p.activity?.label]), [[1, "complete", undefined], [2, "complete", undefined], [1, "running", "using focus-review"], [2, "complete", undefined]]);
+  assert.equal(during.activity?.label, "discovery · using focus-review");
+  assert.equal(run.progress?.passes[2].activity, undefined, "live activity is never written into the run");
+  const verifying = f.deps.askPi;
+  let resume!: () => void;
+  f.deps.askPi = (pr, prompt, purpose, fresh) => prompt === "review-verify" ? new Promise(resolve => { resume = () => resolve(verifying(pr, prompt, purpose, fresh)); }) : verifying(pr, prompt, purpose, fresh);
+  for (let i = 0; i < 200 && run.reviewStage !== "verification"; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  asked.length = 0;
+  const verification = (await api.status({ runId: run.id })).run;
+  assert.equal(verification.activity?.label, "verification · using focus-review-pass-2", "not the stuck pass 1 session");
+  assert.deepEqual(asked, ["focus-review-pass-2"]);
+  resume();
+  await settledWithin(run);
+  assert.equal(run.status, "complete", run.error);
 });
 
 test("a pass 1 that ignores its abort is left behind, and verification continues the first finished pass", async () => {
   const f = fanoutFixture({ general: 1, focus: 2, deadlineMs: 20 });
   f.behave.set("focus-review", "ignore-abort");
+  // The stuck pass answers once discovery is over: too late to count, and its record must say so.
+  const verifyTurn = f.deps.askPi;
+  f.deps.askPi = (pr, prompt, purpose, fresh) => { if (prompt === "review-verify") f.late.get("focus-review")?.("late report"); return verifyTurn(pr, prompt, purpose, fresh); };
   const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
   await settledWithin(run);
   assert.equal(run.status, "complete", run.error);
   assert.deepEqual(f.aborted, ["focus-review"]);
+  const savedPass = f.saved[0].review.provenance?.progress?.passes.find(p => p.side === "Focus" && p.index === 1);
+  assert.equal(savedPass?.status, "timed out", "what verification was told, not the late answer");
+  assert.ok(savedPass?.finishedAt, "a pass that never settled still ends at discovery's end");
   const verify = f.prompts.find(p => p.mode === "review-verify")!;
   assert.match(String(verify.investigation), /\[Focus pass 1 of 2: timed out; no report\]\n\n\[Focus pass 2 of 2 · model-of-focus-review-pass-2\]/);
   assert.equal(verify.maintainerDraft, "report from main-review", "a single General pass is handed over as written");
@@ -860,4 +902,7 @@ test("a side with no finished pass fails the review without publishing", async (
   assert.equal(run.status, "failed");
   assert.equal(f.saved.length, 0);
   assert.ok(!f.prompts.some(p => p.mode === "review-verify"));
+  // The failure view shows where it stopped, with nothing left counting up.
+  assert.deepEqual(run.progress?.stages.map(s => [s.stage, Boolean(s.finishedAt), s.failed ?? false]), [["discovery", true, true], ["verification", false, false], ["synthesis", false, false]]);
+  assert.deepEqual(run.progress?.passes.map(p => `${p.side}${p.index}:${p.status}:${Boolean(p.finishedAt)}`), ["General1:complete:true", "General2:complete:true", "Focus1:timed out:true", "Focus2:failed:true"]);
 });

@@ -103,6 +103,7 @@ export function createServerRoute(deps: ServerRouteDeps): ServerRoute {
     "/api/guide-review/save": (payload) => deps.savedAnalysisApi.saveGuideReview(payload),
     "/api/overview/save": (payload) => deps.savedAnalysisApi.saveOverview(payload),
     "/api/pi/diagnostics": (payload) => deps.piApi.diagnostics(payload),
+    "/api/pi/transcript": (payload) => deps.piApi.transcript(payload),
     "/api/pi/draft-comment": (payload) => deps.piTerminalDraftApi.add(payload),
     "/api/pi/draft-comment/list": (payload) => deps.piTerminalDraftApi.list(payload),
     "/api/pi/draft-comment/edit": (payload) => deps.piTerminalDraftApi.edit(payload),

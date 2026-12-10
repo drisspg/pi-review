@@ -27,12 +27,13 @@ import { loadFileText } from "./lib/file-text";
 import { writeClipboard } from "./lib/dom";
 import { focusReviewHasNoFindings, focusReviewIsInconclusive, parseFocusAreas, splitFocusFinding } from "./lib/focus";
 import { AnalysisError, runAnalysis, sameReviewPair } from "./lib/analysis";
-import type { AnalysisKind, AnalysisResult } from "../../src/analysis-types";
+import type { AnalysisKind, AnalysisResult, AnalysisRun } from "../../src/analysis-types";
 import { isOverviewHtml } from "../../src/overview-html";
 
 import { parseGuideChapters, type GuideChapter } from "./lib/guide";
 import { languageForPath } from "./lib/highlight";
-import { newId, prUrlFromKey, relativeTime, shortSha } from "./lib/pr";
+import { compactDuration, newId, prUrlFromKey, relativeTime, shortSha } from "./lib/pr";
+import { ReviewPipeline } from "./components/ReviewPipeline";
 import { isLightTheme, themes } from "./lib/theme";
 import type { AiReview, AiReviewMessage, AiReviewRecord, BlameInfo, CommitChecks, DiffRow, DraftComment, DraftReview, DragSelection, FileReviewState, FlowDag, FocusArea, FocusAreaReviewState, FocusReview, FocusScanRecord, GitHubDraftComment, GitHubPendingReview, GpuWorkspace, GpuWorkspaceContract, GpuWorkspaceExecResult, GuideReviewRecord, InterdiffResponse, LogEntry, OpenResponse, PiAgentActivity, PullFile, PullIssueComment, PullRequestListItem, PullRequestReviewSummary, PullReviewComment, ReviewMemoryRecord, ReviewMemoryResponse, StoredPullRequest, Target, ThemeName, Thread } from "./types";
 import "@primer/primitives/dist/css/primitives.css";
@@ -1054,7 +1055,7 @@ function App() {
     const isCurrent = () => activeReviewKeyRef.current === target.pr.key && activeReviewHeadRef.current === target.pr.headSha && analysisObserversRef.current[observerKind] === observer;
     const activity = runningAgentActivity();
     let lastProgress: string | undefined;
-    const onActivity = (next: PiAgentActivity | undefined) => {
+    const onActivity = (next: PiAgentActivity | undefined, progress?: AnalysisRun["progress"]) => {
       if (!isCurrent()) return;
       // A run that is visibly making progress is being watched; a stalled or queued one is not.
       if (next?.lastActivityAt != null && next.lastActivityAt !== lastProgress) {
@@ -1065,7 +1066,7 @@ function App() {
       switch (kind) {
         case "main-review":
         case "focus-review":
-          updateAiReview((current) => ({ ...current, ...update }));
+          updateAiReview((current) => ({ ...current, ...update, progress: progress ?? null }));
           setFocusReview((current) => ({ ...current, ...update, error: undefined, rawAnswer: undefined }));
           break;
         case "guide-review": setGuideReview((current) => ({ ...current, ...update })); break;
@@ -1102,7 +1103,7 @@ function App() {
       switch (kind) {
         case "main-review":
         case "focus-review":
-          updateAiReview((current) => ({ ...current, running: false, activity: undefined }));
+          updateAiReview((current) => ({ ...current, running: false, activity: undefined, progress: err instanceof AnalysisError && err.progress ? err.progress : current.progress }));
           setFocusReview((current) => ({ ...current, running: false, activity: undefined, error: message, rawAnswer: err instanceof AnalysisError ? err.rawAnswer : undefined }));
           break;
         case "guide-review": setGuideReview({ running: false, text: `Guide generation failed: ${message}` }); break;
@@ -1419,17 +1420,6 @@ function PrCard({ pr, openPr, deleteCheckouts, deleting, selecting, selected, to
 function runningAgentActivity(): PiAgentActivity {
   const now = new Date().toISOString();
   return { status: "running", label: "starting agent", elapsedMs: 0, idleMs: 0, answerChars: 0, startedAt: now, lastActivityAt: now };
-}
-
-function compactDuration(ms: number | null | undefined): string {
-  if (ms == null || !Number.isFinite(ms)) return "—";
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  const remainder = seconds % 60;
-  if (minutes < 60) return remainder === 0 ? `${minutes}m` : `${minutes}m ${remainder}s`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours}h ${minutes % 60}m`;
 }
 
 function agentActivityTone(activity: PiAgentActivity | null | undefined): "working" | "quiet" | "stale" {
@@ -2639,11 +2629,13 @@ function AiReviewPanel({ prKey, prUrl, focusPanel, review, aiReviewHistory, aiRe
       </div>
       <div className="pi-action">
         <Button title="Refresh the general review and inline findings together. Use the terminal for follow-up investigation." onClick={() => void runReview()} disabled={running}>{review.running ? "Reviewing…" : reviewMessages.length > 0 ? "Refresh findings" : "Full review"}</Button>
-        {review.running && <AgentActivityLine activity={review.activity} />}
+        {review.running && review.progress == null && <AgentActivityLine activity={review.activity} />}
         {aiReviewHistory.length > 1 && <details className="pi-history-compact"><summary><span className="disclosure-chevron" aria-hidden="true">›</span>Review history ({aiReviewHistory.length})</summary><div className="pi-history-picker"><Select aria-label="Review history" value={selectedAiReviewId} disabled={running} onChange={(event) => selectMain(aiReviewHistory.find((record) => record.id === event.target.value))}>{aiHistoryOptions}</Select>{viewingOlderAiReview && <Button variant="muted" className="pi-history-back" disabled={running} onClick={() => selectMain(aiReviewHistory[0])}>Latest</Button>}</div></details>}
       </div>
     </div>
+    {review.running && review.progress != null && <ReviewPipeline prKey={prKey} progress={review.progress} running />}
     <div className="pi-review-findings">
+      {!review.running && (focusReview.error && review.progress ? <ReviewPipeline prKey={prKey} progress={review.progress} running={false} /> : selectedMain?.provenance?.progress && <ReviewPipeline prKey={prKey} progress={selectedMain.provenance.progress} running={false} />)}
       {historyOnly && <p className="muted">Copy Feedback omits AI results from other revisions or unmatched review pairs. Your own notes are still included.</p>}
       {focusReview.error && <Flash variant="warning" role="alert"><strong>Review analysis failed.</strong><p>{focusReview.error}</p>{(selectedMain || selectedFocus) && <p>Showing the previously selected results.</p>}{focusReview.rawAnswer && <details><summary>Raw response</summary><pre>{focusReview.rawAnswer}</pre></details>}</Flash>}
       {focusAreas.length > 0 && <FocusFindingsList key={focusScanId} prUrl={prUrl} areas={focusAreas} viewedIds={viewedFocusIds} activeId={activeFocusAreaId} jump={jumpToFocusArea} />}

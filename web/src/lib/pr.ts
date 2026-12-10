@@ -14,6 +14,17 @@ export function shortSha(sha: string): string {
   return sha.slice(0, 12);
 }
 
+export function compactDuration(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms)) return "—";
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const remainder = seconds % 60;
+  if (minutes < 60) return remainder === 0 ? `${minutes}m` : `${minutes}m ${remainder}s`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${minutes % 60}m`;
+}
+
 export function relativeTime(iso: string | null | undefined): string {
   if (iso == null) return "—";
   const then = new Date(iso).getTime();

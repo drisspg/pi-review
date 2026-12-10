@@ -4,7 +4,8 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 
-import { DEFAULT_REVIEW_FANOUT, modelDisplayName, piLaunch, piModelArgs, piModelCandidates, piModelLabel, piThinkingLevel, readPiLauncherCommand, readPiReviewLocalConfig, reviewFanoutFor } from "../../src/pi-launch.js";
+import { modelDisplayName } from "../../src/model-name.js";
+import { DEFAULT_REVIEW_FANOUT, piLaunch, piModelArgs, piModelCandidates, piModelLabel, piThinkingLevel, readPiLauncherCommand, readPiReviewLocalConfig, reviewFanoutFor } from "../../src/pi-launch.js";
 
 test("review fan-out: pass 1 keeps reviewModel, extra passes cycle their own models, bad counts are refused", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-review-fanout-"));
@@ -64,6 +65,7 @@ test("model display names use the model's family word", () => {
   assert.equal(modelDisplayName("gpt-6.2-astra"), "Astra");
   assert.equal(modelDisplayName("claude-opus-5-5"), "Opus");
   assert.equal(modelDisplayName("o3"), "o3");
+  assert.equal(modelDisplayName("meta-opus/claude-opus-5-5"), "Opus", "a provider prefix is ignored");
   assert.equal(modelDisplayName("gpt-4o"), "gpt-4o", "a vendor prefix alone is not a family name");
   assert.equal(modelDisplayName("gemini-3-pro-preview"), "gemini-3-pro-preview", "qualifiers are not family names");
 });

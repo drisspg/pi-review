@@ -264,6 +264,41 @@ export async function piActivity(prKey: string, purpose = "chat"): Promise<PiAct
   };
 }
 
+export type PiTranscriptStep =
+  | { kind: "text"; text: string }
+  | { kind: "tool"; detail: string }
+  | { kind: "result"; tool: string; text: string; isError: boolean };
+
+const TRANSCRIPT_STEPS = 120;
+const TRANSCRIPT_TEXT_CHARS = 4000;
+const TRANSCRIPT_RESULT_CHARS = 600;
+
+/** A readable view of one turn's messages: assistant text, each tool call, and a clipped look at each result. */
+export function piTranscriptSteps(messages: readonly unknown[]): PiTranscriptStep[] {
+  const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max)}…` : text;
+  const steps = messages.flatMap((message): PiTranscriptStep[] => {
+    if (typeof message !== "object" || message == null) return [];
+    const { role, content } = message as MessageLike;
+    const parts = typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content as Array<{ type?: string; text?: string; name?: string; arguments?: unknown }> : [];
+    if (role === "toolResult") {
+      const { toolName, isError } = message as { toolName?: string; isError?: boolean };
+      return [{ kind: "result", tool: toolName ?? "tool", text: clip(parts.map(part => part.type === "text" ? part.text ?? "" : "").join("").trim(), TRANSCRIPT_RESULT_CHARS), isError: isError === true }];
+    }
+    if (role !== "assistant") return [];
+    return parts.flatMap((part): PiTranscriptStep[] => part.type === "text" && part.text?.trim() ? [{ kind: "text", text: clip(part.text.trim(), TRANSCRIPT_TEXT_CHARS) }]
+      : part.type === "toolCall" && typeof part.name === "string" ? [{ kind: "tool", detail: summarizeToolArgs(part.name, part.arguments) }] : []);
+  });
+  return steps.slice(-TRANSCRIPT_STEPS);
+}
+
+/** The latest turn of an existing session; never starts one. */
+export async function piTranscript(prKey: string, purpose: string): Promise<{ purpose: string; steps: PiTranscriptStep[]; truncated: boolean }> {
+  const session = await settledSession(sessions.get(sessionKeyForPr(prKey, purpose)));
+  const messages = session?.messages ?? [];
+  const steps = piTranscriptSteps(messages);
+  return { purpose, steps, truncated: steps.length === TRANSCRIPT_STEPS };
+}
+
 export async function piDiagnostics(prKey: string): Promise<Record<string, unknown>> {
   const session = await getSession(prKey);
   const prPrefix = sessionPrefixForPr(prKey);

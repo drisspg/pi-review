@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Code, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
-import { ANALYSIS_KINDS, ANALYSIS_VERSION, EXPLAIN_VERSION, OVERVIEW_VERSION, REVIEW_PAIR_VERSION, reviewPassPurpose, sameReviewPair, type AnalysisKind, type AnalysisProvenance, type AnalysisResult, type AnalysisRun } from "./analysis-types.js";
+import { ANALYSIS_KINDS, ANALYSIS_VERSION, EXPLAIN_VERSION, OVERVIEW_VERSION, REVIEW_PAIR_VERSION, reviewPassPurpose, sameReviewPair, savedReviewProgress, type AnalysisKind, type AnalysisProvenance, type AnalysisResult, type AnalysisRun, type ReviewPassProgress, type ReviewProgress, type ReviewStage } from "./analysis-types.js";
 import { focusAreaLocation, focusReviewIsInconclusive, parseFocusAreas, publishedFocusSection, splitFocusFinding, type FocusArea } from "./focus.js";
 import { parseGuideChapters } from "./guide.js";
 import { extractOverviewHtml } from "./overview-html.js";
@@ -324,7 +324,7 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
   async function distill(main: AnalysisRun, focus: AnalysisRun, context: ReviewDraftToolContext, verdict: string, focusAnswer: string, areas: FocusArea[]) {
     let published = { verdict, focusAnswer, areas, distilledBy: undefined as string | undefined };
     if (!deps.distillReviews?.()) return published;
-    main.reviewStage = focus.reviewStage = "distill";
+    enterStage(main, focus, "distill", "review-distill");
     const sections = areas.map(area => splitFocusFinding(area.body));
     let outcome: string;
     try {
@@ -375,11 +375,13 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
   }
 
   /** Wait for every pass or the deadline; then abort the unfinished ones and give them a bounded grace to settle. */
-  async function waitWithDeadline(main: AnalysisRun, context: ReviewDraftToolContext, passes: Array<{ settled: boolean; purpose: string }>, all: Promise<unknown>, deadlineMs: number): Promise<Set<string>> {
+  async function waitWithDeadline(main: AnalysisRun, context: ReviewDraftToolContext, passes: Array<{ settled: boolean; purpose: string; progress: ReviewPassProgress }>, all: Promise<unknown>, deadlineMs: number): Promise<Set<string>> {
     let deadline: NodeJS.Timeout | undefined;
     const expired = await Promise.race([all.then(() => false), new Promise<boolean>(resolve => { deadline = setTimeout(() => resolve(true), deadlineMs); })]);
     clearTimeout(deadline);
-    const aborted = new Set(expired ? passes.filter(pass => !pass.settled).map(pass => pass.purpose) : []);
+    const unfinished = expired ? passes.filter(pass => !pass.settled) : [];
+    for (const pass of unfinished) pass.progress.status = "timed out";
+    const aborted = new Set(unfinished.map(pass => pass.purpose));
     // A stale review must not abort prompts a newer revision has queued on the same sessions.
     if (!aborted.size || !isCurrent(main, context)) return aborted;
     let grace: NodeJS.Timeout | undefined;
@@ -404,28 +406,53 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
    */
   async function discover(main: AnalysisRun, focus: AnalysisRun, context: ReviewDraftToolContext, prTitle: string) {
     const fanout = deps.reviewFanout?.() ?? { general: 1, focus: 1 };
-    const sides = [{ run: main, kind: "main-review" as const, label: "General", count: fanout.general }, { run: focus, kind: "focus-review" as const, label: "Focus", count: fanout.focus }];
+    const sides = [{ run: main, kind: "main-review" as const, label: "General" as const, count: fanout.general }, { run: focus, kind: "focus-review" as const, label: "Focus" as const, count: fanout.focus }];
     const passes = sides.flatMap(side => {
       const starts = startingFiles(context.files, side.count);
       return Array.from({ length: side.count }, (_, offset) => {
         const purpose = reviewPassPurpose(side.kind, offset + 1);
         // A starting point for coverage, not a scope: one pass, or a pass left without files, gets no hint.
         const hint = side.count > 1 && starts[offset].length ? { pass: offset + 1, passCount: side.count, startFiles: starts[offset] } : {};
-        return { side, index: offset + 1, purpose, hint, model: deps.plannedModel?.(purpose), answer: undefined as string | undefined, error: undefined as unknown, ms: 0, settled: false };
+        const model = deps.plannedModel?.(purpose);
+        const progress: ReviewPassProgress = { side: side.label, index: offset + 1, purpose, ...(model ? { model } : {}), status: "running", startedAt: new Date().toISOString() };
+        return { side, index: offset + 1, purpose, hint, model, progress, answer: undefined as string | undefined, error: undefined as unknown, ms: 0, settled: false };
       });
     });
+    const progress = main.progress!;
+    progress.passes = passes.map(pass => pass.progress);
+    // Once discovery concludes, a pass's recorded outcome is the one verification was told; a pass left
+    // behind that settles later must not rewrite it.
+    let concluded = false;
+    if (fanout.deadlineMs != null) progress.deadlineAt = new Date(Date.now() + fanout.deadlineMs).toISOString();
     const all = Promise.all(passes.map(pass => {
       const startedAt = Date.now();
       return ask(pass.side.run, context, pass.side.kind, { prTitle, ...pass.hint }, pass.purpose).then(
         ({ answer }) => { pass.answer = answer; },
         (error) => { pass.error = error; },
-      ).finally(() => { pass.ms = Date.now() - startedAt; pass.settled = true; });
+      ).finally(() => {
+        pass.ms = Date.now() - startedAt;
+        pass.settled = true;
+        if (concluded) return;
+        // Provisional until discovery concludes: an answer during the abort grace still counts.
+        pass.progress.status = pass.answer != null ? "complete" : pass.progress.status === "timed out" ? "timed out" : "failed";
+        pass.progress.finishedAt = new Date().toISOString();
+      });
     }));
     const aborted = fanout.deadlineMs == null ? (await all, new Set<string>()) : await waitWithDeadline(main, context, passes, all, fanout.deadlineMs);
     assertCurrent(main, context);
     // A finished pass reports the model its session actually selected.
-    await Promise.all(passes.filter(pass => pass.answer != null).map(async pass => { pass.model = (await deps.modelForRun(main.prKey, pass.purpose).catch(() => undefined))?.model ?? pass.model; }));
+    await Promise.all(passes.filter(pass => pass.answer != null).map(async pass => {
+      pass.model = (await deps.modelForRun(main.prKey, pass.purpose).catch(() => undefined))?.model ?? pass.model;
+      if (pass.model) pass.progress.model = pass.model;
+    }));
     const outcome = (pass: typeof passes[number]) => pass.answer != null ? "complete" : aborted.has(pass.purpose) ? "timed out" : "failed";
+    concluded = true;
+    const now = new Date().toISOString();
+    for (const pass of passes) {
+      pass.progress.status = outcome(pass);
+      pass.progress.finishedAt ??= now;
+      if (pass.progress.status === "failed") pass.progress.error = pass.error instanceof Error ? pass.error.message : String(pass.error);
+    }
     deps.record?.("analysis:discovery", {
       runId: main.id,
       passes: passes.map(pass => ({ side: pass.side.label, pass: pass.index, model: pass.model, outcome: outcome(pass), ms: pass.ms, ...(outcome(pass) === "failed" ? { error: pass.error instanceof Error ? pass.error.message : String(pass.error) } : {}) })),
@@ -453,6 +480,22 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
     };
   }
 
+  /** End whatever stage is open; a review that stopped there marks it failed and any pass still running with it. */
+  function closeStages(progress: ReviewProgress | undefined, failed = false) {
+    const now = new Date().toISOString();
+    for (const entry of progress?.stages ?? []) if (entry.startedAt && !entry.finishedAt) Object.assign(entry, { finishedAt: now, ...(failed ? { failed: true } : {}) });
+    if (failed) for (const pass of progress?.passes ?? []) if (pass.status === "running") Object.assign(pass, { status: "failed", finishedAt: now, error: "The review stopped before this pass finished." });
+  }
+
+  /** Close the current stage and open the next (none: the pipeline is done); `purpose` is the session whose activity it shows. */
+  function enterStage(main: AnalysisRun, focus: AnalysisRun, stage: ReviewStage | undefined, purpose?: string) {
+    const now = new Date().toISOString();
+    closeStages(main.progress);
+    const next = main.progress?.stages.find(entry => entry.stage === stage);
+    if (next) Object.assign(next, { startedAt: now, ...(purpose ? { purpose } : {}) });
+    if (stage) main.reviewStage = focus.reviewStage = stage;
+  }
+
   /** Only the reconciled verdict and surviving navigable evidence are durable. */
   async function reviewPair(main: AnalysisRun, focus: AnalysisRun, context: ReviewDraftToolContext, force: boolean) {
     const [review, scan, prs] = await Promise.all([previousRecord(main.kind, main.prKey, main.headSha), previousRecord(focus.kind, focus.prKey, focus.headSha), deps.listRecentPullRequests()]);
@@ -462,21 +505,23 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
       focus.result = resultFor(focus.kind, scan, context);
     } else {
       const prTitle = prs.find(pr => pr.key === main.prKey)?.title ?? main.prKey;
-      main.reviewStage = focus.reviewStage = "discovery";
+      main.progress = focus.progress = { stages: [...(["discovery", "verification", "synthesis"] as const), ...(deps.distillReviews?.() ? ["distill" as const] : [])].map(stage => ({ stage })), passes: [] };
+      enterStage(main, focus, "discovery");
       const { maintainerDraft, investigation, passCounts, verifyPurpose, synthesisPurpose } = await discover(main, focus, context, prTitle);
-      main.reviewStage = focus.reviewStage = "verification";
+      enterStage(main, focus, "verification", verifyPurpose ?? focus.kind);
       const verified = await illustratedTurn(focus, main, context, "review-verify", {
         maintainerDraft, investigation, ...passCounts,
         previousAiReview: review?.answer, previousFocusAreas: scan?.answer,
       }, (answer, illustrated) => publishedAreas(answer, context, illustrated), verifyPurpose);
-      main.reviewStage = focus.reviewStage = "synthesis";
+      enterStage(main, focus, "synthesis", synthesisPurpose ?? main.kind);
       const final = await illustratedTurn(main, focus, context, "review-synthesis", { maintainerDraft, investigation: verified.answer, ...passCounts }, (answer, illustrated) => { if (illustrated) requireIllustration(answer, "the general verdict"); }, synthesisPurpose);
       const [maintainer, investigator] = await Promise.all([deps.modelForRun(main.prKey, final.purpose), deps.modelForRun(focus.prKey, verified.purpose)]);
       assertCurrent(main, context);
       const { verdict, focusAnswer, areas, distilledBy } = await distill(main, focus, context, final.answer, verified.value.focusAnswer, verified.value.areas);
+      enterStage(main, focus, undefined);
       const provenance = { reviewPairId: main.id, version: REVIEW_PAIR_VERSION, ...(distilledBy ? { distilledBy } : {}) };
       const saved = await deps.saveReviewPair({
-        review: { prKey: main.prKey, headSha: main.headSha, answer: verdict, messages: [{ role: "pi", kind: "general-review", title: "General review", text: verdict }], provenance: { ...provenance, ...maintainer, runId: main.id } },
+        review: { prKey: main.prKey, headSha: main.headSha, answer: verdict, messages: [{ role: "pi", kind: "general-review", title: "General review", text: verdict }], provenance: { ...provenance, ...maintainer, runId: main.id, progress: savedReviewProgress(main.progress!) } },
         scan: { prKey: main.prKey, headSha: main.headSha, answer: focusAnswer, areaStates: {}, provenance: { ...provenance, ...investigator, runId: focus.id } },
       });
       assertCurrent(main, context);
@@ -509,6 +554,15 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
     else if (validated.kind === "explain") run.result = { ...validated, record: await deps.saveExplain(base) };
   }
 
+  /** A snapshot of the pipeline with each running pass's and the current stage's session activity. */
+  async function liveProgress(progress: ReviewProgress, activity: (purpose: string) => Promise<ReviewPassProgress["activity"]>): Promise<ReviewProgress> {
+    const [passes, stages] = await Promise.all([
+      Promise.all(progress.passes.map(async pass => pass.status === "running" && pass.purpose ? { ...pass, activity: await activity(pass.purpose) } : { ...pass })),
+      Promise.all(progress.stages.map(async entry => entry.startedAt && !entry.finishedAt && entry.purpose ? { ...entry, activity: await activity(entry.purpose) } : { ...entry })),
+    ]);
+    return { ...progress, passes, stages };
+  }
+
   function newRun(prKey: string, headSha: string, kind: AnalysisKind): AnalysisRun {
     const run: AnalysisRun = { id: randomUUID(), prKey, headSha, kind, status: "running", startedAt: new Date().toISOString() };
     runs.set(run.id, run);
@@ -534,6 +588,7 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
           item.error = "The PR workspace changed while this analysis was running.";
         }
         item.finishedAt ??= new Date().toISOString();
+        if (item.status !== "complete") closeStages(item.progress, true);
         const key = JSON.stringify([item.prKey, item.headSha, item.kind]);
         if (active.get(key) === item) active.delete(key);
         deps.record?.("analysis:complete", { id: item.id, prKey: item.prKey, headSha: item.headSha, kind: item.kind, status: item.status, provenance: item.result?.record.provenance, startedAt: item.startedAt, finishedAt: item.finishedAt });
@@ -563,12 +618,13 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
     if (typeof payload.runId !== "string") throw new Error("Expected runId");
     const run = runs.get(payload.runId);
     if (run == null) throw new Error("Unknown analysis run; reopen the PR to load saved results.");
-    if (run.status === "running" && deps.activity != null) {
-      const purpose = run.reviewStage === "verification" ? "focus-review" : run.reviewStage === "synthesis" ? "main-review" : run.reviewStage === "distill" ? "review-distill" : run.kind === "code-walk" ? "flow-dag" : run.kind;
-      const activity = await deps.activity(run.prKey, purpose).catch(() => undefined);
-      return { run: { ...run, activity: activity && run.reviewStage ? { ...activity, label: `${run.reviewStage} · ${activity.label}` } : activity } };
-    }
-    return { run };
+    if (run.status !== "running" || deps.activity == null) return { run };
+    const activity = (purpose: string) => deps.activity!(run.prKey, purpose).catch(() => undefined);
+    const progress = run.progress && await liveProgress(run.progress, activity);
+    // The stage's own session, which is not pass 1's when pass 1 did not finish discovery.
+    const stage = progress?.stages.find(entry => entry.stage === run.reviewStage);
+    const current = run.reviewStage ? stage?.activity ?? (run.reviewStage === "discovery" ? progress?.passes.find(pass => pass.status === "running")?.activity : undefined) : await activity(run.kind === "code-walk" ? "flow-dag" : run.kind);
+    return { run: { ...run, ...(progress ? { progress } : {}), activity: current && run.reviewStage ? { ...current, label: `${run.reviewStage} · ${current.label}` } : current } };
   }
 
   return { start, status, invalidate };

@@ -32,7 +32,8 @@ export type ReviewMemoryRecord = { id: string; prKey: string; headSha: string; e
 export type ReviewMemoryProfile = { text: string; sourceRecordCount: number; updatedAt: string };
 export type ReviewMemoryStats = { recordCount: number; inlineCommentCount: number; prCount: number; latestCreatedAt: string | null; profileUpdatedAt: string | null; profileSourceRecordCount: number | null };
 export type ReviewMemoryResponse = { prompt: string; profile: ReviewMemoryProfile | null; records: ReviewMemoryRecord[]; stats: ReviewMemoryStats };
-export type AiReview = { running: boolean; text: string; messages: AiReviewMessage[]; activity?: PiAgentActivity | null };
+/** `progress`: the paired review's pipeline, kept after it ends so a failure still shows which pass stalled. */
+export type AiReview = { running: boolean; text: string; messages: AiReviewMessage[]; activity?: PiAgentActivity | null; progress?: import("../../src/analysis-types").ReviewProgress | null };
 export type ThemeName = "github-dark" | "github-light" | "github-dimmed" | "catppuccin-mocha" | "gruvbox-dark" | "nord" | "solarized-light";
 export type CommitCheckFailure = { name: string; url: string | null };
 export type CommitChecks = { total: number; success: number; failure: number; pending: number; neutral: number; failures: CommitCheckFailure[] };

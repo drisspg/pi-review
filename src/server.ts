@@ -36,7 +36,7 @@ import { createPiTerminalManager, defaultTerminalSessionRoot, terminalSessionsDi
 import { createPiSessionActivity, piSessionDirName } from "./pi-session-activity.js";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { attachPiTerminalWebSocketServer } from "./pi-terminal-websocket.js";
-import { abortPiPrompt, askPi, disposePiSession, disposePiSessions, piActivity, piDiagnostics, piSessionCwd, piSessionReviewContext, piRunModel, prewarmPiSession, registerPiSessionContext, setPiModel } from "./pi-session.js";
+import { abortPiPrompt, askPi, disposePiSession, disposePiSessions, piActivity, piDiagnostics, piSessionCwd, piSessionReviewContext, piRunModel, piTranscript, prewarmPiSession, registerPiSessionContext, setPiModel } from "./pi-session.js";
 import { createPrApi, defaultPrApiDeps } from "./pr-api.js";
 import { createReviewArchiveApi, defaultReviewArchiveApiDeps } from "./review-archive-api.js";
 import { createReviewMemoryApi } from "./review-memory-api.js";
@@ -267,7 +267,7 @@ const preReviewChat = createPreReviewChat({
   writeThread: (number, turns) => pytorchWorkflowApi.writeChat(number, turns),
   now: () => new Date().toISOString(),
 });
-const piApi = createPiApi({ askPi, piDiagnostics, setPiModel });
+const piApi = createPiApi({ askPi, piDiagnostics, setPiModel, piTranscript });
 const piTerminalApi = createPiTerminalApi({ deleteSession: piTerminalManager.deleteSession });
 const piTerminalDraftApi = createPiTerminalDraftApi({ appendDraftReviewComment, getDraftReview, updateDraftReviewComment, deleteDraftReviewComment, contextForPr: piSessionReviewContext, notifyDraftReview: piTerminalManager.broadcastDraftReview });
 const prApi = createPrApi(defaultPrApiDeps({

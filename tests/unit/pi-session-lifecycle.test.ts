@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PiAgentProcess, PiAgentStartupError } from "../../src/pi-agent-process.js";
 
-import { abortPiPrompt, askPi, disposePiSession, disposePiSessions, piActivity, piFinalAssistantAnswer, piSessionCwd, prewarmPiSession, registerPiSessionContext } from "../../src/pi-session.js";
+import { abortPiPrompt, askPi, disposePiSession, disposePiSessions, piActivity, piFinalAssistantAnswer, piTranscriptSteps, piSessionCwd, prewarmPiSession, registerPiSessionContext } from "../../src/pi-session.js";
 
 const key = "github.com/org/repo#123";
 
@@ -26,6 +26,17 @@ test("final assistant result excludes commentary and recovers from earlier model
   assert.throws(() => piFinalAssistantAnswer([assistant("partial", "aborted")]), /aborted/);
   assert.throws(() => piFinalAssistantAnswer([assistant("earlier"), assistant("")]), /without assistant text/);
   assert.throws(() => piFinalAssistantAnswer([]), /without assistant text/);
+});
+
+test("a transcript shows a turn's text, tool calls and clipped results, nothing else", () => {
+  const steps = piTranscriptSteps([
+    { role: "user", content: "the prompt is not shown" },
+    { role: "assistant", content: [{ type: "thinking", thinking: "hidden" }, { type: "text", text: " Checking the kernel. " }, { type: "toolCall", name: "read", arguments: { path: "src/split_k.py" } }] },
+    { role: "toolResult", toolName: "read", isError: false, content: [{ type: "text", text: "x".repeat(700) }] },
+    { role: "toolResult", toolName: "bash", isError: true, content: [{ type: "text", text: "boom" }] },
+    { role: "assistant", content: "Done." },
+  ]);
+  assert.deepEqual(steps.map(step => step.kind === "text" ? step.text : step.kind === "tool" ? step.detail : `${step.tool}${step.isError ? "!" : ""}:${step.text.length}`), ["Checking the kernel.", "read: src/split_k.py", "read:601", "bash!:4", "Done."]);
 });
 
 test("a fresh discovery waits for prior turns, then retains only the new pair's evidence", async () => {

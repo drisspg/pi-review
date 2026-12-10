@@ -6,6 +6,7 @@ import { delimiter, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseReviewPassPurpose, type AnalysisKind } from "./analysis-types.js";
+import { modelDisplayName } from "./model-name.js";
 
 const localConfigPath = () => process.env.PI_REVIEW_LOCAL_CONFIG?.trim() || fileURLToPath(new URL("../.pi-review.local.json", import.meta.url));
 
@@ -169,16 +170,6 @@ export function piModelArgs(cwd = process.cwd(), agentDir = getAgentDir(), local
   return ["--provider", provider, "--model", model];
 }
 
-const MODEL_QUALIFIERS = new Set(["preview", "latest", "mini", "nano", "lite", "pro", "max", "high", "low", "turbo", "fast"]);
-
-/**
- * Short display name for a model id: its family word (`gemini-4-neon` -> "Neon"), the last
- * all-letter word after the vendor prefix that is not a qualifier like "preview"; else the id.
- */
-export function modelDisplayName(id: string): string {
-  const family = id.split("-").slice(1).reverse().find((part) => /^[a-z]+$/i.test(part) && !MODEL_QUALIFIERS.has(part.toLowerCase()));
-  return family == null ? id : family[0].toUpperCase() + family.slice(1);
-}
 
 /** Display name of the model that `piModelArgs` pins; never throws: "Pi" when Pi picks its own default or config is unreadable. */
 export function piModelLabel(cwd = process.cwd(), agentDir = getAgentDir(), local?: PiReviewLocalConfig): string {

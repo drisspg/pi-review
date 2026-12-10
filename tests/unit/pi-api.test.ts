@@ -23,6 +23,15 @@ function fakeDeps() {
   };
 }
 
+test("Pi API transcript validates payload and delegates read-only", async () => {
+  const { deps } = fakeDeps();
+  const asked: string[] = [];
+  const api = createPiApi({ ...deps, piTranscript: async (prKey, purpose) => { asked.push(`${prKey}:${purpose}`); return { steps: [] }; } });
+  assert.deepEqual(await api.transcript({ prKey: "pr", purpose: "focus-review-pass-2" }), { transcript: { steps: [] } });
+  assert.deepEqual(asked, ["pr:focus-review-pass-2"]);
+  await assert.rejects(api.transcript({ prKey: "pr" }), /Expected prKey and purpose/);
+});
+
 test("Pi API ask validates payload and delegates to askPi", async () => {
   const { deps, calls } = fakeDeps();
 

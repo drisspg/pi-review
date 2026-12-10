@@ -32,7 +32,42 @@ export type AnalysisProvenance = {
   thinkingLevel: string;
   /** The editor model that rewrote this paired review's prose for readability, when one did. */
   distilledBy?: string;
+  /** How a paired review got here: its stages and discovery passes (saved without live activity). */
+  progress?: ReviewProgress;
 };
+
+export type ReviewStage = "discovery" | "verification" | "synthesis" | "distill";
+export type ReviewPassStatus = "running" | "complete" | "failed" | "timed out";
+export type ReviewPassProgress = {
+  side: "General" | "Focus";
+  /** 1-based pass number within its side. */
+  index: number;
+  /** Session purpose; live only, for activity lookup. */
+  purpose?: string;
+  model?: string;
+  status: ReviewPassStatus;
+  startedAt: string;
+  finishedAt?: string;
+  error?: string;
+  activity?: import("./pi-session.js").PiActivity;
+};
+/** A paired review's pipeline, shared by both runs of the pair. Stages not reached yet have no startedAt. */
+export type ReviewProgress = {
+  /** `failed`: the review stopped in this stage. */
+  stages: Array<{ stage: ReviewStage; startedAt?: string; finishedAt?: string; failed?: boolean; purpose?: string; activity?: import("./pi-session.js").PiActivity }>;
+  /** When unfinished discovery passes are aborted. */
+  deadlineAt?: string;
+  passes: ReviewPassProgress[];
+};
+
+/** The durable copy of a pipeline: no session purposes or live activity. */
+export function savedReviewProgress(progress: ReviewProgress): ReviewProgress {
+  return {
+    stages: progress.stages.map(({ purpose: _purpose, activity: _activity, ...entry }) => entry),
+    ...(progress.deadlineAt ? { deadlineAt: progress.deadlineAt } : {}),
+    passes: progress.passes.map(({ purpose: _purpose, activity: _activity, ...pass }) => pass),
+  };
+}
 
 export type AnalysisResult =
   | { kind: "main-review"; record: AiReviewRecord }
@@ -55,7 +90,8 @@ export type AnalysisRun = {
   finishedAt?: string;
   result?: AnalysisResult;
   companion?: AnalysisResult;
-  reviewStage?: "discovery" | "verification" | "synthesis" | "distill";
+  reviewStage?: ReviewStage;
+  progress?: ReviewProgress;
   error?: string;
   rawAnswer?: string;
   activity?: import("./pi-session.js").PiActivity;
