@@ -21,7 +21,7 @@ import { gpuWorkspaceCreateResponse, gpuWorkspaceDeleteResponse, gpuWorkspaceExe
 import { createInboxApi, type InboxSnapshot } from "./inbox-api.js";
 import { createPreReviewAssessor, formatPreReviewEvidence } from "./pre-review-assessor.js";
 import { createPreReviewChat } from "./pre-review-chat.js";
-import { piLaunch, piModelArgs, piModelCandidates, piModelLabel, piThinkingLevel, readPiReviewLocalConfig, reviewDistillEnabled } from "./pi-launch.js";
+import { piLaunch, piModelArgs, piModelCandidates, piModelLabel, piThinkingLevel, readPiReviewLocalConfig, reviewDistillEnabled, reviewFanoutFor } from "./pi-launch.js";
 import { createPytorchWorkflowApi, PYTORCH_REPO, type PytorchStore } from "./pytorch-workflow-api.js";
 import { createGitInterdiff } from "./interdiff-git.js";
 import { createMissingPatchRecovery } from "./missing-patches.js";
@@ -83,8 +83,8 @@ const analysisApi = createAnalysisApi({
   modelForRun: piRunModel,
   distillReviews: () => reviewDistillEnabled(),
   reviewFanout: () => {
-    const fanout = readPiReviewLocalConfig().reviewFanout;
-    return fanout && { general: fanout.general, focus: fanout.focus, ...(fanout.deadlineMinutes == null ? {} : { deadlineMs: fanout.deadlineMinutes * 60_000 }) };
+    const fanout = reviewFanoutFor();
+    return { general: fanout.general, focus: fanout.focus, ...(fanout.deadlineMinutes == null ? {} : { deadlineMs: fanout.deadlineMinutes * 60_000 }) };
   },
   abortPi: abortPiPrompt,
   plannedModel: (purpose) => {

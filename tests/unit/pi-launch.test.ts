@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 
-import { modelDisplayName, piLaunch, piModelArgs, piModelCandidates, piModelLabel, piThinkingLevel, readPiLauncherCommand, readPiReviewLocalConfig } from "../../src/pi-launch.js";
+import { DEFAULT_REVIEW_FANOUT, modelDisplayName, piLaunch, piModelArgs, piModelCandidates, piModelLabel, piThinkingLevel, readPiLauncherCommand, readPiReviewLocalConfig, reviewFanoutFor } from "../../src/pi-launch.js";
 
 test("review fan-out: pass 1 keeps reviewModel, extra passes cycle their own models, bad counts are refused", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-review-fanout-"));
@@ -21,8 +21,18 @@ test("review fan-out: pass 1 keeps reviewModel, extra passes cycle their own mod
     assert.equal(model("main-review-pass-3"), "neon");
     assert.equal(model("focus-review-pass-4"), "astra", "extra models cycle");
     assert.equal(model("chat"), "neon");
-    await config({ general: 2 });
-    assert.deepEqual(readPiReviewLocalConfig(configPath).reviewFanout, { general: 2, focus: 1 });
+    assert.deepEqual(reviewFanoutFor({}), { general: 3, focus: 3, deadlineMinutes: 15 }, "fan-out is the default");
+    assert.deepEqual(reviewFanoutFor(readPiReviewLocalConfig(join(dir, "missing.json"))), DEFAULT_REVIEW_FANOUT, "including without a config file");
+    // Missing fields take the default, so naming one field never quietly turns fan-out off.
+    for (const [partial, resolved] of [
+      [{ deadlineMinutes: 10 }, { general: 3, focus: 3, deadlineMinutes: 10 }],
+      [{ general: 2 }, { general: 2, focus: 3, deadlineMinutes: 15 }],
+      [{ general: 1, focus: 1 }, { general: 1, focus: 1 }],
+      [{ general: 1, focus: 1, deadlineMinutes: 20 }, { general: 1, focus: 1, deadlineMinutes: 20 }],
+    ] as const) {
+      await config(partial);
+      assert.deepEqual(reviewFanoutFor(readPiReviewLocalConfig(configPath)), resolved, JSON.stringify(partial));
+    }
     assert.equal(piModelCandidates(dir, "main-review-pass-2", dir, readPiReviewLocalConfig(configPath)).map(m => m.id).join(), "opus", "without extra models every pass uses reviewModel");
     for (const bad of [{ general: 0 }, { focus: 6 }, { general: 1.5 }, { deadlineMinutes: 0 }, { deadlineMinutes: 1e6 }, { deadline: 15 }, null, [], 3]) {
       await config(bad);

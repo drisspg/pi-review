@@ -27,6 +27,16 @@ export type PiReviewLocalConfig = { piCommand?: string; model?: PiModelRef; mode
  */
 export type ReviewFanout = { general: number; focus: number; deadlineMinutes?: number; extraPassModels?: PiModelRef[] };
 const MAX_REVIEW_PASSES = 5;
+/**
+ * Three passes per side, aborted at 15 minutes. A configured `reviewFanout` fills missing fields from
+ * this, except that a single pair (`{ "general": 1, "focus": 1 }`) gets no deadline unless it sets one.
+ */
+export const DEFAULT_REVIEW_FANOUT: Readonly<ReviewFanout> = Object.freeze({ general: 3, focus: 3, deadlineMinutes: 15 });
+
+/** The fan-out a paired review runs with: the configured one, else the default. */
+export function reviewFanoutFor(local = readPiReviewLocalConfig()): Readonly<ReviewFanout> {
+  return local.reviewFanout ?? DEFAULT_REVIEW_FANOUT;
+}
 const MAX_DEADLINE_MINUTES = 24 * 60;
 
 /** Read this app checkout's optional machine-local config, never a reviewed PR's config. */
@@ -69,7 +79,7 @@ export function readPiReviewLocalConfig(configPath = localConfigPath()): PiRevie
     const unknown = Object.keys(fanout).filter(key => !["general", "focus", "deadlineMinutes", "extraPassModels"].includes(key));
     if (unknown.length) throw new Error(`Unknown reviewFanout keys ${unknown.join(", ")} in ${configPath}`);
     const passes = (key: "general" | "focus"): number => {
-      const value = fanout[key] === undefined ? 1 : fanout[key];
+      const value = fanout[key] === undefined ? DEFAULT_REVIEW_FANOUT[key] : fanout[key];
       if (!Number.isInteger(value) || value < 1 || value > MAX_REVIEW_PASSES) throw new Error(`Expected reviewFanout.${key} to be an integer from 1 to ${MAX_REVIEW_PASSES} in ${configPath}`);
       return value;
     };
@@ -77,6 +87,8 @@ export function readPiReviewLocalConfig(configPath = localConfigPath()): PiRevie
     if (fanout.deadlineMinutes !== undefined) {
       if (typeof fanout.deadlineMinutes !== "number" || !(fanout.deadlineMinutes > 0) || fanout.deadlineMinutes > MAX_DEADLINE_MINUTES) throw new Error(`Expected reviewFanout.deadlineMinutes above 0 and at most ${MAX_DEADLINE_MINUTES} in ${configPath}`);
       result.reviewFanout.deadlineMinutes = fanout.deadlineMinutes;
+    } else if (result.reviewFanout.general > 1 || result.reviewFanout.focus > 1) {
+      result.reviewFanout.deadlineMinutes = DEFAULT_REVIEW_FANOUT.deadlineMinutes;
     }
     if (fanout.extraPassModels !== undefined) result.reviewFanout.extraPassModels = modelList(fanout.extraPassModels);
   }

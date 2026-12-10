@@ -65,8 +65,8 @@ src/                    Node server (TypeScript, ESM, run via tsx)
                         PI_REVIEW_PRE_REVIEW_ASSESSOR=0; never posts to GitHub
   schematic.ts          Shared JSON graph contract for the overview and review figures.
   analysis-api.ts       Either General or Focus starts one coordinated review for the current HEAD:
-                        independent maintainer/investigator passes (`reviewFanout`: N per side with
-                        a deadline), verification, then one verdict;
+                        independent maintainer/investigator passes (`reviewFanout`, default 3 per side
+                        with a 15-minute deadline), verification, then one verdict;
                         with `distillModel` set, an editor pass (review-distill.ts) rewrites only
                         the verdict and finding prose, never locations, Repro or Evidence. Persist
                         both final projections atomically; never copy provisional or refuted claims. Keep paired history/progress attached to the matching generation.
