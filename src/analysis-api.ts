@@ -51,6 +51,8 @@ class InvalidAnalysisError extends Error {}
 
 /** After aborting discovery passes at the deadline, how long to let them settle before moving on. */
 const DISCOVERY_ABORT_GRACE_MS = 30_000;
+/** A starting point, not a scope: never hand a pass more than a few files to begin with. */
+const START_FILES_PER_PASS = 3;
 
 class InvalidVisualError extends InvalidAnalysisError {
   constructor(readonly explanation: string, where: string) {
@@ -363,6 +365,15 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
     return published;
   }
 
+  /**
+   * Spread passes over the diff: deal the largest reviewable changed files round-robin, a few per pass,
+   * so each has an entry point rather than a partition of the PR. A pass with none gets no hint.
+   */
+  function startingFiles(files: ReviewDraftToolContext["files"], count: number): string[][] {
+    const ordered = files.filter(file => file.status !== "removed" && file.patch).sort((a, b) => b.changes - a.changes).slice(0, count * START_FILES_PER_PASS);
+    return Array.from({ length: count }, (_, pass) => ordered.filter((_, index) => index % count === pass).map(file => file.filename));
+  }
+
   /** Wait for every pass or the deadline; then abort the unfinished ones and give them a bounded grace to settle. */
   async function waitWithDeadline(main: AnalysisRun, context: ReviewDraftToolContext, passes: Array<{ settled: boolean; purpose: string }>, all: Promise<unknown>, deadlineMs: number): Promise<Set<string>> {
     let deadline: NodeJS.Timeout | undefined;
@@ -394,13 +405,18 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
   async function discover(main: AnalysisRun, focus: AnalysisRun, context: ReviewDraftToolContext, prTitle: string) {
     const fanout = deps.reviewFanout?.() ?? { general: 1, focus: 1 };
     const sides = [{ run: main, kind: "main-review" as const, label: "General", count: fanout.general }, { run: focus, kind: "focus-review" as const, label: "Focus", count: fanout.focus }];
-    const passes = sides.flatMap(side => Array.from({ length: side.count }, (_, offset) => {
-      const purpose = reviewPassPurpose(side.kind, offset + 1);
-      return { side, index: offset + 1, purpose, model: deps.plannedModel?.(purpose), answer: undefined as string | undefined, error: undefined as unknown, ms: 0, settled: false };
-    }));
+    const passes = sides.flatMap(side => {
+      const starts = startingFiles(context.files, side.count);
+      return Array.from({ length: side.count }, (_, offset) => {
+        const purpose = reviewPassPurpose(side.kind, offset + 1);
+        // A starting point for coverage, not a scope: one pass, or a pass left without files, gets no hint.
+        const hint = side.count > 1 && starts[offset].length ? { pass: offset + 1, passCount: side.count, startFiles: starts[offset] } : {};
+        return { side, index: offset + 1, purpose, hint, model: deps.plannedModel?.(purpose), answer: undefined as string | undefined, error: undefined as unknown, ms: 0, settled: false };
+      });
+    });
     const all = Promise.all(passes.map(pass => {
       const startedAt = Date.now();
-      return ask(pass.side.run, context, pass.side.kind, { prTitle }, pass.purpose).then(
+      return ask(pass.side.run, context, pass.side.kind, { prTitle, ...pass.hint }, pass.purpose).then(
         ({ answer }) => { pass.answer = answer; },
         (error) => { pass.error = error; },
       ).finally(() => { pass.ms = Date.now() - startedAt; pass.settled = true; });

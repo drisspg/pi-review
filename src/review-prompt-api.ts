@@ -266,6 +266,13 @@ const priorReviewEvidence = "A viewed checkbox or previous report is not proof o
 const blockerBar = "A behavior blocker needs a trigger that a realistic caller of this code can hit. For a size, count, overflow or resource limit, estimate the smallest triggering input and the memory it needs, then compare them with the workloads the code serves (typical input sizes and counts, available memory). A trigger that needs inputs far beyond those, an input built only to reach the limit, or an opt-in override of the runtime environment (allocator, compiler target, debug flag) is a follow-up: report it with that estimate, not as a landing condition. An unverified suspicion is a question, not a blocker.";
 const focusLocationFormat = "Start each finding with a standalone Markdown heading `### path:startLine-endLine — short title` or `### path:line — short title`, then give the supported trigger, impact and evidence. Use an exact changed-file path and real HEAD lines (full-file navigation references, not publishable comment anchors). Inspect HEAD before citing lines outside the patch; do not guess line numbers or anchor at deleted files.";
 
+/** A fan-out pass's suggested starting point, so parallel passes cover more of the diff; never a scope limit. */
+function passStartNote(payload: Record<string, unknown>): string {
+  const files = Array.isArray(payload.startFiles) ? payload.startFiles.filter((file): file is string => typeof file === "string") : [];
+  if (!files.length || typeof payload.pass !== "number" || typeof payload.passCount !== "number") return "";
+  return `\n\nYou are pass ${payload.pass} of ${payload.passCount}, running in parallel with the others. To spread coverage, start with ${files.join(", ")}; the other passes start elsewhere. This is only a starting point: follow callers, tests and the rest of the diff wherever the evidence leads.`;
+}
+
 async function mainReviewPrompt(payload: Record<string, unknown>, deps: ReviewPromptApiDeps): Promise<ReviewPromptResponse> {
   const prKey = requiredString(payload, "prKey");
   const previousAiReview = optionalString(payload, "previousAiReview", "No previous full review supplied for this pass.");
@@ -275,7 +282,7 @@ async function mainReviewPrompt(payload: Record<string, unknown>, deps: ReviewPr
     purpose: "main-review",
     prompt: `Form an independent, provisional maintainer judgment for ${prKey}: does the change the author is making meet its intended contract, and leave the system better than the base? Look for a simpler owner of the changed policy or a cheaper design only when you can name the concrete cost to callers or the next maintainer. Separate that design judgment from defects. What, if anything, should prevent landing? Trace the main supported path and cite the strongest evidence. For a possible blocker, identify who can hit it, the actual consequence, and what the PR introduces or newly exposes compared to base. ${blockerBar} Separate pre-existing issues, optional improvements and checks you could not make (say why). A clean review is valid; do not turn a niche follow-up into the verdict.
 
-${readOnlyReview} ${priorReviewEvidence}
+${readOnlyReview} ${priorReviewEvidence}${passStartNote(payload)}
 
 Reviewer preference memory:
 ${reviewMemory}
@@ -299,7 +306,7 @@ async function focusReviewPrompt(payload: Record<string, unknown>, deps: ReviewP
     purpose: "focus-review",
     prompt: `Investigate ${prKey} independently: of the possible failure paths, which one or two highest-consequence risks deserve a closer look, and can a real caller trigger them? ${blockerBar} Test those hypotheses against nearby precedent, supported user overrides, tests and the base revision. State what you inspected and what the evidence rules in or out; do not pad the result with speculative guards or unrelated cleanup. Distinguish a PR regression from a pre-existing issue.
 
-${readOnlyReview} ${priorReviewEvidence}
+${readOnlyReview} ${priorReviewEvidence}${passStartNote(payload)}
 
 Reviewer preference memory:
 ${reviewMemory}

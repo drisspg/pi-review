@@ -141,6 +141,16 @@ test("with fan-out, verification merges duplicates with a pass count and synthes
   assert.doesNotMatch((await synthesis(1)).prompt, /independent .* passes/, "synthesis sees one verified investigation, so only its drafts can be plural");
 });
 
+test("a fan-out discovery pass gets a suggested starting point, not a scope", async () => {
+  for (const mode of ["main-review", "focus-review"]) {
+    const base = { mode, prKey: "pr", prTitle: "Title", files };
+    assert.doesNotMatch((await api().build(base)).prompt, /You are pass/, mode);
+    const { prompt } = await api().build({ ...base, pass: 2, passCount: 4, startFiles: ["src/a.ts", "src/b.ts"] });
+    assert.match(prompt, /You are pass 2 of 4[\s\S]*start with src\/a\.ts, src\/b\.ts/, mode);
+    assert.match(prompt, /only a starting point: follow callers, tests and the rest of the diff/, mode);
+  }
+});
+
 test("both handoff stages require the two reports and the changed files", async () => {
   for (const mode of ["review-verify", "review-synthesis"]) {
     const complete = { mode, prKey: "pr", files, maintainerDraft: "Draft", investigation: "Investigation" };

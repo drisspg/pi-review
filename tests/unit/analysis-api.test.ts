@@ -793,6 +793,34 @@ test("fan-out runs every pass in its own session and hands verification all labe
   assert.match(String(f.prompts.find(p => p.mode === "review-synthesis")?.maintainerDraft), /\[General pass 3 of 3 · model-of-main-review-pass-3\]/);
 });
 
+test("fan-out passes start on different files, largest first, and each side covers the whole diff", async () => {
+  const f = fanoutFixture({ general: 2, focus: 3 });
+  const file = (filename: string, changes: number) => ({ ...context.files[0], filename, changes });
+  const wide = { headSha: "head", files: [file("small.py", 1), file("big.py", 90), file("mid.py", 40), file("tiny.py", 0)] };
+  f.setContext(wide);
+  const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  await settledWithin(run);
+  const starts = (mode: string) => f.prompts.filter(p => p.mode === mode).map(p => [p.pass, p.passCount, p.startFiles]);
+  assert.deepEqual(starts("main-review"), [[1, 2, ["big.py", "small.py"]], [2, 2, ["mid.py", "tiny.py"]]]);
+  assert.deepEqual(starts("focus-review"), [[1, 3, ["big.py", "tiny.py"]], [2, 3, ["mid.py"]], [3, 3, ["small.py"]]]);
+
+  // A few files per pass, never a partition of a large PR; deleted and patchless files are not entry points.
+  const many = fanoutFixture({ general: 2, focus: 2 });
+  many.setContext({ headSha: "head", files: [...Array.from({ length: 20 }, (_, index) => file(`f${index}.py`, 100 - index)), { ...file("gone.py", 500), status: "removed" }, { ...file("lock.json", 400), patch: undefined }] });
+  const large = await createAnalysisApi(many.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  await settledWithin(large.run);
+  assert.deepEqual(many.prompts.filter(p => p.mode === "focus-review").map(p => p.startFiles), [["f0.py", "f2.py", "f4.py"], ["f1.py", "f3.py", "f5.py"]]);
+  const sparse = fanoutFixture({ general: 1, focus: 3 });
+  sparse.setContext({ headSha: "head", files: [file("a.py", 2), file("b.py", 1)] });
+  const few = await createAnalysisApi(sparse.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  await settledWithin(few.run);
+  assert.deepEqual(sparse.prompts.filter(p => p.mode === "focus-review").map(p => p.startFiles), [["a.py"], ["b.py"], undefined], "a pass left without files gets no hint");
+  const single = fanoutFixture({ general: 1, focus: 1 });
+  const solo = await createAnalysisApi(single.deps).start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  await settledWithin(solo.run);
+  assert.ok(single.prompts.every(p => p.startFiles === undefined), "a single pass gets no hint");
+});
+
 test("at the deadline unfinished passes are aborted and the review continues without them", async () => {
   const f = fanoutFixture({ general: 2, focus: 3, deadlineMs: 20 });
   f.behave.set("focus-review-pass-3", "hang");
