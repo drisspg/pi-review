@@ -240,6 +240,43 @@ for (const problem of ["untracked agent_space", "other ignored file", "symlink",
   });
 }
 
+async function addBytecode(f: Fixture, exclude = "__pycache__/\n"): Promise<void> {
+  await mkdir(resolve(f.repo, ".git/info"), { recursive: true });
+  await writeFile(resolve(f.repo, ".git/info/exclude"), exclude);
+  for (const dir of ["pkg/__pycache__", "pkg/sub/__pycache__"]) await mkdir(resolve(f.worktree, dir), { recursive: true });
+  await writeFile(resolve(f.worktree, "pkg/__pycache__/mod.cpython-313.pyc"), "bytecode");
+  await writeFile(resolve(f.worktree, "pkg/sub/__pycache__/mod.cpython-313.pyc"), "bytecode");
+}
+
+test("ignored Python bytecode in __pycache__/ never blocks deletion", async (t) => {
+  const f = await fixture(t);
+  await addBytecode(f);
+  const release = ownCheckoutCache(f.root);
+  try {
+    assert.deepEqual((await f.cache.inventory()).entries.find((entry) => entry.id === f.worktreeId)?.reasons, []);
+    await f.cache.deleteWorktree(f.worktreeId);
+    assert.equal(existsSync(f.worktree), false);
+    await assertSentinels(f);
+  } finally { release(); }
+});
+
+for (const problem of ["ignored notes beside it", "untracked bytecode", "ignored bytecode outside __pycache__", "symlinked bytecode"] as const) {
+  test(`the bytecode exemption does not cover ${problem}`, async (t) => {
+    const f = await fixture(t);
+    await addBytecode(f, problem === "untracked bytecode" ? "pkg/__pycache__/\n" : "__pycache__/\n*.pyc\n");
+    if (problem === "ignored notes beside it") await writeFile(resolve(f.worktree, "pkg/__pycache__/notes.txt"), "keep me\n");
+    if (problem === "ignored bytecode outside __pycache__") await writeFile(resolve(f.worktree, "legacy.pyc"), "keep me");
+    if (problem === "symlinked bytecode") await symlink(resolve(f.worktree, "README.md"), resolve(f.worktree, "pkg/__pycache__/link.cpython-313.pyc"));
+    const reason = { "ignored notes beside it": /preservation: pkg\/__pycache__\/notes\.txt \(ignored\)/, "untracked bytecode": /preservation: pkg\/sub\/__pycache__\/mod\.cpython-313\.pyc \(untracked\)/, "ignored bytecode outside __pycache__": /preservation: legacy\.pyc \(ignored\)/, "symlinked bytecode": /preservation: pkg\/__pycache__\/link\.cpython-313\.pyc \(ignored\)/ }[problem];
+    const release = ownCheckoutCache(f.root);
+    try {
+      await assert.rejects(f.cache.deleteWorktree(f.worktreeId), reason);
+      assert.ok(existsSync(resolve(f.worktree, "pkg/__pycache__/mod.cpython-313.pyc")));
+      await assertSentinels(f);
+    } finally { release(); }
+  });
+}
+
 test("server-owned checkout deletion keeps durable state, supports reopen, and is idempotent", async (t) => {
   const f = await fixture(t);
   await assert.rejects(f.cache.deleteWorktree(f.worktreeId), /own the cache/);

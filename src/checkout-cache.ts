@@ -137,6 +137,13 @@ async function assertContained(root: string, path: string): Promise<void> {
 const AGENT_SPACE = "agent_space";
 type StatusEntry = { code: string; path: string };
 
+/** Ignored Python bytecode files in a __pycache__/ directory: rebuilt on the next import, never user
+ *  work. Anything else ignored there, symlinks, or bytecode Git does not ignore still need preservation. */
+async function isRegenerableCache(checkout: string, entry: StatusEntry): Promise<boolean> {
+  if (entry.code !== "!!" || !/(?:^|\/)__pycache__\/[^/]+\.py[co]$/.test(entry.path)) return false;
+  return (await lstat(resolve(checkout, entry.path)).catch(() => null))?.isFile() === true;
+}
+
 /** Parse `git status --porcelain=v1 -z`; the runtime trims output, which can eat the first record's
  *  leading space. Unrecognized output throws so inspection fails closed. */
 function parseStatus(output: string): StatusEntry[] {
@@ -198,7 +205,8 @@ async function inspectEntry(root: string, entry: CacheEntry, runtime: CacheRunti
     const status = parseStatus(await git(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored"]));
     // Only ignored files under a real agent_space/ directory qualify; a symlinked agent_space is listed without the slash.
     const scratch = preserve ? status.filter((item) => item.code === "!!" && item.path.startsWith(`${AGENT_SPACE}/`)) : [];
-    const unpreserved = status.filter((item) => !scratch.includes(item));
+    const regenerable = new Set(await Promise.all(status.map(async (item) => await isRegenerableCache(path, item) ? item : null)));
+    const unpreserved = status.filter((item) => !scratch.includes(item) && !regenerable.has(item));
     if (unpreserved.length) entry.reasons.push(`uncommitted, untracked, or ignored files need preservation: ${describeStatus(unpreserved)}`);
     if (scratch.length) agentSpace = resolve(path, AGENT_SPACE);
     if ((await git(["ls-files", "-v"])).split("\n").some((line) => line && !line.startsWith("H "))) entry.reasons.push("index has assume-unchanged/skip-worktree or unusual entries");

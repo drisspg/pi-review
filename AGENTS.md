@@ -175,8 +175,9 @@ live Pi terminal, and first re-fetches force-pushed reviewed revisions from GitH
 unpublished commits stay protected). Refetching a PR keeps its previous head as `refs/pi-pr-review/pr-N-rev-<sha>`. UI deletion must not call the
 legacy saved-review removal contract `/api/pr/cleanup`. Ordinary worktree `sl/` metadata and an
 ignored top-level `agent_space/` (agent review scratch) may be preserved in durable
-`checkout-metadata/<worktree id>/<uuid>/` before server-owned deletion; any other changed, untracked,
-or ignored file still blocks it, and the refusal names the paths. Verify source and copied
+`checkout-metadata/<worktree id>/<uuid>/` before server-owned deletion. Ignored Python bytecode in
+`__pycache__/` (`*.pyc`/`*.pyo`) is regenerable and never blocks deletion or eviction; any other changed,
+untracked, or ignored file still blocks it, and the refusal names the paths. Verify source and copied
 manifests, keep recovery outside the deleted checkout, and refuse symlinks/special files or copy
 failures. Do not treat this as permission to discard unknown metadata or unpublished commits.
 Never remove saved PRs to reclaim cache space, bypass safety checks, steal a live ownership lock,
