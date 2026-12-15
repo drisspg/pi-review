@@ -18,10 +18,30 @@ test("the frame document puts the CSP and bridge first in the head, never in a <
   const head = framed.indexOf("<head>");
   assert.ok(framed.indexOf("Content-Security-Policy") > head && framed.indexOf("Content-Security-Policy") < framed.indexOf("<title>"));
   assert.match(framed, /default-src 'none'/);
-  assert.match(framed, /dataset\.theme="dark"/);
   assert.equal(framed.indexOf("<header>"), framed.indexOf("<header>x"), "the header is untouched");
   const headless = overviewFrameDocument("<!doctype html><html><body>hi</body></html>", "light");
   assert.match(headless, /^<!doctype html><html><head><meta http-equiv="Content-Security-Policy"[\s\S]*<\/head><body>hi/);
+});
+
+/** Run the frame's bridge script against a minimal fake window; returns its root element and listeners. */
+function runBridge(framed: string) {
+  const script = /<script>([\s\S]*?)<\/script>/.exec(framed)![1];
+  const root = { dataset: {} as Record<string, string>, style: {} as Record<string, string> };
+  const listeners: Record<string, (event: unknown) => void> = {};
+  const parent = { postMessage: () => undefined };
+  new Function("document", "parent", "addEventListener", script)({ documentElement: root, currentScript: null }, parent, (type: string, listener: (event: unknown) => void) => { listeners[type] = listener; });
+  return { root, parent, message: (data: unknown, source: unknown = parent) => listeners.message({ source, data }) };
+}
+
+test("the frame's color scheme follows the app theme, so a transparent page never sits on white", () => {
+  const frame = runBridge(overviewFrameDocument(page, "dark"));
+  assert.deepEqual([frame.root.dataset.theme, frame.root.style.colorScheme], ["dark", "dark"]);
+  frame.message({ type: "pi-review-theme", theme: "light" });
+  assert.deepEqual([frame.root.dataset.theme, frame.root.style.colorScheme], ["light", "light"]);
+  frame.message({ type: "pi-review-theme", theme: "url(x)" });
+  frame.message({ type: "pi-review-theme", theme: "dark" }, {});
+  assert.deepEqual([frame.root.dataset.theme, frame.root.style.colorScheme], ["light", "light"], "junk themes and non-parent messages are ignored");
+  for (const theme of ["dark", "light"] as const) assert.match(overviewTabDocument(page, theme), new RegExp(`html\\{color-scheme:${theme}\\}`), "the new tab's wrapper matches too");
 });
 
 test("the bridge reports trusted input with a token page script cannot read", () => {

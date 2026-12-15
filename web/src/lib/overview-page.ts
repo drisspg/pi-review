@@ -12,16 +12,20 @@ export type OverviewTheme = "light" | "dark";
 const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:">`;
 
 /**
+ * The bridge also sets the frame's `color-scheme` to the app's: a transparent frame whose scheme
+ * differs from its embedder's gets an opaque backdrop (white for light), which put dark-theme pages
+ * on white. Inline style, so a page's own `color-scheme` rule cannot reintroduce the mismatch.
+ *
  * Input inside the frame never reaches the app, so the bridge reports real (trusted) input at most
  * every few seconds for activity tracking. Its token lives only in the bridge's closure and the
  * script removes itself, so page script cannot forge the report.
  */
 function bridge(theme: OverviewTheme, activityToken: string): string {
   const m = JSON.stringify(overviewMessages);
-  return `<script>(function(){var m=${m};var t=${JSON.stringify(activityToken)};var d=document.documentElement;d.dataset.theme=${JSON.stringify(theme)};`
+  return `<script>(function(){var m=${m};var t=${JSON.stringify(activityToken)};var d=document.documentElement;function th(v){d.dataset.theme=v;d.style.colorScheme=v}th(${JSON.stringify(theme)});`
     + `if(document.currentScript)document.currentScript.remove();var P=parent,N=Date.now,a=0;function act(e){if(!e.isTrusted)return;var n=N();if(n-a<5000)return;a=n;P.postMessage({type:m.activity,token:t},"*")}`
     + `["mousemove","wheel","scroll","keydown","pointerdown","touchstart"].forEach(function(k){addEventListener(k,act,{capture:true,passive:true})});`
-    + `addEventListener("message",function(e){if(e.source===parent&&e.data&&e.data.type===m.theme)d.dataset.theme=e.data.theme});`
+    + `addEventListener("message",function(e){if(e.source===parent&&e.data&&e.data.type===m.theme&&(e.data.theme==="light"||e.data.theme==="dark"))th(e.data.theme)});`
     + `addEventListener("click",function(e){var a=e.target.closest&&e.target.closest("[data-ref]");if(!a)return;e.preventDefault();parent.postMessage({type:m.ref,ref:a.getAttribute("data-ref")},"*")});`
     + `addEventListener("keydown",function(e){if(e.key==="j"&&!e.defaultPrevented&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!(e.target.closest&&e.target.closest("input,textarea,select,[contenteditable]")))parent.postMessage({type:m.key,key:"j"},"*")});})();</script>`;
 }
@@ -45,7 +49,7 @@ export function overviewFrameDocument(html: string, theme: OverviewTheme, activi
  */
 export function overviewTabDocument(html: string, theme: OverviewTheme): string {
   const srcdoc = overviewFrameDocument(html, theme).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-  return `<!doctype html><html><head><meta charset="utf-8"><title>PR overview</title><style>html,body{margin:0;height:100%}iframe{display:block;width:100%;height:100%;border:0}</style></head><body><iframe sandbox="allow-scripts" srcdoc="${srcdoc}"></iframe></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>PR overview</title><style>html{color-scheme:${theme}}html,body{margin:0;height:100%;background:Canvas}iframe{display:block;width:100%;height:100%;border:0}</style></head><body><iframe sandbox="allow-scripts" srcdoc="${srcdoc}"></iframe></body></html>`;
 }
 
 /** `path:line` or `path:start-end` from a chip's data-ref. */
