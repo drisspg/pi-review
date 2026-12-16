@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseGuideChapters } from "../../web/src/lib/guide.js";
+import { nextUnreviewedStop, parseGuideChapters } from "../../web/src/lib/guide.js";
+
+test("next outstanding guide stop wraps, skipping reviewed stops and the current one", () => {
+  const stops = ["a", "b", "c", "d"].map(id => ({ step: { id } }));
+  const reviewed = { reviewed: true, updatedAt: "now" };
+  assert.equal(nextUnreviewedStop(stops, 0, { b: reviewed }), "c");
+  assert.equal(nextUnreviewedStop(stops, 3, { a: reviewed }), "b");
+  assert.equal(nextUnreviewedStop(stops, 3, { a: reviewed, b: reviewed, c: reviewed }), undefined);
+});
 
 test("guide parser groups ordered code stops into conceptual chapters", () => {
   const chapters = parseGuideChapters(`## Review guide

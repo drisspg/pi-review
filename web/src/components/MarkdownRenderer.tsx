@@ -228,11 +228,13 @@ function MarkdownAnchor({ href, children, fileLinks, target, rel, ...props }: Ma
 }
 
 function FileReferenceAnchor({ context, reference, children }: { context: FileLinkContext; reference: FileReference; children: React.ReactNode }) {
+  const [openError, setOpenError] = React.useState<string | null>(null);
   function open(event: React.MouseEvent<HTMLAnchorElement>) {
     event.preventDefault();
-    void openFileInEditor(context.prUrl, reference.path, reference.line);
+    setOpenError(null);
+    void openFileInEditor(context.prUrl, reference.path, reference.line).catch(err => setOpenError(errorMessage(err)));
   }
-  const link = <a className="file-reference-link" href="#" title="Open in VS Code" onMouseDown={open} onClick={open}>{children}</a>;
+  const link = <><a className="file-reference-link" href="#" title="Open in VS Code" onClick={open}>{children}</a>{openError && <span role="alert"> Could not open file: {openError}</span>}</>;
   if (!context.snippets || context.headSha == null) return link;
   return <span className="file-reference-with-snippet">{link}<InlineFileSnippet context={context} reference={reference} /></span>;
 }
