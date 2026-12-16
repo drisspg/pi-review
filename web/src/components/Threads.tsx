@@ -5,10 +5,11 @@ import { Flash, TextInput } from "@primer/react";
 import { api, errorMessage } from "../api";
 import { Button } from "./Button";
 import { relativeTime } from "../lib/pr";
-import { commentTarget, commentThreadDomId, foldTimeline, groupReviewComments, targetLabel } from "../lib/comments";
+import { commentLocationLabel, commentTarget, commentThreadDomId, foldTimeline, groupReviewComments } from "../lib/comments";
 import type { PullIssueComment, PullRequestReviewSummary, PullReviewComment } from "../types";
 import { MarkdownText } from "./Markdown";
 import { MarkdownEditor } from "./MarkdownEditor";
+import { useUnfinishedComment } from "./UnfinishedComments";
 
 function commenterColor(login: string): string {
   let hash = 0;
@@ -87,10 +88,9 @@ function reviewerOptions(comments: GitHubComment[]): string[] {
 
 /** `askPi` renders an inline Pi terminal for the thread; the card owns opening and closing it. */
 export function ExistingReviewThread({ comments, prUrl, refreshGithubActivity, collapseSignal, collapseComments, askPi }: { comments: PullReviewComment[]; prUrl: string; refreshGithubActivity: () => Promise<void>; collapseSignal: number; collapseComments: boolean; askPi?: (comments: PullReviewComment[], close: () => void) => React.ReactNode }) {
-  const target = commentTarget(comments[0]);
+  const root = comments[0];
   const status = resolvedLabel(comments);
-  const locationState = comments[0].line == null && comments[0].original_line != null ? " · Outdated" : "";
-  return <GitHubThreadCard id={commentThreadDomId(target)} className="inline-thread existing" title="GitHub thread" subtitle={`${targetLabel(target)} · ${commentCountLabel(comments.length)}${locationState}`} status={status} href={comments[0].html_url} comments={comments} commentKind="review" prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={collapseComments} reply={<ThreadReplyBox prUrl={prUrl} kind="review" commentId={comments[0].id} refreshGithubActivity={refreshGithubActivity} />} askPi={askPi == null ? undefined : (close) => askPi(comments, close)} />;
+  return <GitHubThreadCard id={commentThreadDomId(root.in_reply_to_id ?? root.id)} className="inline-thread existing" title="GitHub thread" subtitle={`${commentLocationLabel(root)} · ${commentCountLabel(comments.length)}`} status={status} href={comments[0].html_url} comments={comments} commentKind="review" prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={collapseComments} reply={<ThreadReplyBox prUrl={prUrl} kind="review" commentId={comments[0].id} refreshGithubActivity={refreshGithubActivity} />} askPi={askPi == null ? undefined : (close) => askPi(comments, close)} />;
 }
 
 
@@ -115,8 +115,10 @@ function GitHubCommentView({ comment, commentKind, prUrl, refreshGithubActivity,
   const login = comment.user?.login ?? "github";
   const bot = isBotLogin(login);
   const timestamp = ("submitted_at" in comment ? comment.submitted_at : null) ?? comment.updated_at ?? null;
-  const [editing, setEditing] = useState(false);
-  const [body, setBody] = useState(comment.body);
+  const [unfinished, setUnfinished] = useUnfinishedComment(`edit:${commentKind}:${comment.id}`);
+  const [editing, setEditing] = useState(unfinished != null);
+  const [postedBody, setPostedBody] = useState(comment.body);
+  const body = editing ? unfinished ?? postedBody : postedBody;
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Bot output (CI summaries, merge logs) is reference material: fold it to one line until asked for.
@@ -127,6 +129,8 @@ function GitHubCommentView({ comment, commentKind, prUrl, refreshGithubActivity,
     setError(null);
     try {
       await api("/api/comment/edit", { method: "POST", body: JSON.stringify({ prUrl, kind: commentKind, commentId: comment.id, body }) });
+      setPostedBody(body);
+      setUnfinished(undefined);
       setEditing(false);
       void refreshGithubActivity();
     } catch (err) {
@@ -136,17 +140,17 @@ function GitHubCommentView({ comment, commentKind, prUrl, refreshGithubActivity,
     }
   }
   function startEditing() {
-    setBody(comment.body);
+    setUnfinished(unfinished ?? postedBody);
     setError(null);
     setEditing(true);
     setFolded(false);
   }
   function cancelEditing() {
-    setBody(comment.body);
+    setUnfinished(undefined);
     setError(null);
     setEditing(false);
   }
-  const content = editing ? <CommentEditor body={body} submitting={submitting} error={error} onChange={setBody} onCancel={cancelEditing} onSave={() => void saveEdit()} /> : <MarkdownText text={body} />;
+  const content = editing ? <CommentEditor body={body} submitting={submitting} error={error} onChange={setUnfinished} onCancel={cancelEditing} onSave={() => void saveEdit()} /> : <MarkdownText text={body} />;
   if (headless) return <div className="github-comment headless"><div className="github-comment-body">{!editing && <Button variant="muted" className="small-muted-button github-comment-edit-button" onClick={startEditing}>Edit</Button>}{content}</div></div>;
   return <div className={`github-comment${bot ? " bot" : ""}${folded ? " folded" : ""}`} style={{ "--commenter": commenterColor(login) } as React.CSSProperties}>
     <div className="avatar" aria-hidden="true">{bot ? <HubotIcon size={16} /> : login.slice(0, 1).toUpperCase()}</div>
@@ -224,8 +228,9 @@ function GitHubThreadCard({ id, className = "comment", title, subtitle, status, 
 }
 
 function ThreadReplyBox({ prUrl, kind, commentId, refreshGithubActivity }: { prUrl: string; kind: "issue" | "review"; commentId?: number; refreshGithubActivity: () => Promise<void> }) {
-  const [composing, setComposing] = useState(false);
-  const [body, setBody] = useState("");
+  const [unfinished, setBody] = useUnfinishedComment(`reply:${kind}:${commentId ?? "conversation"}`);
+  const body = unfinished ?? "";
+  const [composing, setComposing] = useState(unfinished != null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function submitReply() {
@@ -234,7 +239,7 @@ function ThreadReplyBox({ prUrl, kind, commentId, refreshGithubActivity }: { prU
     setError(null);
     try {
       await api("/api/comment/reply", { method: "POST", body: JSON.stringify({ prUrl, kind, commentId, body }) });
-      setBody("");
+      setBody(undefined);
       setComposing(false);
       await refreshGithubActivity();
     } catch (err) {
@@ -249,13 +254,13 @@ function ThreadReplyBox({ prUrl, kind, commentId, refreshGithubActivity }: { prU
     <MarkdownEditor autoFocus value={body} onChange={setBody} placeholder="Reply…" ariaLabel="Reply to thread" onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setComposing(false); } }} />
     {error != null && <Flash variant="danger" className="operation-error" role="alert">Reply failed: {error}</Flash>}
     <div className="thread-reply-actions">
-      <Button variant="muted" onClick={() => setComposing(false)}>Cancel</Button>
+      <Button variant="muted" onClick={() => { setBody(undefined); setComposing(false); }}>Cancel</Button>
       <Button className="composer-submit" onClick={() => void submitReply()} disabled={submitting || body.trim().length === 0}>{submitting ? "Replying…" : error == null ? "Reply" : "Retry"}</Button>
     </div>
   </div>;
 }
 
-export function ExistingComments({ prUrl, comments, issueComments, reviewSummaries, refreshGithubActivity, collapseSignal, commentsCollapsed, toggleAllComments, onJumpToComment }: { prUrl: string; comments: PullReviewComment[]; issueComments: PullIssueComment[]; reviewSummaries: PullRequestReviewSummary[]; refreshGithubActivity: () => Promise<void>; collapseSignal: number; commentsCollapsed: boolean; toggleAllComments: () => void; onJumpToComment?: (target: ReturnType<typeof commentTarget>) => void }) {
+export function ExistingComments({ prUrl, comments, issueComments, reviewSummaries, refreshGithubActivity, collapseSignal, commentsCollapsed, toggleAllComments, onJumpToComment }: { prUrl: string; comments: PullReviewComment[]; issueComments: PullIssueComment[]; reviewSummaries: PullRequestReviewSummary[]; refreshGithubActivity: () => Promise<void>; collapseSignal: number; commentsCollapsed: boolean; toggleAllComments: () => void; onJumpToComment?: (target: ReturnType<typeof commentTarget>, rootId: number) => void }) {
   const [reviewerFilter, setReviewerFilter] = useState("");
   const reviewThreads = groupReviewComments(comments);
   const reviewer = reviewerHandle(reviewerFilter);
@@ -270,5 +275,5 @@ export function ExistingComments({ prUrl, comments, issueComments, reviewSummari
   const inlineSummary = reviewThreads.length === 0 && totalCount > 0
     ? "No inline review threads. Conversation comments are shown here because GitHub does not attach them to file lines."
     : `${reviewThreads.length} inline review ${reviewThreads.length === 1 ? "thread" : "threads"} · ${issueComments.length} conversation ${issueComments.length === 1 ? "comment" : "comments"}`;
-  return <section className="panel"><div className="section-head"><h2>Existing comments</h2>{totalCount > 0 && <Button variant="muted" className="small-muted-button" onClick={toggleAllComments}>{toggleLabel}</Button>}</div>{totalCount === 0 ? <p className="muted">No existing comments.</p> : <><p className="muted comment-placement-note">{inlineSummary}</p><div className="comment-filter"><label>Filter @<TextInput value={reviewerFilter} onChange={(event) => setReviewerFilter(event.target.value)} placeholder="reviewer" /></label>{reviewerFilter.trim().length > 0 && <Button variant="muted" className="small-muted-button" onClick={() => setReviewerFilter("")}>Clear</Button>}<span className="muted">{reviewer.length === 0 ? `${totalCount} shown` : `${visibleCount}/${totalCount} shown`}</span></div>{reviewers.length > 0 && <div className="reviewer-chips">{reviewers.map((login) => <button type="button" key={login} className={reviewer === login.toLowerCase() ? "active" : ""} onClick={() => setReviewerFilter(`@${login}`)}>@{login}</button>)}</div>}{visibleCount === 0 ? <p className="muted">No comments match @{reviewer}.</p> : <>{filteredReviewSummaries.map((review) => { const event = reviewEventLabel(review); return <GitHubThreadCard key={review.id} className={`comment review-event review-${review.state.toLowerCase()}`} title={`${review.user?.login ?? "Someone"} ${event.verb}`} subtitle={relativeTime(review.submitted_at ?? review.updated_at)} status={event.status} href={review.html_url} comments={[review]} commentKind="review-summary" prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} />; })}{filteredIssueComments.length > 0 && <GitHubThreadCard title="Conversation" subtitle={commentCountLabel(filteredIssueComments.length)} href={filteredIssueComments[0].html_url} comments={filteredIssueComments} commentKind="issue" prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} reply={<ThreadReplyBox prUrl={prUrl} kind="issue" refreshGithubActivity={refreshGithubActivity} />} />}{filteredReviewThreads.map((thread) => { const target = commentTarget(thread[0]); return <GitHubThreadCard key={thread.map((comment) => comment.id).join(":")} title={targetLabel(target)} subtitle={commentCountLabel(thread.length)} status={resolvedLabel(thread)} href={thread[0].html_url} comments={thread} commentKind="review" prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} reply={<ThreadReplyBox prUrl={prUrl} kind="review" commentId={thread[0].id} refreshGithubActivity={refreshGithubActivity} />} onJump={onJumpToComment != null ? () => onJumpToComment(target) : undefined} />; })}</>}</>}</section>;
+  return <section className="panel"><div className="section-head"><h2>Existing comments</h2>{totalCount > 0 && <Button variant="muted" className="small-muted-button" onClick={toggleAllComments}>{toggleLabel}</Button>}</div>{totalCount === 0 ? <p className="muted">No existing comments.</p> : <><p className="muted comment-placement-note">{inlineSummary}</p><div className="comment-filter"><label>Filter @<TextInput value={reviewerFilter} onChange={(event) => setReviewerFilter(event.target.value)} placeholder="reviewer" /></label>{reviewerFilter.trim().length > 0 && <Button variant="muted" className="small-muted-button" onClick={() => setReviewerFilter("")}>Clear</Button>}<span className="muted">{reviewer.length === 0 ? `${totalCount} shown` : `${visibleCount}/${totalCount} shown`}</span></div>{reviewers.length > 0 && <div className="reviewer-chips">{reviewers.map((login) => <button type="button" key={login} className={reviewer === login.toLowerCase() ? "active" : ""} onClick={() => setReviewerFilter(`@${login}`)}>@{login}</button>)}</div>}{visibleCount === 0 ? <p className="muted">No comments match @{reviewer}.</p> : <>{filteredReviewSummaries.map((review) => { const event = reviewEventLabel(review); return <GitHubThreadCard key={review.id} className={`comment review-event review-${review.state.toLowerCase()}`} title={`${review.user?.login ?? "Someone"} ${event.verb}`} subtitle={relativeTime(review.submitted_at ?? review.updated_at)} status={event.status} href={review.html_url} comments={[review]} commentKind="review-summary" prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} />; })}{filteredIssueComments.length > 0 && <GitHubThreadCard title="Conversation" subtitle={commentCountLabel(filteredIssueComments.length)} href={filteredIssueComments[0].html_url} comments={filteredIssueComments} commentKind="issue" prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} reply={<ThreadReplyBox prUrl={prUrl} kind="issue" refreshGithubActivity={refreshGithubActivity} />} />}{filteredReviewThreads.map((thread) => { const root = thread[0]; const rootId = root.in_reply_to_id ?? root.id; return <GitHubThreadCard key={rootId} title={commentLocationLabel(root)} subtitle={commentCountLabel(thread.length)} status={resolvedLabel(thread)} href={thread[0].html_url} comments={thread} commentKind="review" prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} reply={<ThreadReplyBox prUrl={prUrl} kind="review" commentId={thread[0].id} refreshGithubActivity={refreshGithubActivity} />} onJump={onJumpToComment != null ? () => onJumpToComment(commentTarget(root), rootId) : undefined} />; })}</>}</>}</section>;
 }

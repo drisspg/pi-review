@@ -45,6 +45,14 @@ test("diff annotation index excludes collapsed thread ranges", () => {
   assert.equal(index.openThreadRangeTargets.size, 0);
 });
 
+test("outdated threads remain with their file but never annotate a current row", () => {
+  const root = reviewComment({ line: null, original_line: 10 });
+  const reply = reviewComment({ id: 2, in_reply_to_id: root.id });
+  const index = buildDiffAnnotationIndex([root, reply], [], {}, []);
+  assert.deepEqual(index.commentThreadsByFile.get(root.path), [[root, reply]]);
+  assert.equal(index.commentThreadsByTarget.size, 0);
+});
+
 test("two GitHub threads on one line stay separate cards", () => {
   const index = buildDiffAnnotationIndex([reviewComment({ id: 1 }), reviewComment({ id: 2 }), reviewComment({ id: 3, in_reply_to_id: 1 })], [], {}, []);
   assert.deepEqual(index.commentThreadsByTarget.get(lineKey(10))?.map((thread) => thread.map((comment) => comment.id)), [[1, 3], [2]]);

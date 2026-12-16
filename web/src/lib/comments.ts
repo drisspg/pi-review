@@ -28,8 +28,8 @@ export function targetKey(target: Target): string {
   return `${target.path}:${target.side}:${target.startLine ?? target.line ?? "file"}:${target.line ?? "file"}`;
 }
 
-export function commentThreadDomId(target: Target): string {
-  return `github-thread-${targetKey(target)}`;
+export function commentThreadDomId(rootId: number): string {
+  return `github-thread-${rootId}`;
 }
 
 export function diffAnnotationTargetKey(target: Pick<Target, "path" | "side" | "line">): string {
@@ -37,7 +37,13 @@ export function diffAnnotationTargetKey(target: Pick<Target, "path" | "side" | "
 }
 
 export function commentTarget(comment: PullReviewComment): Target {
-  return { path: comment.path, startLine: comment.start_line ?? comment.line ?? comment.original_line ?? null, line: comment.line ?? comment.original_line ?? null, side: comment.side ?? comment.original_side ?? "RIGHT", hunk: "" };
+  return { path: comment.path, startLine: comment.line == null ? null : comment.start_line ?? comment.line, line: comment.line ?? null, side: comment.side ?? comment.original_side ?? "RIGHT", hunk: "" };
+}
+
+export function commentLocationLabel(comment: PullReviewComment): string {
+  return comment.line == null && comment.original_line != null
+    ? `${comment.path}:${comment.original_line} · Outdated`
+    : targetLabel(commentTarget(comment));
 }
 
 /**
@@ -60,9 +66,11 @@ export function buildDiffAnnotationIndex(comments: PullReviewComment[], drafts: 
   const commentThreadsByTarget = new Map<string, PullReviewComment[][]>();
   for (const commentThread of groupReviewComments(comments)) {
     const target = commentTarget(commentThread[0]);
-    const key = diffAnnotationTargetKey(target);
     commentThreadsByFile.set(target.path, [...(commentThreadsByFile.get(target.path) ?? []), commentThread]);
-    commentThreadsByTarget.set(key, [...(commentThreadsByTarget.get(key) ?? []), commentThread]);
+    if (target.line != null) {
+      const key = diffAnnotationTargetKey(target);
+      commentThreadsByTarget.set(key, [...(commentThreadsByTarget.get(key) ?? []), commentThread]);
+    }
   }
 
   const draftsByTarget = new Map<string, DraftComment[]>();

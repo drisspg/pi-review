@@ -708,6 +708,14 @@ test("expands neighboring context lines", async ({ page }) => {
   const before = await firstFile.locator(".diff-row").count();
   await firstFile.getByRole("button", { name: "Expand lines above" }).first().click();
   await expect.poll(() => firstFile.locator(".diff-row").count()).toBeGreaterThan(before);
+  const below = firstFile.getByRole("button", { name: "Expand lines below" }).first();
+  const last = below.locator("xpath=preceding-sibling::div[contains(@class,'diff-row')][1]");
+  const oldLine = Number(await last.locator(".old-num").innerText());
+  const newLine = Number(await last.locator(".new-num").innerText());
+  expect(oldLine).not.toBe(newLine);
+  await below.click();
+  const expanded = firstFile.locator(`.expanded-context[data-line="${newLine + 1}"]`);
+  await expect(expanded.locator(".old-num")).toHaveText(String(oldLine + 1));
 });
 
 test("uses a compact files toolbar and collapsible review panel", async ({ page }) => {
@@ -840,6 +848,29 @@ test("caps focused Comments content on ultrawide screens", async ({ page }) => {
   if (comments == null) throw new Error("Missing focused Comments panel");
   expect(comments.width).toBeLessThanOrEqual(1100);
   expect(comments.x).toBeGreaterThan(1500);
+});
+
+test("unfinished local comment survives folding its file", async ({ page }) => {
+  const row = (await openFileWithAddedRows(page, 1)).first();
+  const file = page.locator(".file").filter({ has: page.locator(".file-path", { hasText: (await row.getAttribute("data-path"))! }) });
+  await row.press("Enter");
+  const editor = file.getByRole("textbox", { name: "Review comment" });
+  await editor.fill("Unfinished local note");
+  await file.locator(".file-summary-left").click();
+  await file.locator(".file-summary-left").click();
+  const marker = file.getByRole("button", { name: /^Comment ·/ });
+  if (await marker.count()) await marker.click();
+  await expect(editor).toHaveValue("Unfinished local note");
+});
+
+test("added and removed rows distinguish the same line number by name", async ({ page }) => {
+  await openFirstFile(page);
+  const rows = page.locator(".file").first().locator(".diff-row");
+  const added = rows.and(page.locator(".added")).first();
+  const line = await added.getAttribute("data-line");
+  const removed = rows.and(page.locator(`.removed[data-line="${line}"]`));
+  await expect(removed).toHaveAccessibleName(/removed/i);
+  await expect(added).toHaveAccessibleName(/added/i);
 });
 
 test("opens a line comment from the keyboard", async ({ page }) => {
@@ -1261,6 +1292,88 @@ test("keeps failed GitHub comment edits and replies retryable", async ({ page })
   await expect(replyThread.locator(".thread-reply").getByRole("button", { name: "Retry" })).toBeVisible();
 });
 
+async function loadSameLineThreads(page: Page) {
+  const row = (await openFileWithAddedRows(page, 1)).first();
+  const path = await row.getAttribute("data-path");
+  const line = Number(await row.getAttribute("data-line"));
+  await page.route("**/api/pr/open", async route => {
+    const data = await (await route.fetch()).json();
+    const comments = [1, 2, 3].map(id => ({ id, path, line: id === 3 ? null : line, original_line: line, side: "RIGHT", body: `Discussion ${id}`, html_url: `${prUrl}#discussion_r${id}` }));
+    await route.fulfill({ json: { ...data, comments } });
+  });
+  await page.reload();
+  await expect(page.locator(".inline-thread.existing")).toHaveCount(3);
+}
+
+test("unfinished GitHub reply survives folding the thread and its file", async ({ page }) => {
+  await loadSameLineThreads(page);
+  const thread = page.locator(".inline-thread.existing").first();
+  await thread.getByRole("button", { name: "Reply…" }).click();
+  const editor = thread.getByRole("textbox", { name: "Reply to thread" });
+  await editor.fill("Unfinished GitHub reply");
+  await thread.getByLabel("Collapse thread").click();
+  await thread.getByLabel("Expand thread").click();
+  await expect(editor).toHaveValue("Unfinished GitHub reply");
+  const path = await page.locator(".file").filter({ has: thread }).locator(".file-path").innerText();
+  const header = page.locator(".file-summary-left").filter({ hasText: path });
+  await header.click();
+  await header.click();
+  await expect(editor).toHaveValue("Unfinished GitHub reply");
+});
+
+test("unfinished GitHub edit survives folding and Cancel restores the posted comment", async ({ page }) => {
+  await loadSameLineThreads(page);
+  const thread = page.locator(".inline-thread.existing").first();
+  await thread.getByRole("button", { name: "Edit", exact: true }).click();
+  const editor = thread.getByRole("textbox", { name: "Edit comment" });
+  await editor.fill("Unfinished edit");
+  await thread.getByLabel("Collapse thread").click();
+  await thread.getByLabel("Expand thread").click();
+  await expect(editor).toHaveValue("Unfinished edit");
+  await thread.getByRole("button", { name: "Cancel" }).click();
+  await expect(thread.locator(".markdown")).toHaveText("Discussion 1");
+});
+
+test("comments panel jumps to the selected same-line thread", async ({ page }) => {
+  await loadSameLineThreads(page);
+  const cards = page.locator(".inline-thread.existing");
+  const ids = await cards.evaluateAll(nodes => nodes.map(node => node.id));
+  expect(new Set(ids).size).toBe(ids.length);
+  const outdated = page.getByText("Outdated or unavailable review comments", { exact: true }).locator("+ .existing");
+  await expect(outdated).toContainText("Discussion 3");
+  await expect(outdated.getByRole("link", { name: "Open thread on GitHub" })).toHaveAttribute("href", `${prUrl}#discussion_r3`);
+  await openSideTab(page, "Comments");
+  await page.evaluate(() => {
+    const scroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (options) {
+      if (this.matches(".inline-thread.existing")) document.body.dataset.scrolledThread = this.id;
+      scroll.call(this, options);
+    };
+  });
+  for (const body of ["Discussion 2", "Discussion 3"]) {
+    await page.locator(".side .github-thread").filter({ hasText: body }).locator(".thread-title-link").click();
+    await expect(page.locator("body")).toHaveAttribute("data-scrolled-thread", (await cards.filter({ hasText: body }).getAttribute("id"))!);
+  }
+});
+
+test("expanding an off-patch discussion into the diff doesn't duplicate its card", async ({ page }) => {
+  await openFirstFile(page);
+  const file = page.locator(".file").first();
+  const path = await file.locator(".file-path").innerText();
+  const firstLine = Number(await file.locator('.diff-row[data-side="RIGHT"]').first().getAttribute("data-line"));
+  await page.route("**/api/pr/open", async route => {
+    const data = await (await route.fetch()).json();
+    const comments = [firstLine, firstLine - 1].map((line, id) => ({ id: id + 1, line, path, side: "RIGHT", body: `Discussion on line ${line}`, html_url: prUrl }));
+    await route.fulfill({ json: { ...data, comments } });
+  });
+  await page.reload();
+  await expect(file.getByText("Review comments outside the current diff", { exact: true })).toBeVisible();
+  await expect(file.locator(".inline-thread.existing")).toHaveCount(2);
+  await file.getByRole("button", { name: "Expand lines above" }).first().click();
+  await expect(file.getByText("Review comments outside the current diff", { exact: true })).toHaveCount(0);
+  await expect(file.locator(".inline-thread.existing")).toHaveCount(2);
+});
+
 test("resolves and reopens GitHub threads with visible failure recovery", async ({ page }) => {
   const row = (await openFileWithAddedRows(page, 1)).first();
   const path = await row.getAttribute("data-path");
@@ -1476,8 +1589,9 @@ test("renders terminal Powerline symbols with the bundled font after a delayed l
 
 test("opens a line comment by default and starts Pi on demand", async ({ page }) => {
   await mockNativeTerminal(page);
-  const rows = await openFileWithAddedRows(page, 1);
-  await rows.first().click();
+  const row = (await openFileWithAddedRows(page, 1)).first();
+  const initialCount = Number((await row.locator(".pill").allTextContents())[0] ?? 0);
+  await row.click();
   const thread = page.locator(".local-thread");
   await expect(thread).toHaveClass(/comment-open/);
   await expect(thread.locator(".pi-native-terminal.compact")).toHaveCount(0);
@@ -1486,6 +1600,9 @@ test("opens a line comment by default and starts Pi on demand", async ({ page })
   await thread.getByRole("button", { name: "Add draft comment" }).click();
   await expect(page.locator(".inline-thread.draft", { hasText: "Human-authored review draft." })).toBeVisible();
 
+  await expect(thread).toHaveCount(0);
+  await expect(row.locator(".pill")).toHaveText(String(initialCount + 1));
+  await row.press("Enter");
   await thread.getByRole("button", { name: "Open Pi terminal" }).click();
   await expect(thread).toHaveClass(/terminal-open/);
   await expect(thread.locator(".pi-native-terminal.compact")).toBeVisible();
@@ -1504,8 +1621,15 @@ test("opens a line comment by default and starts Pi on demand", async ({ page })
   await expect(thread.getByRole("button", { name: "Use chat" })).toHaveCount(0);
   await expect(thread.getByPlaceholder("Write a draft comment or ask Pi about this line")).toHaveCount(0);
 
-  const path = await rows.first().getAttribute("data-path");
-  const line = Number.parseInt(await rows.first().getAttribute("data-line") ?? "", 10);
+  await thread.getByRole("button", { name: "Add comment", exact: true }).click();
+  await thread.getByLabel("Review comment", { exact: true }).fill("Draft alongside Pi");
+  await thread.getByRole("button", { name: "Add draft comment" }).click();
+  await expect(thread.locator(".pi-native-terminal.compact")).toBeVisible();
+  await expect(thread.getByLabel("Review comment", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".inline-thread.draft", { hasText: "Draft alongside Pi" })).toBeVisible();
+
+  const path = await row.getAttribute("data-path");
+  const line = Number.parseInt(await row.getAttribute("data-line") ?? "", 10);
   if (path == null || !Number.isInteger(line) || openedPr == null) throw new Error("Missing terminal draft target");
   const body = "Terminal-created review draft.";
   await emitNativeTerminalMessage(page, { type: "draftReview", draftReview: { prKey: openedPr.key, headSha: openedPr.headSha, event: "COMMENT", body: "", comments: [{ id: "terminal-draft", path, line, side: "RIGHT", body }], updatedAt: "now" } });
@@ -1757,6 +1881,10 @@ test("resolves local focus findings only after persistence and reopens them afte
   const focus = page.locator(".focus-area-inline");
   const resolve = focus.getByRole("button", { name: "Resolve focus area: Resolution fixture" });
   await expect(resolve).toBeVisible();
+  await expect(row).toHaveClass(/focus-highlight/);
+  const oldRow = page.locator(`.diff-row[data-path="${path}"][data-side="LEFT"][data-line="${line}"]`);
+  await expect(oldRow).toBeVisible();
+  await expect(oldRow).not.toHaveClass(/focus-highlight/);
   await page.route("**/api/focus-scan/progress", (route) => route.fulfill({ status: 500, json: { error: "Save rejected" } }));
   await resolve.click();
   await expect(page.getByRole("alert").filter({ hasText: "Save rejected" })).toBeVisible();
