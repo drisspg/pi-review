@@ -570,6 +570,8 @@ function App() {
   const deletingCheckoutsRef = useRef(false);
   const [diagnostics, setDiagnostics] = useState<Record<string, unknown> | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Settings reads the same diagnostics payload, so having it loaded must not imply showing this modal.
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   useActivityTracker(review == null ? { surface: "home" } : { surface: "review", prKey: review.pr.key });
@@ -762,11 +764,12 @@ function App() {
     setGpuWorkspaceOpen(false);
   }
 
-  async function openPr(nextInput: string, options: OpenPrOptions = {}) {
-    if (deletingCheckoutsRef.current) return;
+  /** Resolves true only when this call put the PR on screen; failed, cancelled, superseded, and duplicate opens resolve false. */
+  async function openPr(nextInput: string, options: OpenPrOptions = {}): Promise<boolean> {
+    if (deletingCheckoutsRef.current) return false;
     setCheckoutDeleteStatus(null);
     setCheckoutDeleteFailures([]);
-    if (pendingOpenRef.current?.input === nextInput && pendingOpenRef.current.requestId === openRequestIdRef.current) return;
+    if (pendingOpenRef.current?.input === nextInput && pendingOpenRef.current.requestId === openRequestIdRef.current) return false;
     openAbortRef.current?.abort();
     const controller = new AbortController();
     openAbortRef.current = controller;
@@ -780,15 +783,17 @@ function App() {
       setBusy(false);
       void runAutomaticPiReviews(cached);
       void refreshLogs();
-      return;
+      return true;
     }
     pendingOpenRef.current = { input: nextInput, requestId };
     setBusy(true);
+    let opened = false;
     try {
       const data = await api<OpenResponse>(options.resetCheckout ? "/api/pr/refresh" : "/api/pr/open", { method: "POST", body: JSON.stringify({ input: nextInput }), signal: controller.signal });
       cacheReview(data);
-      if (requestId !== openRequestIdRef.current) return;
+      if (requestId !== openRequestIdRef.current) return false;
       showReview(data);
+      opened = true;
       if (options.syncLocation !== false) navigateHash(reviewHash(data.pr.url));
       void runAutomaticPiReviews(data);
       await Promise.all([refreshHistory(), refreshLogs()]);
@@ -802,6 +807,7 @@ function App() {
       if (openAbortRef.current === controller) openAbortRef.current = null;
       if (requestId === openRequestIdRef.current) setBusy(false);
     }
+    return opened;
   }
 
   function cancelOpen(): void {
@@ -1205,6 +1211,12 @@ function App() {
     return data.diagnostics;
   }
 
+  function openDiagnostics(): void {
+    setSettingsOpen(false);
+    setDiagnosticsOpen(true);
+    void loadDiagnostics();
+  }
+
   async function loadReviewMemory() {
     setMemoryLoading(true);
     try {
@@ -1291,6 +1303,7 @@ function App() {
     setCheckoutDeleteFailures([]);
     setCheckoutResetInput(null);
     setDiagnostics(null);
+    setDiagnosticsOpen(false);
     void refreshHistory();
   }
 
@@ -1316,7 +1329,7 @@ function App() {
     <ActionMenuItem onSelect={() => window.open(review.pr.url, "_blank", "noreferrer")}>Open on GitHub</ActionMenuItem>
     <ActionMenuItem onSelect={() => setGpuWorkspaceOpen(true)}>GPU workspace</ActionMenuItem>
     <ActionMenuItem title="Pi session settings" onSelect={() => { setSettingsOpen(true); void loadDiagnostics(); }}>Session settings</ActionMenuItem>
-    <ActionMenuItem title="Pi session diagnostics" onSelect={() => void loadDiagnostics()}>Session diagnostics</ActionMenuItem>
+    <ActionMenuItem title="Pi session diagnostics" onSelect={openDiagnostics}>Session diagnostics</ActionMenuItem>
     <ActionMenuItem onSelect={() => setActivityOpen(true)}>Review activity</ActionMenuItem>
     <ActionMenuItem onSelect={() => void showReviewMemory()}>Review memory</ActionMenuItem>
     <ActionMenuItem onSelect={() => { setLogsOpen(true); void refreshLogs(); }}>Server log</ActionMenuItem>
@@ -1327,14 +1340,9 @@ function App() {
     {staleServer ? <div className="stale-build-pill stale-server-pill" role="status">{RESTART_HINT}</div>
       : staleBuild && <button type="button" className="stale-build-pill" onClick={() => window.location.reload()}>Pi Review was rebuilt — reload to pick up the new version</button>}
     {review == null && <AppToolbar
-      review={review}
       theme={theme}
       setTheme={setTheme}
-      busy={busy}
       goHome={goHome}
-      openGpuWorkspace={() => setGpuWorkspaceOpen(true)}
-      openSettings={() => { setSettingsOpen(true); void loadDiagnostics(); }}
-      openDiagnostics={() => void loadDiagnostics()}
       openMemory={() => void showReviewMemory()}
       openActivity={() => setActivityOpen(true)}
       openLogs={() => { setLogsOpen(true); void refreshLogs(); }}
@@ -1345,8 +1353,8 @@ function App() {
       <ul>{checkoutDeleteFailures.map(({ prKey, message }) => <li key={prKey}><strong>{prKey}</strong>: {message}</li>)}</ul>
     </details><p>Saved reviews are unchanged. Local files or potentially unique commits still need preservation before these checkouts can be deleted.</p></Flash>}
     {error != null && <Flash variant="danger" className="error" role="alert">{error}{checkoutResetInput != null && <div className="checkout-reset-recovery"><span>Reset discards local code edits and ordinary untracked files. Saved reviews and ignored environments are kept.</span><Button disabled={busy} onClick={() => void openPr(checkoutResetInput, { resetCheckout: true })}>Reset checkout and open</Button></div>}</Flash>}
-    {busy && review == null ? <div className="loading-page"><svg className="loading-cog" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20a1 1 0 0 1-1-1v-1.07A7.002 7.002 0 0 1 5.07 12H4a1 1 0 1 1 0-2h1.07A7.002 7.002 0 0 1 11 4.07V3a1 1 0 1 1 2 0v1.07A7.002 7.002 0 0 1 18.93 10H20a1 1 0 1 1 0 2h-1.07A7.002 7.002 0 0 1 13 18.93V20a1 1 0 0 1-1 1Z" /><circle cx="12" cy="12" r="3" /></svg><p>Loading pull request…</p><Button variant="muted" onClick={cancelOpen}>Cancel</Button></div> : review == null ? <StartPage prs={prs} openPr={openPr} openActivity={() => setActivityOpen(true)} onPruned={applyPruneResult} deleteCheckouts={deleteCheckouts} deleting={deletingCheckouts} openInput={input} setOpenInput={setInput} busy={busy} /> : <ReviewPage review={review} reviewMode={reviewMode} setReviewMode={setReviewMode} overview={overview} runOverview={runOverview} explain={explain} runExplain={runExplain} saveGuideProgress={saveGuideProgress} openFiles={openFiles} setOpenFiles={setOpenFiles} diffViewMode={diffViewMode} setDiffViewMode={setDiffViewMode} expandedNeighborRows={expandedNeighborRows} expandNeighbor={expandNeighbor} threads={threads} setThreads={setThreads} setViewed={setViewed} drafts={drafts} setDrafts={setDrafts} editingDraftId={editingDraftId} setEditingDraftId={setEditingDraftId} sideWidth={sideWidth} setSideWidth={setSideWidth} dragSelection={dragSelection} beginDrag={beginDrag} updateDrag={updateDrag} finishDrag={finishDrag} handleRowClick={handleRowClick} openPiThread={openPiThread} commentCollapseSignal={commentCollapseSignal} commentsCollapsed={commentsCollapsed} toggleAllComments={toggleAllComments} focusAreas={focusAreas} activeFocusAreaId={activeFocusAreaId} setActiveFocusAreaId={setActiveFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} piPanel={{ review: aiReview, aiReviewHistory: review.aiReviews, aiReviewId, showAiReviewRecord, runReview: runAiReview, copyFeedbackPrompt: copyReviewFeedbackPrompt, guideReview, runGuideReview, focusReview, focusScanHistory: review.focusScans, focusScanId, showFocusScanRecord, runFocusReview, viewedFocusIds: viewedFocusAreaIds, setViewedFocusIds: setViewedFocusAreaIds, saveFocusScan }} reviewEvent={reviewEvent} setReviewEvent={setReviewEvent} reviewBody={reviewBody} setReviewBody={setReviewBody} draftSaveStatus={draftSaveStatus} draftSaveError={draftSaveError} retryDraftSave={() => setDraftSaveRetry((retry) => retry + 1)} archiveReview={archiveReview} discardReview={discardReview} submitReview={submitReview} submitting={submitting} invalidDraftIds={invalidDraftIds} refreshGithubActivity={refreshGithubActivity} refreshingActivity={refreshingActivity} githubDrafts={{ review: githubDraftReview, loaded: githubDraftLoaded, loading: githubDraftLoading, moving: githubDraftMoving, error: githubDraftError, pull: pullGithubDraftReview, moveLocalDrafts: moveLocalDraftsToGithub, copyHandoff: copyGithubDraftHandoff }} barMenu={reviewBarMenu} goHome={goHome} />}    {diagnostics != null && !settingsOpen && <DiagnosticsModal diagnostics={diagnostics} aiReview={aiReview} focusReview={focusReview} focusAreaCount={focusAreas.length} refresh={loadDiagnostics} close={() => setDiagnostics(null)} />}
-    {review != null && settingsOpen && <PiSettingsModal prKey={review.pr.key} diagnostics={diagnostics} setDiagnostics={setDiagnostics} openDiagnostics={() => { setSettingsOpen(false); void loadDiagnostics(); }} close={() => setSettingsOpen(false)} />}
+    {busy && review == null ? <div className="loading-page"><svg className="loading-cog" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20a1 1 0 0 1-1-1v-1.07A7.002 7.002 0 0 1 5.07 12H4a1 1 0 1 1 0-2h1.07A7.002 7.002 0 0 1 11 4.07V3a1 1 0 1 1 2 0v1.07A7.002 7.002 0 0 1 18.93 10H20a1 1 0 1 1 0 2h-1.07A7.002 7.002 0 0 1 13 18.93V20a1 1 0 0 1-1 1Z" /><circle cx="12" cy="12" r="3" /></svg><p>Loading pull request…</p><Button variant="muted" onClick={cancelOpen}>Cancel</Button></div> : review == null ? <StartPage prs={prs} openPr={openPr} openActivity={() => setActivityOpen(true)} onPruned={applyPruneResult} deleteCheckouts={deleteCheckouts} deleting={deletingCheckouts} openInput={input} setOpenInput={setInput} busy={busy} /> : <ReviewPage review={review} reviewMode={reviewMode} setReviewMode={setReviewMode} overview={overview} runOverview={runOverview} explain={explain} runExplain={runExplain} saveGuideProgress={saveGuideProgress} openFiles={openFiles} setOpenFiles={setOpenFiles} diffViewMode={diffViewMode} setDiffViewMode={setDiffViewMode} expandedNeighborRows={expandedNeighborRows} expandNeighbor={expandNeighbor} threads={threads} setThreads={setThreads} setViewed={setViewed} drafts={drafts} setDrafts={setDrafts} editingDraftId={editingDraftId} setEditingDraftId={setEditingDraftId} sideWidth={sideWidth} setSideWidth={setSideWidth} dragSelection={dragSelection} beginDrag={beginDrag} updateDrag={updateDrag} finishDrag={finishDrag} handleRowClick={handleRowClick} openPiThread={openPiThread} commentCollapseSignal={commentCollapseSignal} commentsCollapsed={commentsCollapsed} toggleAllComments={toggleAllComments} focusAreas={focusAreas} activeFocusAreaId={activeFocusAreaId} setActiveFocusAreaId={setActiveFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} piPanel={{ review: aiReview, aiReviewHistory: review.aiReviews, aiReviewId, showAiReviewRecord, runReview: runAiReview, copyFeedbackPrompt: copyReviewFeedbackPrompt, guideReview, runGuideReview, focusReview, focusScanHistory: review.focusScans, focusScanId, showFocusScanRecord, runFocusReview, viewedFocusIds: viewedFocusAreaIds, setViewedFocusIds: setViewedFocusAreaIds, saveFocusScan }} reviewEvent={reviewEvent} setReviewEvent={setReviewEvent} reviewBody={reviewBody} setReviewBody={setReviewBody} draftSaveStatus={draftSaveStatus} draftSaveError={draftSaveError} retryDraftSave={() => setDraftSaveRetry((retry) => retry + 1)} archiveReview={archiveReview} discardReview={discardReview} submitReview={submitReview} submitting={submitting} invalidDraftIds={invalidDraftIds} refreshGithubActivity={refreshGithubActivity} refreshingActivity={refreshingActivity} githubDrafts={{ review: githubDraftReview, loaded: githubDraftLoaded, loading: githubDraftLoading, moving: githubDraftMoving, error: githubDraftError, pull: pullGithubDraftReview, moveLocalDrafts: moveLocalDraftsToGithub, copyHandoff: copyGithubDraftHandoff }} barMenu={reviewBarMenu} goHome={goHome} />}    {diagnosticsOpen && diagnostics != null && <DiagnosticsModal diagnostics={diagnostics} aiReview={aiReview} focusReview={focusReview} focusAreaCount={focusAreas.length} refresh={loadDiagnostics} close={() => setDiagnosticsOpen(false)} />}
+    {review != null && settingsOpen && <PiSettingsModal prKey={review.pr.key} diagnostics={diagnostics} setDiagnostics={setDiagnostics} openDiagnostics={openDiagnostics} close={() => setSettingsOpen(false)} />}
     {activityOpen && <ActivityModal close={() => setActivityOpen(false)} openPr={(url) => void openPr(url)} />}
     {memoryOpen && <ReviewMemoryModal memory={reviewMemory} loading={memoryLoading} distilling={memoryDistilling} refresh={() => void loadReviewMemory()} distill={() => void distillReviewMemory()} close={() => setMemoryOpen(false)} />}
     {review != null && gpuWorkspaceOpen && <GpuWorkspaceModal review={review} close={() => setGpuWorkspaceOpen(false)} refreshLogs={refreshLogs} />}
@@ -1355,19 +1363,11 @@ function App() {
   </ThemeProvider>;
 }
 
-function toolbarPrLabel(key: string): string {
-  return key.replace(/^github\.com\//, "").replace(/#\d+$/, "");
-}
-
-function AppToolbar({ review, theme, setTheme, busy, goHome, openGpuWorkspace, openSettings, openDiagnostics, openMemory, openActivity, openLogs }: {
-  review: OpenResponse | null;
+/** Start-page toolbar; with a PR open, the review bar's Tools menu replaces it. */
+function AppToolbar({ theme, setTheme, goHome, openMemory, openActivity, openLogs }: {
   theme: ThemeName;
   setTheme: (theme: ThemeName) => void;
-  busy: boolean;
   goHome: () => void;
-  openGpuWorkspace: () => void;
-  openSettings: () => void;
-  openDiagnostics: () => void;
   openMemory: () => void;
   openActivity: () => void;
   openLogs: () => void;
@@ -1375,18 +1375,11 @@ function AppToolbar({ review, theme, setTheme, busy, goHome, openGpuWorkspace, o
   return <header className="toolbar">
     <div className="toolbar-identity">
       <a className="toolbar-brand" aria-label="Home" href={homeHash} onClick={(event) => { if (!isPlainLeftClick(event)) return; event.preventDefault(); goHome(); }}>Pi Review</a>
-      <span className="toolbar-breadcrumb">{review == null ? "Pull request reviews" : toolbarPrLabel(review.pr.key)}</span>
-      {busy && review != null && <span className="toolbar-loading"><span className="spinner" aria-hidden="true" /> Updating…</span>}
+      <span className="toolbar-breadcrumb">Pull request reviews</span>
     </div>
     <div className="toolbar-actions">
-      {review != null && <a className="toolbar-link" href={homeHash} onClick={(event) => { if (!isPlainLeftClick(event)) return; event.preventDefault(); goHome(); }}>New review</a>}
       <Select aria-label="Theme" value={theme} onChange={(event) => { logUsage("ui:theme", { theme: event.target.value }); setTheme(event.target.value as ThemeName); }}>{themes.map((item) => <option key={item.name} value={item.name}>{item.label}</option>)}</Select>
       <ActionMenu trigger={<button type="button" className="toolbar-tools">Tools <ChevronDownIcon size={14} /></button>}>
-        {review != null && <>
-          <ActionMenuItem onSelect={openGpuWorkspace}>GPU workspace</ActionMenuItem>
-          <ActionMenuItem title="Pi session settings" onSelect={openSettings}>Session settings</ActionMenuItem>
-          <ActionMenuItem title="Pi session diagnostics" onSelect={openDiagnostics}>Session diagnostics</ActionMenuItem>
-        </>}
         <ActionMenuItem onSelect={openActivity}>Review activity</ActionMenuItem>
         <ActionMenuItem onSelect={openMemory}>Review memory</ActionMenuItem>
         <ActionMenuItem onSelect={openLogs}>Server log</ActionMenuItem>
@@ -1399,7 +1392,7 @@ function AppToolbar({ review, theme, setTheme, busy, goHome, openGpuWorkspace, o
 /** Recent entries shown before "Show all"; selection always lists everything so bulk actions see every row. */
 const CHECKOUT_LIST_LIMIT = 25;
 
-function StartPage({ prs, openPr, openActivity, onPruned, deleteCheckouts, deleting, openInput, setOpenInput, busy }: { prs: PullRequestListItem[]; openPr: (input: string) => Promise<void>; openActivity: () => void; onPruned: (result: PruneResult) => void; deleteCheckouts: (prs: StoredPullRequest[]) => Promise<string[]>; deleting: boolean; openInput: string; setOpenInput: (value: string) => void; busy: boolean }) {
+function StartPage({ prs, openPr, openActivity, onPruned, deleteCheckouts, deleting, openInput, setOpenInput, busy }: { prs: PullRequestListItem[]; openPr: (input: string) => Promise<boolean>; openActivity: () => void; onPruned: (result: PruneResult) => void; deleteCheckouts: (prs: StoredPullRequest[]) => Promise<string[]>; deleting: boolean; openInput: string; setOpenInput: (value: string) => void; busy: boolean }) {
   const [scope, setScope] = useState<"local" | "saved">("local");
   const [collapsed, toggleCollapsed] = useCollapsedSection("checkouts");
   const [showAll, setShowAll] = useState(false);
@@ -1486,7 +1479,7 @@ function StartPage({ prs, openPr, openActivity, onPruned, deleteCheckouts, delet
 
 
 
-function PrCard({ pr, openPr, deleteCheckouts, deleting, selecting, selected, toggleSelected }: { pr: PullRequestListItem; openPr: (input: string) => Promise<void>; deleteCheckouts: (prs: StoredPullRequest[]) => Promise<string[]>; deleting: boolean; selecting: boolean; selected: boolean; toggleSelected: (key: string) => void }) {  const status = reviewStatus(pr);
+function PrCard({ pr, openPr, deleteCheckouts, deleting, selecting, selected, toggleSelected }: { pr: PullRequestListItem; openPr: (input: string) => Promise<boolean>; deleteCheckouts: (prs: StoredPullRequest[]) => Promise<string[]>; deleting: boolean; selecting: boolean; selected: boolean; toggleSelected: (key: string) => void }) {  const status = reviewStatus(pr);
   return <article className={`pr-card status-${status.tone}${selecting ? " selecting" : ""}${selected ? " selected" : ""}`}>
     {selecting && <label className="pr-card-select"><Checkbox checked={selected} onChange={() => toggleSelected(pr.key)} aria-label={`Select ${pr.key}`} disabled={deleting} /></label>}
     <a className="pr-card-body" href={reviewHash(pr.url)} aria-disabled={deleting} onClick={(event) => { if (!isPlainLeftClick(event)) return; event.preventDefault(); if (deleting) return; if (selecting) toggleSelected(pr.key); else void openPr(pr.url); }}>
@@ -2033,13 +2026,32 @@ function GuideReview({ review, chapters, viewedIds, setViewedIds, guideReview, r
 
 function FileNavigator({ files, fileReviews, openFiles, setOpenFiles }: { files: PullFile[]; fileReviews: FileReviewState[]; openFiles: Record<string, boolean>; setOpenFiles: (open: Record<string, boolean>) => void }) {
   const [open, setOpen] = useState(false);
+  const detailsRef = useRef<HTMLDetailsElement | null>(null);
   const viewedCount = files.filter((file) => fileReviews.find((state) => state.path === file.filename)?.viewed).length;
+  // A raw <details> never dismisses itself; close it like the bar's other popovers.
+  useEffect(() => {
+    if (!open) return;
+    function onPointerDown(event: PointerEvent) {
+      if (!(event.target instanceof Node && detailsRef.current?.contains(event.target))) setOpen(false);
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      detailsRef.current?.querySelector("summary")?.focus();
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
   function jumpTo(filename: string) {
     setOpen(false);
     if (openFiles[filename] === false) setOpenFiles({ ...openFiles, [filename]: true });
     window.setTimeout(() => document.getElementById(`file-${filename}`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
   }
-  return <details className="file-navigator" open={open} onToggle={(event) => setOpen((event.target as HTMLDetailsElement).open)}>
+  return <details ref={detailsRef} className="file-navigator" open={open} onToggle={(event) => setOpen((event.target as HTMLDetailsElement).open)}>
     <summary><span><strong>Files</strong> · {viewedCount}/{files.length} viewed</span>{open ? <ChevronDownIcon size={16} /> : <ChevronRightIcon size={16} />}</summary>
     <ol className="file-navigator-list">
       {files.map((file) => {
@@ -2771,11 +2783,11 @@ function GpuWorkspaceModal({ review, close, refreshLogs }: { review: OpenRespons
     }
   }
 
-  async function deleteWorkspace(): Promise<boolean> {
+  async function deleteWorkspace() {
     if (workspace?.id == null) {
       setWorkspace(null);
       setExecResult(null);
-      return true;
+      return;
     }
     setDeleting(true);
     setError(null);
@@ -2784,28 +2796,19 @@ function GpuWorkspaceModal({ review, close, refreshLogs }: { review: OpenRespons
       setWorkspace(null);
       setExecResult(null);
       await refreshLogs();
-      return true;
     } catch (err) {
       setError(errorMessage(err));
-      return false;
     } finally {
       setDeleting(false);
     }
-  }
-
-  async function requestClose() {
-    if (workspace == null) {
-      close();
-      return;
-    }
-    if (await deleteWorkspace()) close();
   }
 
   async function copy(text: string | null) {
     if (text != null) await writeClipboard(text);
   }
 
-  return <ModalShell open onOpenChange={(open) => { if (!open) void requestClose(); }} label="GPU workspace" className="pi-modal gpu-workspace-modal">
+  // Dismissing only hides the dialog: the reservation lives on (reopening reloads it) until Delete or its TTL.
+  return <ModalShell open onOpenChange={(open) => { if (!open) close(); }} label="GPU workspace" className="pi-modal gpu-workspace-modal">
     <header className="pi-modal-head">
       <div>
         <h2>GPU workspace</h2>
@@ -2823,7 +2826,7 @@ function GpuWorkspaceModal({ review, close, refreshLogs }: { review: OpenRespons
       </PiCard>
       {error != null && <Flash variant="danger" className="error" role="alert">{error}</Flash>}
       {workspace != null && <PiCard title="Workspace ready" count={workspace.id ?? workspace.gpuType}>
-        <div className="gpu-workspace-ready-actions"><Button variant="muted" className="small-muted-button" onClick={() => void deleteWorkspace()} disabled={deleting}>{deleting ? "Deleting…" : "Delete workspace"}</Button></div>
+        <div className="gpu-workspace-ready-actions"><span className="muted">Closing this dialog keeps the workspace; it is released after its {Math.round(workspace.ttlHours * 60)} minute TTL or when you delete it.</span><Button variant="muted" className="small-muted-button" onClick={() => void deleteWorkspace()} disabled={deleting}>{deleting ? "Deleting…" : "Delete workspace"}</Button></div>
         <dl className="pi-kv">
           <dt>Workspace</dt><dd><code>{workspace.uri ?? "ID not detected from gpu-dev output"}</code></dd>
           <dt>Attach</dt><dd>{workspace.attachCommand == null ? "Run gpu-dev list/show to find the reservation." : <><code>{workspace.attachCommand}</code><Button variant="muted" className="small-muted-button" onClick={() => void copy(workspace.attachCommand)}>Copy</Button></>}</dd>

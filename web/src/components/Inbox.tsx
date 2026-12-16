@@ -62,9 +62,16 @@ function itemFlags(item: InboxItem): Array<{ label: string; tone: Tone }> {
   return flags;
 }
 
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return target.isContentEditable || target.closest("input, textarea, select, [contenteditable=''], [contenteditable='true']") != null;
+/**
+ * Triage keys act on the selected row only while nothing else holds focus or focus is inside the
+ * inbox list itself, so keys aimed at other controls, panels, or dialogs never triage a notification.
+ * Enter on a focused link or button inside the list keeps its native activation.
+ */
+function isTriageKey(event: KeyboardEvent, list: HTMLElement | null): boolean {
+  const { target } = event;
+  if (target === document.body) return true;
+  if (list == null || !(target instanceof Element) || !list.contains(target)) return false;
+  return event.key !== "Enter" || target.closest("a, button") == null;
 }
 
 type MyPrView = "open" | "closed";
@@ -111,7 +118,7 @@ function myPrStatus(pr: ViewerPullRequest): { icon: ReactNode; tone: Tone; detai
  * (←/e done, →/enter open, m mute, j/k move) or the hover actions, and every
  * done/mute writes through to GitHub so the real inbox shrinks too.
  */
-export function InboxPanel({ openPr }: { openPr: (url: string) => Promise<void> }) {
+export function InboxPanel({ openPr }: { openPr: (url: string) => Promise<boolean> }) {
   const [data, setData] = useState<InboxResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -177,11 +184,6 @@ export function InboxPanel({ openPr }: { openPr: (url: string) => Promise<void> 
     if (selected == null && visible.length > 0) setSelectedId(visible[0].id);
   }, [selected, visible]);
 
-  useEffect(() => {
-    if (selectedId == null) return;
-    listRef.current?.querySelector<HTMLElement>(`[data-inbox-id="${selectedId}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [selectedId]);
-
   function removeLocally(ids: string[]): void {
     const gone = new Set(ids);
     setData((current) => {
@@ -218,14 +220,14 @@ export function InboxPanel({ openPr }: { openPr: (url: string) => Promise<void> 
     }
   }
 
-  function openItem(item: InboxItem): void {
+  async function openItem(item: InboxItem): Promise<void> {
     logUsage("inbox:open", { tier: item.tier, reason: item.reason, kind: item.kind });
-    if (item.kind === "pr") {
-      void openPr(item.url);
-      void runAction("/api/inbox/done", [item.id], "inbox:done-on-open");
+    if (item.kind !== "pr") {
+      window.open(item.url, "_blank", "noopener");
       return;
     }
-    window.open(item.url, "_blank", "noopener");
+    // A PR that failed to open stays in the inbox so the reviewer can retry it.
+    if (await openPr(item.url)) await runAction("/api/inbox/done", [item.id], "inbox:done-on-open");
   }
 
   function openOnGitHub(item: InboxItem): void {
@@ -235,12 +237,15 @@ export function InboxPanel({ openPr }: { openPr: (url: string) => Promise<void> 
   function moveSelection(delta: number): void {
     if (visible.length === 0) return;
     const index = Math.max(0, visible.findIndex((item) => item.id === selectedId));
-    setSelectedId(visible[Math.min(visible.length - 1, Math.max(0, index + delta))].id);
+    const next = visible[Math.min(visible.length - 1, Math.max(0, index + delta))].id;
+    setSelectedId(next);
+    // Only explicit navigation scrolls; the initial selection after a load must not move the page.
+    listRef.current?.querySelector<HTMLElement>(`[data-inbox-id="${next}"]`)?.scrollIntoView({ block: "nearest" });
   }
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent): void {
-      if (collapsed || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTypingTarget(event.target)) return;
+      if (collapsed || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || !isTriageKey(event, listRef.current)) return;
       if (event.key === "j" || event.key === "ArrowDown") {
         event.preventDefault();
         moveSelection(1);
@@ -254,7 +259,7 @@ export function InboxPanel({ openPr }: { openPr: (url: string) => Promise<void> 
         void runAction("/api/inbox/done", [selected.id], "inbox:done");
       } else if (event.key === "ArrowRight" || event.key === "Enter" || event.key === "o") {
         event.preventDefault();
-        openItem(selected);
+        void openItem(selected);
       } else if (event.key === "m") {
         event.preventDefault();
         void runAction("/api/inbox/mute", [selected.id], "inbox:mute");
@@ -315,11 +320,11 @@ export function InboxPanel({ openPr }: { openPr: (url: string) => Promise<void> 
               {visible.map((item) => {
                 const busy = busyIds.has(item.id);
                 const flags = itemFlags(item);
-                return <li key={item.id} data-inbox-id={item.id} className={`inbox-row tier-${item.tier}${item.id === selectedId ? " selected" : ""}${busy ? " busy" : ""}`} onClick={() => setSelectedId(item.id)} onDoubleClick={() => openItem(item)}>
+                return <li key={item.id} data-inbox-id={item.id} className={`inbox-row tier-${item.tier}${item.id === selectedId ? " selected" : ""}${busy ? " busy" : ""}`} onClick={() => setSelectedId(item.id)} onFocus={() => setSelectedId(item.id)} onDoubleClick={() => void openItem(item)}>
                   <span className="inbox-row-icon" title={item.reason.replace(/_/g, " ")}>{reasonIcon(item)}</span>
                   <div className="inbox-row-main">
                     <div className="inbox-row-head">
-                      <a className="inbox-row-title" href={item.url} onClick={(event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); openItem(item); }}>{item.title}</a>
+                      <a className="inbox-row-title" href={item.url} onClick={(event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); void openItem(item); }}>{item.title}</a>
                       {flags.length > 0 && <span className="inbox-row-flags">{flags.map((flag) => <span key={flag.label} className={`inbox-flag ${flag.tone}`}>{flag.label}</span>)}</span>}
                     </div>
                     <div className="inbox-row-meta">
@@ -361,7 +366,7 @@ function readCollapsedRepos(): Set<string> {
   }
 }
 
-function MyPullRequests({ open, closed, loading, login, openPr }: { open: ViewerPullRequest[]; closed: ViewerPullRequest[]; loading: boolean; login: string | null; openPr: (url: string) => Promise<void> }) {
+function MyPullRequests({ open, closed, loading, login, openPr }: { open: ViewerPullRequest[]; closed: ViewerPullRequest[]; loading: boolean; login: string | null; openPr: (url: string) => Promise<boolean> }) {
   const [view, setView] = useState<MyPrView>("open");
   const [collapsedRepos, setCollapsedRepos] = useState<Set<string>>(readCollapsedRepos);
   function toggleRepo(repo: string): void {

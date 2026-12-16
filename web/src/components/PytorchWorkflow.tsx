@@ -261,7 +261,7 @@ function ModuleEditor({ modules, onSaved, onCancel }: { modules: string[]; onSav
 }
 
 /** Home-page panel: the three maintainer queues from the PyTorch maintainer guide. */
-export function PytorchQueuesPanel({ openPr }: { openPr: (url: string) => Promise<void> }) {
+export function PytorchQueuesPanel({ openPr }: { openPr: (url: string) => Promise<boolean> }) {
   const [data, setData] = useState<PytorchQueuesResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);

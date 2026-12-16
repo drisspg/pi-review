@@ -148,6 +148,26 @@ async function loadDraftReviewFromTerminal(page: Page, comments: Array<{ id: str
   await emitNativeTerminalMessage(page, { type: "draftReview", draftReview: { prKey: openedPr.key, headSha: openedPr.headSha, event: "COMMENT", body, comments, updatedAt: "now" } });
 }
 
+function inboxPrItem(id: string, title: string, url: string) {
+  return { id, tier: "review-requests", score: 1, reason: "review_requested", title, repo: "example/repo", number: Number(id), kind: "pr", url, updatedAt: new Date().toISOString(), state: "OPEN", isDraft: false, author: "octocat", reviewDecision: null, checks: null, localPrKey: null, latest: null, why: ["review requested"] };
+}
+
+/** Serve a fixed inbox (one authored PR on the board) and record every mark-done request. */
+async function mockInbox(page: Page, items: ReturnType<typeof inboxPrItem>[]): Promise<string[][]> {
+  const doneRequests: string[][] = [];
+  const myPr = { key: "github.com/example/mine#7", repo: "example/mine", number: 7, title: "My own PR", url: "https://github.com/example/mine/pull/7", state: "OPEN", closedAt: null, isDraft: false, reviewDecision: null, mergeable: "MERGEABLE", checks: "PENDING", failingChecks: [], reviewers: [], updatedAt: new Date().toISOString(), headSha: "abc", localPrKey: null };
+  await page.route((url) => url.pathname === "/api/inbox", (route) => route.fulfill({ json: {
+    login: "octocat", fetchedAt: new Date().toISOString(), refreshing: false, backlog: 0, pausedUntil: null, items,
+    tiers: { "needs-you": 0, "review-requests": items.length, "your-prs": 0, fyi: 0, resolved: 0 },
+    pytorchIssues: [], pytorchFlowCount: 0, myPrs: [myPr], recentlyClosedPrs: [], warnings: [],
+  } }));
+  await page.route("**/api/inbox/done", async (route) => {
+    doneRequests.push((route.request().postDataJSON() as { threadIds: string[] }).threadIds);
+    await route.fulfill({ json: { ok: true } });
+  });
+  return doneRequests;
+}
+
 test.beforeEach(async ({ page }, testInfo) => {
   openedPr = null;
   // Terminal assertions read xterm's DOM rows; only the WebGL test keeps the default GPU renderer.
@@ -621,6 +641,56 @@ test("can cancel a slow pull request open", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Cancel" })).toHaveCount(0);
 });
 
+test("inbox keyboard triage ignores arrow keys aimed at the Your PRs board", async ({ page }) => {
+  const doneRequests = await mockInbox(page, [inboxPrItem("101", "First request", "https://github.com/example/repo/pull/101"), inboxPrItem("102", "Second request", "https://github.com/example/repo/pull/102")]);
+  await goHome(page);
+  const rows = page.getByRole("region", { name: "GitHub inbox" }).locator(".inbox-row:not(.skeleton)");
+  await expect(rows).toHaveCount(2);
+
+  await page.getByRole("complementary", { name: "Your pull requests" }).getByRole("tab", { name: /^Open/ }).click();
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForTimeout(300);
+  expect(doneRequests).toEqual([]);
+  await expect(rows).toHaveCount(2);
+
+  // The same key still triages a row the reviewer selected in the list.
+  await rows.nth(1).locator(".inbox-row-meta").click();
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(() => doneRequests).toEqual([["102"]]);
+  await expect(rows).toHaveCount(1);
+});
+
+test("the inbox's initial selection does not scroll the start page", async ({ page }) => {
+  await mockInbox(page, Array.from({ length: 8 }, (_, index) => inboxPrItem(String(300 + index), `Request ${index}`, `https://github.com/example/repo/pull/${300 + index}`)));
+  // Short enough that the first inbox row starts below the fold whatever the queues above it hold.
+  await page.setViewportSize({ width: 390, height: 600 });
+  await goHome(page);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.reload();
+  await expect(page.getByRole("region", { name: "GitHub inbox" }).locator(".inbox-row.selected")).toHaveCount(1);
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+});
+
+test("an inbox PR that fails to open keeps its notification until an open succeeds", async ({ page }) => {
+  const failingUrl = "https://github.com/example/repo/pull/4242";
+  const doneRequests = await mockInbox(page, [inboxPrItem("4242", "Broken checkout", failingUrl), inboxPrItem("2542", "Cached review", prUrl)]);
+  await page.route("**/api/pr/open", async (route) => {
+    if ((route.request().postDataJSON() as { input: string }).input !== failingUrl) return route.fallback();
+    await route.fulfill({ status: 500, json: { error: "checkout failed" } });
+  });
+  await goHome(page);
+
+  await page.getByRole("link", { name: "Broken checkout" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "checkout failed" })).toBeVisible();
+  await page.waitForTimeout(300);
+  expect(doneRequests).toEqual([]);
+
+  await page.getByRole("link", { name: "Cached review" }).click();
+  await expect(page.locator(".review-layout")).toBeVisible();
+  await expect.poll(() => doneRequests).toEqual([["2542"]]);
+});
+
 test("opens a previous PR from its review link in a separate page", async ({ page, context }) => {
   await goHome(page);
   const href = await page.locator(".pr-card").first().locator(".pr-card-body").getAttribute("href");
@@ -702,6 +772,34 @@ test("shows GPU workspace MVP constraints for unsupported repos", async ({ page 
   await expect(dialog.getByText("only supports pytorch/pytorch PR checkouts")).toBeVisible();
 });
 
+test("closing the GPU workspace dialog keeps the workspace until it is explicitly deleted", async ({ page }) => {
+  const deleteRequests: unknown[] = [];
+  await page.route("**/api/gpu/workspaces/status", async (route) => {
+    const data = await (await route.fetch()).json() as Record<string, unknown>;
+    await route.fulfill({ json: { ...data, workspace: { id: "ws-1", uri: "gpu-dev://ws-1", prRef: "pull/2542/head", gpuType: "H100", gpuCount: 1, ttlHours: 0.25, command: "gpu-dev reserve", attachCommand: null, showCommand: null, sshHost: null, setupProfile: "default", setupCommand: "setup", setupScript: "", stdout: "", stderr: "", createdAt: new Date().toISOString() } } });
+  });
+  await page.route("**/api/gpu/workspaces/delete", async (route) => {
+    deleteRequests.push(route.request().postDataJSON());
+    await route.fulfill({ json: { ok: true } });
+  });
+  const dialog = page.getByRole("dialog", { name: "GPU workspace" });
+
+  await openTools(page);
+  await page.getByRole("menuitem", { name: "GPU workspace" }).click();
+  await expect(dialog.getByText("Workspace ready")).toBeVisible();
+  await expect(dialog).toContainText("Closing this dialog keeps the workspace");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.waitForTimeout(300);
+  expect(deleteRequests).toEqual([]);
+
+  await openTools(page);
+  await page.getByRole("menuitem", { name: "GPU workspace" }).click();
+  await dialog.getByRole("button", { name: "Delete workspace" }).click();
+  await expect.poll(() => deleteRequests.length).toBe(1);
+  await expect(dialog.getByText("Workspace ready")).toHaveCount(0);
+});
+
 test("expands neighboring context lines", async ({ page }) => {
   await openFirstFile(page);
   const firstFile = page.locator(".file").first();
@@ -763,6 +861,30 @@ test("uses a compact files toolbar and collapsible review panel", async ({ page 
 
   await toolbar.locator(".file-navigator > summary").click();
   await expect(toolbar.locator(".file-navigator-list")).toBeVisible();
+});
+
+test("the files navigator dismisses on Escape and outside clicks and keeps unviewed bullets neutral", async ({ page }) => {
+  const navigator = page.locator(".files-toolbar .file-navigator");
+  const list = navigator.locator(".file-navigator-list");
+  await navigator.locator("> summary").click();
+  await expect(list).toBeVisible();
+  const colors = await navigator.locator("li:not(.viewed) .file-nav-check").first().evaluate((element) => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--success)";
+    document.body.append(probe);
+    const success = getComputedStyle(probe).color;
+    probe.remove();
+    return { bullet: getComputedStyle(element).color, success };
+  });
+  expect(colors.bullet).not.toBe(colors.success);
+
+  await page.keyboard.press("Escape");
+  await expect(list).toBeHidden();
+
+  await navigator.locator("> summary").click();
+  await expect(list).toBeVisible();
+  await page.locator(".pr-header-title").click();
+  await expect(list).toBeHidden();
 });
 
 test("keeps collapsed files attached to the header beside a tall side panel", async ({ page }) => {
@@ -1591,6 +1713,22 @@ test("describes shared dialogs for assistive technology", async ({ page }) => {
   const descriptionId = await dialog.getAttribute("aria-describedby");
   if (descriptionId == null) throw new Error("Missing dialog description");
   await expect(page.locator(`#${descriptionId}`)).toContainText("Pi settings dialog");
+});
+
+test("closing session settings does not pop open diagnostics", async ({ page }) => {
+  await page.route("**/api/pi/diagnostics", (route) => route.fulfill({ json: { diagnostics: { model: "anthropic/claude", thinkingLevel: "medium", availableModels: [{ provider: "anthropic", id: "claude" }], availableThinkingLevels: ["low", "medium"] } } }));
+  await openTools(page);
+  await page.getByRole("menuitem", { name: "Session settings" }).click();
+  const reasoning = page.getByRole("dialog").locator(".pi-modal-summary .pi-pill");
+  await expect(reasoning).toHaveText("medium");
+  // The value keeps its pill styling instead of inheriting the uppercase summary label style.
+  expect(await reasoning.evaluate((element) => getComputedStyle(element).textTransform)).toBe("capitalize");
+
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".pi-modal-summary")).toHaveCount(0);
+  await page.waitForTimeout(300);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Pi diagnostics" })).toHaveCount(0);
 });
 
 test("shows readable Pi diagnostics", async ({ page }) => {
