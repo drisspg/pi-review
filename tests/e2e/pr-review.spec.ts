@@ -60,8 +60,6 @@ async function openSideTab(page: Page, tab: "Review" | "Pi" | "Comments") {
 
 async function openReviewForm(page: Page) {
   await openSideTab(page, "Review");
-  const startReview = page.getByRole("button", { name: "Start review" });
-  if (await startReview.count() > 0) await startReview.click();
 }
 
 /** Mock execution while persisting real local artifacts so progress and reload use the server contract. */
@@ -114,6 +112,8 @@ async function mockNativeTerminal(page: Page): Promise<() => Promise<string[]>> 
       readyState = MockTerminalWebSocket.CONNECTING;
       constructor() {
         super();
+        const counted = window as unknown as { __terminalConnections?: number };
+        counted.__terminalConnections = (counted.__terminalConnections ?? 0) + 1;
         Object.assign(window, { __terminalSocket: this });
         window.setTimeout(() => {
           this.readyState = MockTerminalWebSocket.OPEN;
@@ -750,10 +750,13 @@ test("uses a compact files toolbar and collapsible review panel", async ({ page 
   await page.keyboard.press("Escape");
   await expect(page.locator(".review-layout")).not.toHaveClass(/side-focused/);
   await expect(page.locator(".files")).toBeVisible();
-  const emptyReviewSummary = page.locator(".review-summary-empty");
-  await expect(emptyReviewSummary).toBeVisible();
-  await emptyReviewSummary.getByRole("button", { name: "Start review" }).click();
+  // The Review tab is the form itself: no second "Start review" gate, and the actions stay pinned to the bottom with no drafts.
   await expect(page.getByPlaceholder("Overall review body")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start review" })).toHaveCount(0);
+  const actionsBox = await page.locator(".review-summary .review-actions").boundingBox();
+  const sideBox = await side.boundingBox();
+  if (actionsBox == null || sideBox == null) throw new Error("Missing review actions layout");
+  expect(sideBox.y + sideBox.height - (actionsBox.y + actionsBox.height)).toBeLessThan(24);
 
   await page.getByRole("button", { name: "Hide review panel" }).click();
   await expect(page.locator(".side")).toHaveCount(0);
@@ -822,7 +825,8 @@ test("keeps compact Review actions separate on mobile", async ({ page }) => {
 });
 
 test("keeps tablet Review controls reachable through panel scrolling", async ({ page }) => {
-  await page.setViewportSize({ width: 768, height: 600 });
+  // Short enough that the form overflows the panel, so reaching Publish needs the panel to scroll.
+  await page.setViewportSize({ width: 768, height: 520 });
   await openReviewForm(page);
   await page.getByPlaceholder("Overall review body").fill("tablet review");
   const reviewPanel = page.locator(".review-tab-panel");
@@ -865,6 +869,12 @@ test("creates, edits, and removes draft comments", async ({ page }) => {
   await page.getByLabel("Edit draft").first().click();
   await page.locator(".draft-card textarea").first().fill("edited draft");
   await expect(page.locator(".review-summary .draft-card").first()).toContainText("edited draft");
+
+  await page.locator(".inline-thread.draft .draft-card").getByLabel("Done editing").click();
+  // Editing from the side panel opens one editor there, not a second one in the diff.
+  await page.locator(".review-summary .draft-card").first().getByLabel("Edit draft").click();
+  await expect(page.getByRole("textbox", { name: "Edit draft comment" })).toHaveCount(1);
+  await expect(page.locator(".review-summary").getByRole("textbox", { name: "Edit draft comment" })).toBeFocused();
 
   await page.locator(".review-summary .draft-card").first().getByLabel("Remove draft").click();
   await expect(page.locator(".review-summary .draft-card")).toHaveCount(0);
@@ -1147,7 +1157,7 @@ test("discards the active local review from the action menu", async ({ page }) =
   await page.getByRole("button", { name: "More review actions" }).click();
   await page.getByRole("menuitem", { name: "Discard drafts" }).click();
 
-  await expect(page.getByRole("button", { name: "Start review" })).toBeVisible();
+  await expect(page.getByPlaceholder("Overall review body")).toHaveValue("");
   expect(discardRequests).toBe(1);
 });
 
@@ -1163,8 +1173,11 @@ test("clears the review form after submitting", async ({ page }) => {
   await page.getByRole("button", { name: /Publish to GitHub/ }).click();
 
   await expect(page.locator(".side")).toContainText("Review published to GitHub.");
-  await expect(page.getByPlaceholder("Overall review body")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Start review" })).toBeVisible();
+  await expect(page.getByPlaceholder("Overall review body")).toHaveValue("");
+  // Switching tabs keeps the Review tab mounted, so its confirmation survives.
+  await openSideTab(page, "Comments");
+  await openSideTab(page, "Review");
+  await expect(page.locator(".side")).toContainText("Review published to GitHub.");
   expect(submitRequests).toBe(1);
 });
 
@@ -1187,9 +1200,14 @@ test("shows failed review inline draft diagnostics", async ({ page }) => {
   await openSideTab(page, "Review");
   await page.getByRole("button", { name: /Publish to GitHub/ }).click();
 
-  await expect(page.locator(".error")).toContainText("Inline comments in the failed review payload");
-  await expect(page.locator(".error")).toContainText("stale line draft");
-  await expect(page.locator(".error")).toContainText("delete or recreate the listed draft");
+  // The failure shows next to the publish action, not off-screen at the top of the page.
+  const actionError = page.locator(".review-summary .review-action-error");
+  await expect(actionError).toContainText("Inline comments in the failed review payload");
+  await expect(actionError).toContainText("stale line draft");
+  await expect(actionError).toContainText("delete or recreate the listed draft");
+  await expect(actionError).toBeInViewport();
+  await page.getByPlaceholder("Overall review body").fill("retry");
+  await expect(actionError).toHaveCount(0);
   expect(submitPayload?.comments?.[0].draft_id).toBeTruthy();
 });
 
@@ -1406,6 +1424,52 @@ test("opens the native Pi terminal by default and focuses it on demand", async (
   await page.keyboard.type("x");
   await expect.poll(async () => (await terminalMessages()).some((message) => message.includes('"type":"input"') && message.includes('"data":"x"'))).toBe(true);
   await expect.poll(async () => (await terminalMessages()).some((message) => message.includes('"type":"resize"'))).toBe(true);
+});
+
+test("keeps the Pi terminal connected and its panel state across side-panel tab switches", async ({ page }) => {
+  await mockNativeTerminal(page);
+  await openSideTab(page, "Pi");
+  await expect(page.locator(".xterm-rows")).toContainText("Native Pi ready");
+  await openSideTab(page, "Review");
+  await expect(page.getByRole("region", { name: "Pi terminal session" })).toBeHidden();
+  await openSideTab(page, "Comments");
+  await openSideTab(page, "Pi");
+  await expect(page.getByRole("region", { name: "Pi terminal session" })).toBeVisible();
+  await expect(page.locator(".pi-tab-panel .xterm-rows")).toContainText("Native Pi ready");
+  expect(await page.evaluate(() => (window as unknown as { __terminalConnections: number }).__terminalConnections)).toBe(1);
+  // Every side tab heading reads at the same size.
+  const headingSizes = await page.locator(".side-tab-panel > .panel > :is(.review-summary-head, .section-head) h2").evaluateAll((headings) => headings.map((heading) => getComputedStyle(heading).fontSize));
+  expect(headingSizes).toHaveLength(3);
+  expect(new Set(headingSizes).size).toBe(1);
+});
+
+test("leaves Escape to the focused Pi terminal and restores the panel when its review context returns", async ({ page }) => {
+  await mockNativeTerminal(page);
+  await openSideTab(page, "Pi");
+  const layout = page.locator(".review-layout");
+  const session = page.locator(".pi-terminal-session");
+  await session.getByRole("button", { name: "Focus terminal" }).click();
+  await expect(layout).toHaveClass(/side-focused/);
+  await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(layout).toHaveClass(/side-focused/);
+  await session.getByRole("button", { name: "Show review context" }).click();
+  await expect(layout).not.toHaveClass(/side-focused/);
+
+  // A panel the reviewer focused stays focused when the terminal hands the context back.
+  await page.getByRole("button", { name: "Focus review panel" }).click();
+  await session.getByRole("button", { name: "Focus terminal" }).click();
+  await session.getByRole("button", { name: "Show review context" }).click();
+  await expect(layout).toHaveClass(/side-focused/);
+
+  // Escape in an editor stays with the editor; elsewhere it restores the panel.
+  await openSideTab(page, "Review");
+  await page.getByPlaceholder("Overall review body").click();
+  await page.keyboard.press("Escape");
+  await expect(layout).toHaveClass(/side-focused/);
+  await page.locator(".review-summary-head h2").click();
+  await page.keyboard.press("Escape");
+  await expect(layout).not.toHaveClass(/side-focused/);
 });
 
 test("draws the native terminal with WebGL by default and falls back to DOM when the GPU context is lost", async ({ page }) => {

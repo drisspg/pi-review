@@ -837,8 +837,7 @@ kbd {
 
 .panel h1 { font-size: 22px; }
 .panel h2 { font-size: 15px; }
-.side .panel h2 { font-size: 16px; }
-.side .panel h2:first-child { font-size: 20px; }
+.side .panel h2 { font-size: var(--text-lg); }
 
 body:has(.review-page) {
   background: var(--canvas);
@@ -3787,21 +3786,6 @@ button.fold:hover {
   text-decoration: underline;
 }
 
-.review-summary-empty-actions {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 8px;
-}
-
-.review-start-button {
-  min-height: 30px;
-  border-color: var(--success);
-  background: var(--success);
-  color: var(--on-accent);
-  font-size: var(--text-md);
-  font-weight: 600;
-}
-
 .review-compose {
   display: grid;
   gap: 8px;
@@ -4005,7 +3989,8 @@ button.fold:hover {
 .side .review-summary .review-compose,
 .side .review-summary .review-draft-list,
 .side .review-summary .review-no-drafts,
-.side .review-summary .copy-feedback-error {
+.side .review-summary .copy-feedback-error,
+.side .review-summary .review-action-error {
   margin-right: var(--space-3);
   margin-left: var(--space-3);
 }
@@ -4039,8 +4024,18 @@ button.fold:hover {
   overflow-y: auto;
 }
 
+/* Fills the space a draft list would, so the actions stay pinned to the bottom. */
 .side .review-summary .review-no-drafts {
+  flex: 1 1 auto;
   padding: 10px 0;
+}
+
+.review-action-error {
+  flex: 0 0 auto;
+  max-height: 40%;
+  margin-bottom: var(--space-2);
+  overflow-y: auto;
+  white-space: pre-wrap;
 }
 
 .side .review-summary .review-actions {
@@ -4053,13 +4048,6 @@ button.fold:hover {
 
 .side .review-summary .review-submit {
   white-space: nowrap;
-}
-
-.side .review-summary-empty .review-summary-empty-actions {
-  margin-top: auto;
-  padding: 12px;
-  border-top: 1px solid var(--border);
-  background: var(--panel2);
 }
 
 .review-layout.side-focused .comments-tab-panel > .panel {
@@ -6113,7 +6101,6 @@ a.stack-chip:hover {
 }
 
 .side .panel .pi-panel-head h2 {
-  font-size: var(--text-xl);
   font-weight: 600;
 }
 
