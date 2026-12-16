@@ -2790,9 +2790,18 @@ body:has(.review-page) {
   padding: 12px 12px 8px;
 }
 
-.github-thread > .github-comment-timeline {
-  max-height: min(420px, 50vh);
-  overflow-y: auto;
+/* No nested scroll: it hid a thread's newest comments (where mentions land). Long threads fold their middle instead. */
+.github-comment-timeline-more {
+  justify-self: start;
+  margin: 0 0 var(--space-3) calc(var(--comment-avatar-col) + var(--space-2));
+}
+
+.thread-pi-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border-soft);
 }
 
 .github-comment {
@@ -2878,6 +2887,7 @@ body:has(.review-page) {
 
 /* GitHub-style comment timeline: 14px body, slim tinted header, no card-in-card for review events. */
 .github-comment-timeline {
+  --comment-avatar-col: 28px;
   padding: var(--space-2) var(--space-3);
 }
 
@@ -2886,7 +2896,7 @@ body:has(.review-page) {
 }
 
 .github-comment {
-  grid-template-columns: 28px minmax(0, 1fr);
+  grid-template-columns: var(--comment-avatar-col) minmax(0, 1fr);
   gap: var(--space-2);
   padding-bottom: var(--space-3);
 }

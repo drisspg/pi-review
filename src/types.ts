@@ -72,6 +72,7 @@ export type PullIssueComment = {
   body: string;
   html_url: string;
   user?: GitHubUser;
+  created_at?: string;
   updated_at?: string;
 };
 
@@ -254,6 +255,9 @@ export type PullRequestReviewData = {
   reviewSummaries: PullRequestReviewSummary[];
   fileReviews: FileReviewState[];
 };
+
+/** The PR's GitHub discussion alone: review comments (with thread state), conversation, review bodies. */
+export type PullRequestDiscussion = Pick<PullRequestReviewData, "comments" | "issueComments" | "reviewSummaries">;
 
 export type PullRequestReviewResponse = PullRequestReviewData & {
   draftReview: DraftReview | null;

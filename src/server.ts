@@ -52,6 +52,7 @@ import { appendDraftReviewComment, clearDraftReview, currentReviewMemoryDistilla
 import { cleanupPrWorktree, deletePrWorktree, prefetchPrHead, preparePrWorktree, preservePublishedRevisions, repoDirForRef, worktreeDirForRef, withPrWorktree } from "./worktrees.js";
 import { createCheckoutPruneApi } from "./checkout-prune-api.js";
 import { createStackApi } from "./stack-api.js";
+import { createDiscussionApi } from "./discussion-api.js";
 
 // Install persistent handlers before the asynchronous ownership check. Signals during startup
 // are deferred until lifecycle resources exist; repeated signals must not force Node's default exit.
@@ -318,6 +319,7 @@ const checkoutPruneApi = createCheckoutPruneApi({
   deleteCheckout: (url) => prApi.deleteCheckout(url),
   logger,
 });
+const discussionApi = createDiscussionApi({ fetchDiscussion: defaultGitHubClient.fetchDiscussion });
 const stackApi = createStackApi({
   // The stored body is the one this review was opened with; fall back to GitHub for PRs never opened here.
   async readBody(ref) {
@@ -411,6 +413,7 @@ const route = createServerRoute({
   preReviewChat,
   checkoutPruneApi,
   stackApi,
+  discussionApi,
   reviewArchiveApi,
   reviewMemoryApi,
   reviewPromptApi,

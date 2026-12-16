@@ -63,6 +63,12 @@ src/                    Node server (TypeScript, ESM, run via tsx)
                         read-only evidence, runs headless Pi with `--no-tools` + its own system
                         prompt, saves suggestions. Disabled by PI_REVIEW_DISABLE_AUTO_REVIEWS=1 or
                         PI_REVIEW_PRE_REVIEW_ASSESSOR=0; never posts to GitHub
+  discussion-api.ts     The PR's GitHub discussion as agent text (`read_discussion` terminal tool,
+                        `/api/pr/discussion`, fresh `fetchDiscussion`, never the TTL cache): one review
+                        thread by any comment id, or unresolved threads + conversation/review bodies.
+                        Bodies are "> "-quoted (never posing as structure); budgets drop oldest first.
+                        Read-only; a thread's Ask Pi opens a terminal that reads it this way.
+                        Threads are reply chains (`review-threads.ts`), shared with the UI cards
   schematic.ts          Shared JSON graph contract for the overview and review figures.
   analysis-api.ts       Either General or Focus starts one coordinated review for the current HEAD:
                         independent maintainer/investigator passes (`reviewFanout`, default 3 per side

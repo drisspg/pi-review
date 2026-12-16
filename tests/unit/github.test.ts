@@ -8,17 +8,22 @@ const ref: PullRequestRef = { host: "github.com", owner: "pytorch", repo: "pytor
 
 type ExecCall = { command: string; args: string[] };
 
-function fakeRuntime(options: { failMutations?: boolean; gitattributes?: string; landed?: boolean } = {}) {
+function fakeRuntime(options: { failMutations?: boolean; gitattributes?: string; landed?: boolean; commentPages?: unknown[][] } = {}) {
   const execCalls: ExecCall[] = [];
   const writes: Array<{ path: string; data: string }> = [];
   const removals: string[] = [];
-  return {
-    execCalls,
-    writes,
-    removals,
-    runtime: {
-      async execFile(command: string, args: string[]) {
+  const runtime = {
+      async execFile(command: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
         execCalls.push({ command, args });
+        // A paginated list call is `api --paginate --slurp <path>?per_page=100`, answered as an array of pages.
+        if (args[0] === "api" && args.includes("--slurp")) {
+          const path = args.find((arg, index) => index > 0 && !arg.startsWith("--"))!;
+          assert.match(path, /[?&]per_page=100$/, "every list asks for full pages");
+          const listKey = path.replace(/[?&]per_page=100$/, "");
+          if (listKey === "/repos/pytorch/pytorch/pulls/185924/comments" && options.commentPages) return { stdout: JSON.stringify(options.commentPages), stderr: "" };
+          const page = await runtime.execFile(command, ["api", listKey]);
+          return { stdout: `[${page.stdout}]`, stderr: "" };
+        }
         const key = args[1];
         if (args[0] === "api" && args.includes("--input")) {
           if (options.failMutations) throw new Error("mutation failed");
@@ -53,8 +58,8 @@ function fakeRuntime(options: { failMutations?: boolean; gitattributes?: string;
       async writeFile(path: string, data: string) {
         writes.push({ path, data });
       },
-    },
   };
+  return { execCalls, writes, removals, runtime };
 }
 
 test("GitHub client fetches and combines PR review data", async () => {
@@ -73,6 +78,35 @@ test("GitHub client fetches and combines PR review data", async () => {
   // Derived from the viewer's own latest submitted review, not bob's newer one.
   assert.equal(data.pr.lastReviewedHeadSha, "bbb2222");
   assert.equal(data.pr.lastReviewEvent, "APPROVE");
+});
+
+test("GitHub client reads every page of review comments, so later replies and mentions are not dropped", async () => {
+  const comment = (id: number, reply?: number) => ({ id, path: "torch/a.py", line: 7, side: "RIGHT", body: `c${id}`, html_url: "comment", ...(reply ? { in_reply_to_id: reply } : {}) });
+  const firstPage = Array.from({ length: 100 }, (_, index) => comment(1000 + index));
+  const { runtime } = fakeRuntime({ commentPages: [firstPage, [comment(2000, 1000), comment(2001, 1000)]] });
+  const data = await createGitHubClient(runtime).fetchPullRequestReviewData(ref);
+  assert.equal(data.comments.length, 102);
+  assert.deepEqual(data.comments.filter((item) => item.in_reply_to_id === 1000).map((item) => item.id), [2000, 2001]);
+});
+
+test("GitHub client reads every page of thread states, and a reply missing from them takes its thread's state", async () => {
+  const comment = (id: number, reply?: number) => ({ id, path: "torch/a.py", line: 7, side: "RIGHT", body: `c${id}`, html_url: "comment", ...(reply ? { in_reply_to_id: reply } : {}) });
+  const { runtime } = fakeRuntime({ commentPages: [[comment(1), comment(2), comment(3, 2)]] });
+  const execFile = runtime.execFile;
+  const cursors: Array<string | null> = [];
+  runtime.execFile = async (command: string, args: string[], options?: unknown) => {
+    if (args[1] === "graphql" && args.some((arg) => String(arg).includes("reviewThreads"))) {
+      const after = args.find((arg) => String(arg).startsWith("after="))?.slice("after=".length) ?? null;
+      cursors.push(after);
+      // Page 1 holds thread 1; page 2 holds thread 2 but, as past a thread's first 100 comments, not reply 3.
+      const threads = after == null ? { nodes: [{ id: "t1", isResolved: false, comments: { nodes: [{ databaseId: 1 }] } }], pageInfo: { hasNextPage: true, endCursor: "c1" } } : { nodes: [{ id: "t2", isResolved: true, comments: { nodes: [{ databaseId: 2 }] } }], pageInfo: { hasNextPage: false, endCursor: null } };
+      return { stdout: JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: threads } } } }), stderr: "" };
+    }
+    return execFile(command, args, options as never);
+  };
+  const { comments } = await createGitHubClient(runtime).fetchDiscussion(ref);
+  assert.deepEqual(cursors, [null, "c1"]);
+  assert.deepEqual(comments.map((item) => [item.id, item.thread_id, item.thread_resolved]), [[1, "t1", false], [2, "t2", true], [3, "t2", true]]);
 });
 
 test("GitHub client recognizes bot-landed pull requests from their merged label", async () => {

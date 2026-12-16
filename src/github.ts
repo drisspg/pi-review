@@ -8,11 +8,12 @@ import { fileFingerprint } from "./file-fingerprint.js";
 import { markGeneratedPullFiles, parseGitattributes, type GitattributesRule } from "./gitattributes.js";
 import { logger } from "./logger.js";
 import { prKey } from "./pr.js";
+import { groupReplyThreads } from "./review-threads.js";
 import type { GithubReview } from "./activity-api.js";
 import type { PrunePrState } from "./checkout-prune-api.js";
 import type { StackMemberState } from "./stack-api.js";
 import type { InboxSubjectRef } from "./inbox-api.js";
-import type { CheckRollupState, CommitChecks, GitHubDraftComment, GitHubNotification, InboxLatestActivity, GitHubDraftCommentInput, GitHubPendingReview, GitHubPendingReviewLookup, InboxSubjectKind, InboxSubjectSnapshot, PullFile, PullIssueComment, PullRequest, PullRequestRef, PullRequestReviewData, PullRequestReviewDecision, PullRequestReviewSummary, PullReviewComment, PytorchEvidenceComment, PytorchIssueSnapshot, PytorchPreReviewEvidence, PytorchPullSnapshot, PytorchSearchResult, StoredPullRequest, ViewerPullRequest, ViewerPullRequestScope } from "./types.js";
+import type { CheckRollupState, CommitChecks, GitHubDraftComment, GitHubNotification, InboxLatestActivity, GitHubDraftCommentInput, GitHubPendingReview, GitHubPendingReviewLookup, InboxSubjectKind, InboxSubjectSnapshot, PullFile, PullIssueComment, PullRequest, PullRequestDiscussion, PullRequestRef, PullRequestReviewData, PullRequestReviewDecision, PullRequestReviewSummary, PullReviewComment, PytorchEvidenceComment, PytorchIssueSnapshot, PytorchPreReviewEvidence, PytorchPullSnapshot, PytorchSearchResult, StoredPullRequest, ViewerPullRequest, ViewerPullRequestScope } from "./types.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -29,6 +30,7 @@ export type GitHubRuntime = {
 
 export type GitHubClient = {
   fetchPullRequestReviewData: (ref: PullRequestRef) => Promise<PullRequestReviewData>;
+  fetchDiscussion: (ref: PullRequestRef) => Promise<PullRequestDiscussion>;
   compareCommits: (ref: PullRequestRef, baseSha: string, headSha: string) => Promise<{ files: PullFile[]; totalCommits: number }>;
   fetchCommitChecks: (ref: PullRequestRef, sha: string) => Promise<CommitChecks>;
   fetchFileText: (ref: PullRequestRef, path: string, sha: string) => Promise<string>;
@@ -88,7 +90,7 @@ function isServerError(error: unknown): boolean {
   return /HTTP 50[0-9]\b/.test(text);
 }
 
-type ReviewThreadGraphql = { data?: { repository?: { pullRequest?: { reviewThreads?: { nodes?: Array<{ id: string; isResolved: boolean; comments?: { nodes?: Array<{ databaseId: number | null }> } }> } } } } };
+type ReviewThreadGraphql = { data?: { repository?: { pullRequest?: { reviewThreads?: { nodes?: Array<{ id: string; isResolved: boolean; comments?: { nodes?: Array<{ databaseId: number | null }> } }>; pageInfo?: { hasNextPage?: boolean; endCursor?: string | null } } } } } };
 type ReviewDecisionGraphql = { data?: { repository?: { pullRequest?: { reviewDecision?: PullRequestReviewDecision } } } };
 type GraphqlResponse<T> = { data?: T; errors?: Array<{ message?: string }> };
 type NotificationRest = { id?: string; reason?: string; unread?: boolean; updated_at?: string; subject?: { title?: string; url?: string | null; latest_comment_url?: string | null; type?: string }; repository?: { full_name?: string } };
@@ -429,46 +431,74 @@ export function createGitHubClient(runtime: GitHubRuntime = defaultRuntime): Git
     }
   }
 
+  /** Resolved state per comment id, every page of threads (a PR can have more than 100). Best effort: a failed page keeps the states read so far. */
   async function fetchReviewThreadStates(ref: PullRequestRef): Promise<Map<number, { thread_id: string; thread_resolved: boolean }>> {
     if (ref.host !== "github.com") return new Map();
-    const query = `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes { id isResolved comments(first: 100) { nodes { databaseId } } } } } } }`;
+    type Connection = NonNullable<NonNullable<NonNullable<ReviewThreadGraphql["data"]>["repository"]>["pullRequest"]>["reviewThreads"];
+    const query = `query($owner: String!, $repo: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { reviewThreads(first: 100, after: $after) { nodes { id isResolved comments(first: 100) { nodes { databaseId } } } pageInfo { hasNextPage endCursor } } } } }`;
     const startedAt = performance.now();
     logger.info("github", "fetch review thread states start", { ref });
-    let stdout = "";
-    try {
-      ({ stdout } = await runtime.execFile("gh", ["api", "graphql", "-f", `query=${query}`, "-F", `owner=${ref.owner}`, "-F", `repo=${ref.repo}`, "-F", `number=${ref.number}`], { maxBuffer: 50 * 1024 * 1024 }));
-    } catch (error) {
-      logger.warn("github", "fetch review thread states failed", { ref, error: error instanceof Error ? error.message : String(error) });
-      return new Map();
-    }
-    const data = JSON.parse(stdout) as ReviewThreadGraphql;
     const states = new Map<number, { thread_id: string; thread_resolved: boolean }>();
-    for (const thread of data.data?.repository?.pullRequest?.reviewThreads?.nodes ?? []) {
-      for (const comment of thread.comments?.nodes ?? []) {
-        if (comment.databaseId != null) states.set(comment.databaseId, { thread_id: thread.id, thread_resolved: thread.isResolved });
+    let threads = 0;
+    let after: string | null = null;
+    // Bounded: 20 pages is 2000 threads.
+    for (let page = 0; page < 20; page += 1) {
+      let connection: Connection;
+      try {
+        const data: { repository?: { pullRequest?: { reviewThreads?: Connection } } } = await ghGraphql(query, { owner: ref.owner, repo: ref.repo, number: ref.number, ...(after == null ? {} : { after }) }, "fetch review thread states");
+        connection = data.repository?.pullRequest?.reviewThreads;
+      } catch (error) {
+        logger.warn("github", "fetch review thread states failed", { ref, page, error: error instanceof Error ? error.message : String(error) });
+        break;
       }
+      for (const thread of connection?.nodes ?? []) {
+        threads += 1;
+        for (const comment of thread.comments?.nodes ?? []) {
+          if (comment.databaseId != null) states.set(comment.databaseId, { thread_id: thread.id, thread_resolved: thread.isResolved });
+        }
+      }
+      if (connection?.pageInfo?.hasNextPage !== true || typeof connection.pageInfo.endCursor !== "string") break;
+      after = connection.pageInfo.endCursor;
     }
-    logger.info("github", "fetch review thread states complete", { ref, ms: Math.round(performance.now() - startedAt), threads: data.data?.repository?.pullRequest?.reviewThreads?.nodes?.length ?? 0, comments: states.size });
+    logger.info("github", "fetch review thread states complete", { ref, ms: Math.round(performance.now() - startedAt), threads, comments: states.size });
     return states;
+  }
+
+  /** Review comments with their thread's state; a reply missing from the state query (past a thread's first 100) takes its thread's. */
+  async function fetchReviewComments(ref: PullRequestRef): Promise<PullReviewComment[]> {
+    const [rawComments, threadStates] = await Promise.all([ghApiList<PullReviewComment>(`${apiBase(ref)}/comments`), fetchReviewThreadStates(ref)]);
+    return groupReplyThreads(rawComments).flatMap((thread) => {
+      const state = thread.map((comment) => threadStates.get(comment.id)).find((candidate) => candidate != null);
+      return thread.map((comment) => ({ ...comment, ...(threadStates.get(comment.id) ?? state) }));
+    });
+  }
+
+  /** Just the PR's discussion (no files, patches, or PR metadata), always fresh: what an agent reads to answer about a thread. */
+  async function fetchDiscussion(ref: PullRequestRef): Promise<PullRequestDiscussion> {
+    const [comments, issueComments, reviewSummaries] = await Promise.all([
+      fetchReviewComments(ref),
+      ghApiList<PullIssueComment>(`/repos/${ref.owner}/${ref.repo}/issues/${ref.number}/comments`),
+      ghApiList<PullRequestReviewSummary>(`${apiBase(ref)}/reviews`),
+    ]);
+    // A pending review is the viewer's private draft, not discussion.
+    return { comments, issueComments, reviewSummaries: reviewSummaries.filter((review) => review.state !== "PENDING" && review.body.trim().length > 0) };
   }
 
   async function fetchPullRequestReviewData(ref: PullRequestRef): Promise<PullRequestReviewData> {
     logger.info("github", "fetch PR review data", { ref });
     // The base repo's refs/pull/N/head names the head commit (forks included), so the lookup need
     // not wait for the PR call to learn the head SHA.
-    const [rawPr, rawFiles, rawComments, issueComments, rawReviewSummaries, threadStates, reviewDecision, gitattributes, viewer] = await Promise.all([
+    const [rawPr, rawFiles, comments, issueComments, rawReviewSummaries, reviewDecision, gitattributes, viewer] = await Promise.all([
       ghApi<PullRequest>(apiBase(ref)),
-      ghApi<PullFile[]>(`${apiBase(ref)}/files`),
-      ghApi<PullReviewComment[]>(`${apiBase(ref)}/comments`),
-      ghApi<PullIssueComment[]>(`/repos/${ref.owner}/${ref.repo}/issues/${ref.number}/comments`),
-      ghApi<PullRequestReviewSummary[]>(`${apiBase(ref)}/reviews`),
-      fetchReviewThreadStates(ref),
+      ghApiList<PullFile>(`${apiBase(ref)}/files`),
+      fetchReviewComments(ref),
+      ghApiList<PullIssueComment>(`/repos/${ref.owner}/${ref.repo}/issues/${ref.number}/comments`),
+      ghApiList<PullRequestReviewSummary>(`${apiBase(ref)}/reviews`),
       fetchReviewDecision(ref),
       fetchRootGitattributes(ref, `refs/pull/${ref.number}/head`),
       fetchViewerLogin(),
     ]);
     const files = markGeneratedPullFiles(rawFiles, gitattributes);
-    const comments = rawComments.map((comment) => ({ ...comment, ...threadStates.get(comment.id) }));
     const reviewSummaries = rawReviewSummaries.filter((review) => review.body.trim().length > 0);
     const pr = toStoredPullRequest(ref, rawPr, files, comments, issueComments, reviewSummaries, reviewDecision, runtime.now(), latestViewerReview(rawReviewSummaries, viewer));
     logger.info("github", "fetched PR review data", { key: pr.key, title: pr.title, files: files.length, reviewComments: comments.length, issueComments: issueComments.length, reviewSummaries: reviewSummaries.length });
@@ -631,6 +661,12 @@ export function createGitHubClient(runtime: GitHubRuntime = defaultRuntime): Git
     const pages = await ghApiArgs<unknown>(["--paginate", "--slurp", "notifications?per_page=100"]);
     const raw = (Array.isArray(pages) ? pages : []).flatMap((page) => (Array.isArray(page) ? page : [page])) as NotificationRest[];
     return raw.map(toNotification).filter((notification): notification is GitHubNotification => notification != null);
+  }
+
+  /** Every page of a REST list (GitHub returns 30 items per page by default, silently). */
+  async function ghApiList<T>(path: string): Promise<T[]> {
+    const pages = await ghApiArgs<T[][] | null>(["--paginate", "--slurp", `${path}${path.includes("?") ? "&" : "?"}per_page=100`]);
+    return (pages ?? []).flat();
   }
 
   async function ghApiArgs<T>(args: string[]): Promise<T> {
@@ -815,7 +851,8 @@ export function createGitHubClient(runtime: GitHubRuntime = defaultRuntime): Git
     };
     const comment = (node: CommentNode, max: number): PytorchEvidenceComment => ({ author: node.author?.login ?? null, at: node.submittedAt ?? node.createdAt ?? "", body: trim(node.body, max), ...(node.state == null ? {} : { state: node.state }) });
     const author = pr.author?.login ?? null;
-    // Diff text comes from the files API; no checkout is involved in pre-review.
+    // Diff text comes from the files API; no checkout is involved in pre-review. One page (100 files)
+    // on purpose: this is bounded prompt evidence for a triage verdict, not the review diff.
     const files = await ghApi<PullFile[]>(`${apiBase(ref)}/files?per_page=100`);
     let authorPermission: string | null = null;
     if (author != null) {
@@ -929,7 +966,7 @@ export function createGitHubClient(runtime: GitHubRuntime = defaultRuntime): Git
     await ghGraphql(`mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { isDraft } } }`, { id }, "convert PR to draft");
   }
 
-  return { fetchPullRequestReviewData, compareCommits, fetchCommitChecks, fetchFileText, fetchPendingPullRequestReview, createPendingPullRequestReview, addPendingPullRequestReviewThread, submitPullRequestReview, replyToReviewComment, addIssueComment, editReviewComment, editIssueComment, editReviewSummary, setReviewThreadResolved, fetchViewerLogin, fetchNotifications, fetchSubjectSnapshots, fetchViewerPullRequests, fetchLatestActivity, markNotificationDone, unsubscribeNotification, searchWorkflowPullRequests, searchWorkflowIssues, fetchWorkflowPullRequest, listModuleLabels, addReaction, addLabels, closeIssue, convertPullRequestToDraft, fetchPreReviewEvidence, fetchViewerReviewContributions, fetchPullRequestStates, commitExists, fetchStackMembers, fetchPullRequestBody };
+  return { fetchPullRequestReviewData, fetchDiscussion, compareCommits, fetchCommitChecks, fetchFileText, fetchPendingPullRequestReview, createPendingPullRequestReview, addPendingPullRequestReviewThread, submitPullRequestReview, replyToReviewComment, addIssueComment, editReviewComment, editIssueComment, editReviewSummary, setReviewThreadResolved, fetchViewerLogin, fetchNotifications, fetchSubjectSnapshots, fetchViewerPullRequests, fetchLatestActivity, markNotificationDone, unsubscribeNotification, searchWorkflowPullRequests, searchWorkflowIssues, fetchWorkflowPullRequest, listModuleLabels, addReaction, addLabels, closeIssue, convertPullRequestToDraft, fetchPreReviewEvidence, fetchViewerReviewContributions, fetchPullRequestStates, commitExists, fetchStackMembers, fetchPullRequestBody };
 }
 
 const defaultClient = createGitHubClient();

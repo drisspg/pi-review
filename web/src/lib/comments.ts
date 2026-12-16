@@ -1,5 +1,6 @@
 import type { DraftComment, FocusArea, PullReviewComment, Target, Thread } from "../types";
 
+import { groupReplyThreads } from "../../../src/review-threads";
 import { parsePatchRows } from "./diff";
 
 /** A finding may span multiple hunks or unchanged lines outside the GitHub patch. */
@@ -39,20 +40,19 @@ export function commentTarget(comment: PullReviewComment): Target {
   return { path: comment.path, startLine: comment.start_line ?? comment.line ?? comment.original_line ?? null, line: comment.line ?? comment.original_line ?? null, side: comment.side ?? comment.original_side ?? "RIGHT", hunk: "" };
 }
 
+/**
+ * Long threads show the opening comment and the newest three, like GitHub; the middle folds behind
+ * one button. Folding a single comment would save nothing, so fewer than two never fold.
+ */
+export function foldTimeline<T>(comments: readonly T[], expanded: boolean): { head: T[]; hidden: number; tail: T[] } {
+  const hidden = comments.length - 4;
+  if (expanded || hidden < 2) return { head: [...comments], hidden: 0, tail: [] };
+  return { head: comments.slice(0, 1), hidden, tail: comments.slice(-3) };
+}
+
+/** One card per GitHub thread (reply chain), never merging separate threads that share a line. */
 export function groupReviewComments(comments: PullReviewComment[]): PullReviewComment[][] {
-  const byId = new Map(comments.map((comment) => [comment.id, comment]));
-  const rootForComment = (comment: PullReviewComment): PullReviewComment => {
-    let root = comment;
-    while (root.in_reply_to_id != null && byId.has(root.in_reply_to_id)) root = byId.get(root.in_reply_to_id)!;
-    return root;
-  };
-  const groups = new Map<string, PullReviewComment[]>();
-  for (const comment of comments) {
-    const root = rootForComment(comment);
-    const key = targetKey(commentTarget(root));
-    groups.set(key, [...(groups.get(key) ?? []), comment]);
-  }
-  return [...groups.values()].map((thread) => thread.sort((a, b) => a.id - b.id));
+  return groupReplyThreads(comments);
 }
 
 export function buildDiffAnnotationIndex(comments: PullReviewComment[], drafts: DraftComment[], threads: Record<string, Thread>, focusAreas: FocusArea[]): DiffAnnotationIndex {

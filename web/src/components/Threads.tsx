@@ -5,7 +5,7 @@ import { Flash, TextInput } from "@primer/react";
 import { api, errorMessage } from "../api";
 import { Button } from "./Button";
 import { relativeTime } from "../lib/pr";
-import { commentTarget, commentThreadDomId, groupReviewComments, targetLabel } from "../lib/comments";
+import { commentTarget, commentThreadDomId, foldTimeline, groupReviewComments, targetLabel } from "../lib/comments";
 import type { PullIssueComment, PullRequestReviewSummary, PullReviewComment } from "../types";
 import { MarkdownText } from "./Markdown";
 import { MarkdownEditor } from "./MarkdownEditor";
@@ -85,17 +85,26 @@ function reviewerOptions(comments: GitHubComment[]): string[] {
   return [...reviewers].sort((a, b) => a.localeCompare(b));
 }
 
-export function ExistingReviewThread({ comments, prUrl, refreshGithubActivity, collapseSignal, collapseComments }: { comments: PullReviewComment[]; prUrl: string; refreshGithubActivity: () => Promise<void>; collapseSignal: number; collapseComments: boolean }) {
+/** `askPi` renders an inline Pi terminal for the thread; the card owns opening and closing it. */
+export function ExistingReviewThread({ comments, prUrl, refreshGithubActivity, collapseSignal, collapseComments, askPi }: { comments: PullReviewComment[]; prUrl: string; refreshGithubActivity: () => Promise<void>; collapseSignal: number; collapseComments: boolean; askPi?: (comments: PullReviewComment[], close: () => void) => React.ReactNode }) {
   const target = commentTarget(comments[0]);
   const status = resolvedLabel(comments);
   const locationState = comments[0].line == null && comments[0].original_line != null ? " · Outdated" : "";
-  return <GitHubThreadCard id={commentThreadDomId(target)} className="inline-thread existing" title="GitHub thread" subtitle={`${targetLabel(target)} · ${commentCountLabel(comments.length)}${locationState}`} status={status} href={comments[0].html_url} comments={comments} commentKind="review" prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={collapseComments} reply={<ThreadReplyBox prUrl={prUrl} kind="review" commentId={comments[0].id} refreshGithubActivity={refreshGithubActivity} />} />;
+  return <GitHubThreadCard id={commentThreadDomId(target)} className="inline-thread existing" title="GitHub thread" subtitle={`${targetLabel(target)} · ${commentCountLabel(comments.length)}${locationState}`} status={status} href={comments[0].html_url} comments={comments} commentKind="review" prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={collapseComments} reply={<ThreadReplyBox prUrl={prUrl} kind="review" commentId={comments[0].id} refreshGithubActivity={refreshGithubActivity} />} askPi={askPi == null ? undefined : (close) => askPi(comments, close)} />;
 }
+
 
 function ReviewCommentTimeline({ comments, commentKind, prUrl, refreshGithubActivity }: { comments: GitHubComment[]; commentKind: CommentKind; prUrl: string; refreshGithubActivity: () => Promise<void> }) {
   // A review summary's card head already names the reviewer and verdict; a second header inside would repeat it.
   const headless = commentKind === "review-summary";
-  return <div className={`github-comment-timeline${headless ? " headless" : ""}`}>{comments.map((comment) => <GitHubCommentView key={comment.id} comment={comment} commentKind={commentKind} prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} headless={headless} />)}</div>;
+  const [expanded, setExpanded] = useState(false);
+  const { head, hidden, tail } = foldTimeline(comments, expanded);
+  const view = (comment: GitHubComment) => <GitHubCommentView key={comment.id} comment={comment} commentKind={commentKind} prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} headless={headless} />;
+  return <div className={`github-comment-timeline${headless ? " headless" : ""}`}>
+    {head.map(view)}
+    {hidden > 0 && <Button variant="muted" className="small-muted-button github-comment-timeline-more" onClick={() => setExpanded(true)}>Show {hidden} earlier comments</Button>}
+    {tail.map(view)}
+  </div>;
 }
 
 function CommentEditor({ body, submitting, error, onChange, onCancel, onSave }: { body: string; submitting: boolean; error: string | null; onChange: (body: string) => void; onCancel: () => void; onSave: () => void }) {
@@ -158,7 +167,8 @@ function GitHubCommentView({ comment, commentKind, prUrl, refreshGithubActivity,
   </div>;
 }
 
-function GitHubThreadCard({ id, className = "comment", title, subtitle, status, href, comments, commentKind, prUrl, refreshGithubActivity, reply, collapseSignal, collapseComments, onJump }: { id?: string; className?: string; title: string; subtitle: string; status?: string | null; href: string; comments: GitHubComment[]; commentKind: CommentKind; prUrl: string; refreshGithubActivity: () => Promise<void>; reply?: React.ReactNode; collapseSignal: number; collapseComments: boolean; onJump?: () => void }) {
+function GitHubThreadCard({ id, className = "comment", title, subtitle, status, href, comments, commentKind, prUrl, refreshGithubActivity, reply, collapseSignal, collapseComments, onJump, askPi }: { id?: string; className?: string; title: string; subtitle: string; status?: string | null; href: string; comments: GitHubComment[]; commentKind: CommentKind; prUrl: string; refreshGithubActivity: () => Promise<void>; reply?: React.ReactNode; collapseSignal: number; collapseComments: boolean; onJump?: () => void; askPi?: (close: () => void) => React.ReactNode }) {
+  const [asking, setAsking] = useState(false);
   // Resolved threads start compact: they are settled context, not active conversation.
   const threadId = commentKind === "review" ? (comments as PullReviewComment[]).find((comment) => comment.thread_id)?.thread_id : undefined;
   const [resolvedOverride, setResolvedOverride] = useState<boolean | null>(null);
@@ -202,12 +212,14 @@ function GitHubThreadCard({ id, className = "comment", title, subtitle, status, 
         <div className={titleAction != null ? "thread-title-link" : undefined} {...titleActionProps}><strong>{title}</strong><span>{subtitle}</span>{displayStatus != null && <span className={`thread-status ${displayStatus.toLowerCase().replace(/\s+/g, "-")}`}>{displayStatus}</span>}</div>
       </div>
       <div className="actions">
+        {askPi != null && <Button variant="muted" className="small-muted-button thread-ask-pi" aria-expanded={asking} aria-label={asking ? "Hide Pi terminal" : "Ask Pi about this thread"} title="Open a Pi terminal that has read this thread" onClick={(event) => { event.stopPropagation(); setAsking(!asking); if (!asking) setCollapsed(false); }}>{asking ? "Hide Pi" : "Ask Pi"}</Button>}
         {threadId != null && <Button variant="muted" className="small-muted-button" disabled={resolving} title={resolved ? "Reopen this thread on GitHub" : "Resolve this thread on GitHub"} onClick={() => void changeResolution()}>{resolving ? "Saving…" : resolved ? "Reopen" : "Resolve"}</Button>}
         <a href={href} target="_blank" rel="noreferrer" className="thread-github-link" aria-label="Open thread on GitHub" title="Open thread on GitHub" onClick={(event) => event.stopPropagation()}><LinkExternalIcon size={14} /></a>
       </div>
     </div>
     {resolveError != null && <Flash variant="danger" role="alert">{resolveError}</Flash>}
     {!collapsed && body}
+    {asking && !collapsed && askPi?.(() => setAsking(false))}
   </div>;
 }
 

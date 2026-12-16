@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildDiffAnnotationIndex, diffAnnotationTargetKey, focusCommentAnchor } from "../../web/src/lib/comments.js";
+import { buildDiffAnnotationIndex, diffAnnotationTargetKey, focusCommentAnchor, foldTimeline } from "../../web/src/lib/comments.js";
 import type { DraftComment, FocusArea, PullReviewComment, Thread } from "../../web/src/types.js";
 
 const lineKey = (line: number) => diffAnnotationTargetKey({ path: "src/a.ts", side: "RIGHT", line });
@@ -43,4 +43,19 @@ test("diff annotation index excludes collapsed thread ranges", () => {
 
   assert.equal(index.threadsByTarget.get(lineKey(11)), thread);
   assert.equal(index.openThreadRangeTargets.size, 0);
+});
+
+test("two GitHub threads on one line stay separate cards", () => {
+  const index = buildDiffAnnotationIndex([reviewComment({ id: 1 }), reviewComment({ id: 2 }), reviewComment({ id: 3, in_reply_to_id: 1 })], [], {}, []);
+  assert.deepEqual(index.commentThreadsByTarget.get(lineKey(10))?.map((thread) => thread.map((comment) => comment.id)), [[1, 3], [2]]);
+});
+
+test("long timelines fold their middle, and the button count matches what is hidden", () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
+  for (const n of [1, 4, 5]) assert.deepEqual(foldTimeline(ids(n), false), { head: ids(n), hidden: 0, tail: [] }, `${n} comments never fold`);
+  assert.deepEqual(foldTimeline(ids(6), false), { head: [1], hidden: 2, tail: [4, 5, 6] });
+  const folded = foldTimeline(ids(9), false);
+  assert.equal(folded.head.length + folded.hidden + folded.tail.length, 9);
+  assert.deepEqual(folded.tail, [7, 8, 9], "the newest comments, where mentions land, stay visible");
+  assert.deepEqual(foldTimeline(ids(9), true).head, ids(9));
 });
