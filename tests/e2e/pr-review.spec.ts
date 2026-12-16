@@ -1544,11 +1544,11 @@ test("resizes and expands a line terminal without reconnecting its session", asy
   await expect.poll(async () => Math.round((await thread.boundingBox())!.width)).toBe(1568);
   await expect.poll(async () => Math.round((await thread.boundingBox())!.height)).toBe(968);
   await expect.poll(async () => (await messages()).filter((message) => JSON.parse(message).type === "resize").length).toBeGreaterThan(resizeCount);
-  await expect(thread.getByRole("button", { name: "Restore line review" })).toBeVisible();
+  await expect(thread.getByRole("button", { name: "Expand line review", pressed: true })).toBeVisible();
   await thread.getByRole("textbox", { name: "Terminal input" }).focus();
   await page.keyboard.press("Escape");
   await expect(thread).toHaveClass(/line-review-expanded/); // Pi retains its own Escape handling.
-  await thread.getByRole("button", { name: "Restore line review" }).focus();
+  await thread.getByRole("button", { name: "Expand line review", pressed: true }).focus();
   await page.keyboard.press("Escape");
   await expect(thread).not.toHaveClass(/line-review-expanded/);
   await expect.poll(async () => Math.round((await thread.boundingBox())!.width)).toBe(Math.round(resized!.width));
@@ -1861,6 +1861,26 @@ test("runs a separate focus areas review and opens native focus terminals", asyn
   await expect(focusArea.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
   await expect(focusArea.getByRole("button", { name: "Use chat" })).toHaveCount(0);
   await expect(focusArea.getByPlaceholder("Write a draft comment or ask Pi about this focus area")).toHaveCount(0);
+  // Maximize lifts the same terminal over the page (no reconnect) and restores it in place.
+  await focusArea.locator(".pi-native-terminal-surface").evaluate((element) => { (window as unknown as { __focusTerminal: Element }).__focusTerminal = element; });
+  const slotHeight = await focusArea.locator(".inline-pi-slot").evaluate((element) => element.getBoundingClientRect().height);
+  await focusArea.getByRole("button", { name: "Maximize Pi terminal" }).click();
+  const maximized = page.locator(".inline-pi.pi-maximized");
+  await expect(maximized).toBeVisible();
+  const viewport = page.viewportSize()!;
+  const box = (await maximized.boundingBox())!;
+  expect(box.width).toBeGreaterThan(viewport.width * 0.9);
+  expect(box.height).toBeGreaterThan(viewport.height * 0.9);
+  expect(await focusArea.locator(".inline-pi-slot").evaluate((element) => element.getBoundingClientRect().height)).toBeCloseTo(slotHeight, 0);
+  await expect(maximized).toContainText(`Pi · `);
+  // Escape stays with Pi while the terminal has focus; outside it, Escape restores.
+  await maximized.getByRole("textbox", { name: "Terminal input" }).focus();
+  await page.keyboard.press("Escape");
+  await expect(maximized).toBeVisible();
+  await maximized.getByRole("button", { name: "Maximize Pi terminal" }).focus();
+  await page.keyboard.press("Escape");
+  await expect(maximized).toHaveCount(0);
+  expect(await focusArea.locator(".pi-native-terminal-surface").evaluate((element) => element === (window as unknown as { __focusTerminal: Element }).__focusTerminal)).toBe(true);
 
   await expect(page.locator(".ai-review .focus-area-links")).toHaveCount(0);
   await expect(row).toHaveClass(/focus-highlight-active/);

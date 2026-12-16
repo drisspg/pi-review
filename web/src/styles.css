@@ -2796,13 +2796,6 @@ body:has(.review-page) {
   margin: 0 0 var(--space-3) calc(var(--comment-avatar-col) + var(--space-2));
 }
 
-.thread-pi-foot {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-top: 1px solid var(--border-soft);
-}
 
 .github-comment {
   position: relative;
@@ -6844,7 +6837,8 @@ button.focus-area-collapsed {
   border-bottom: 1px solid var(--border-soft);
 }
 
-.inline-thread.terminal-open > .pi-native-terminal.compact {
+.inline-thread.terminal-open > .pi-native-terminal.compact,
+.inline-thread.terminal-open > .inline-pi-slot .pi-native-terminal.compact {
   background: var(--terminal-surface);
   border-top: 0;
   padding: var(--space-1) var(--space-1) 0 var(--space-3);
@@ -6890,10 +6884,19 @@ button.focus-area-collapsed {
   min-height: 160px;
 }
 
-.local-thread.terminal-open.line-review-expanded {
+/* useMaximizeInPlace: the element itself goes fixed over the page; its slot keeps the height. */
+.pi-maximized {
   position: fixed;
   inset: var(--space-4);
   z-index: 120;
+  box-shadow: var(--shadow-modal);
+}
+
+body:has(.pi-maximized) {
+  overflow: hidden;
+}
+
+.local-thread.terminal-open.line-review-expanded {
   /* Override the inline dimensions written by the native resize handle; restore keeps them. */
   width: auto !important;
   height: auto !important;
@@ -6902,12 +6905,68 @@ button.focus-area-collapsed {
   max-height: none;
   margin: 0;
   resize: none;
-  box-shadow: var(--shadow-modal);
 }
 
-body:has(.line-review-expanded) {
+/* Card terminals: a slim title/actions bar over the terminal; maximized, the same element goes fixed. */
+.inline-pi {
+  display: flex;
+  flex-direction: column;
+  background: var(--terminal-surface);
+}
+
+.inline-pi-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: var(--control-h-sm);
+  padding: 0 var(--space-1) 0 var(--space-3);
+  border-top: 1px solid var(--border-soft);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.inline-pi-title {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inline-pi-bar > .actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.inline-pi > .pi-native-terminal.compact {
+  border-top: 0;
+}
+
+.inline-pi-notice {
+  margin: var(--space-2) var(--space-3);
+}
+
+.inline-pi.pi-maximized {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
   overflow: hidden;
 }
+
+.inline-pi.pi-maximized > .inline-pi-bar {
+  border-top: 0;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.inline-pi.pi-maximized > .pi-native-terminal.compact {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+
 
 .pi-native-terminal-surface {
   width: 100%;

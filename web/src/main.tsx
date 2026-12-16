@@ -75,10 +75,62 @@ function terminalSessionId(prefix: string, value: string): string {
   return `${prefix}-${(hash >>> 0).toString(36)}`;
 }
 
-function InlinePiTerminal({ session, context, target }: { session: string; context: string; target?: PiTerminalTarget }) {
+/**
+ * Lifts an element over the page in place: the same element goes fixed (no remount, so a Pi
+ * terminal keeps its session and scrollback) while its slot keeps the old height so the page
+ * doesn't jump. Escape restores unless Pi or an editor has focus. Pair with `.pi-maximized`.
+ */
+function useMaximizeInPlace(enabled = true) {
+  const slotRef = useRef<HTMLDivElement | null>(null);
+  const [height, setHeight] = useState<number | null>(null);
+  const maximized = enabled && height != null;
+  useEffect(() => {
+    if (!enabled) setHeight(null);
+  }, [enabled]);
+  useEffect(() => {
+    if (!maximized) return;
+    function restore(event: KeyboardEvent): void {
+      if (event.key === "Escape" && !(event.target instanceof Element && event.target.closest(".xterm, textarea, [contenteditable]"))) setHeight(null);
+    }
+    window.addEventListener("keydown", restore);
+    return () => window.removeEventListener("keydown", restore);
+  }, [maximized]);
+  return {
+    slotRef,
+    maximized,
+    slotStyle: maximized ? { height: height ?? undefined } : undefined,
+    toggle: () => setHeight(maximized ? null : slotRef.current?.getBoundingClientRect().height ?? 0),
+  };
+}
+
+function MaximizeButton({ maximized, label, toggle }: { maximized: boolean; label: string; toggle: () => void }) {
+  return <Button variant="icon" className="maximize-toggle" aria-label={label} aria-pressed={maximized} title={maximized ? "Restore (Esc outside the terminal)" : "Maximize"} onClick={toggle}>{maximized ? <ScreenNormalIcon size={16} /> : <ScreenFullIcon size={16} />}</Button>;
+}
+
+/**
+ * A compact Pi terminal inside a card. Unless the card maximizes itself (line review), a slim bar
+ * carries a title, the card's terminal actions, and a maximize toggle; `notice` stays with them,
+ * so an error is visible while maximized.
+ */
+function InlinePiTerminal({ session, context, target, title, actions, notice, maximizable = true }: { session: string; context: string; target?: PiTerminalTarget; title?: string; actions?: React.ReactNode; notice?: React.ReactNode; maximizable?: boolean }) {
   const review = useContext(PiTerminalPrContext);
+  const { slotRef, maximized, slotStyle, toggle } = useMaximizeInPlace(maximizable);
   if (review == null) return <Flash variant="danger">Open the pull request before starting its terminal.</Flash>;
-  return <React.Suspense fallback={<div className="pi-native-terminal-loading" role="status">Loading terminal…</div>}><PiTerminal compact prKey={review.prKey} headSha={review.headSha} session={session} context={context} target={target} onDraftReview={review.onDraftReview} /></React.Suspense>;
+  const terminal = <React.Suspense fallback={<div className="pi-native-terminal-loading" role="status">Loading terminal…</div>}><PiTerminal compact prKey={review.prKey} headSha={review.headSha} session={session} context={context} target={target} onDraftReview={review.onDraftReview} /></React.Suspense>;
+  if (!maximizable) return terminal;
+  return <div className="inline-pi-slot" ref={slotRef} style={slotStyle}>
+    <div className={`inline-pi${maximized ? " pi-maximized" : ""}`}>
+      <div className="inline-pi-bar">
+        <span className="inline-pi-title" title={title}>{title}</span>
+        <div className="actions">
+          {actions}
+          <MaximizeButton maximized={maximized} label="Maximize Pi terminal" toggle={toggle} />
+        </div>
+      </div>
+      {notice}
+      {terminal}
+    </div>
+  </div>;
 }
 
 /** A Pi terminal on a GitHub review thread: it reads the thread itself (read_discussion), so the context only names it.
@@ -108,13 +160,9 @@ function GitHubThreadPi({ comments, close }: { comments: PullReviewComment[]; cl
       setEnding(false);
     }
   }
-  return <div className="thread-pi">
-    <InlinePiTerminal session={session} target={target} context={context} />
-    <div className="thread-pi-foot">
-      <Button variant="muted" className="small-muted-button thread-pi-end" disabled={ending} title="Stop this Pi session and forget its conversation" onClick={() => void end()}>{ending ? "Ending…" : "End session"}</Button>
-      {endError != null && <Flash variant="danger" role="alert">Could not end the Pi session: {endError}</Flash>}
-    </div>
-  </div>;
+  return <InlinePiTerminal session={session} target={target} context={context} title={`Pi · thread on ${where}`}
+    actions={<Button variant="muted" className="small-muted-button thread-pi-end" disabled={ending} title="Stop this Pi session and forget its conversation" onClick={() => void end()}>{ending ? "Ending…" : "End session"}</Button>}
+    notice={endError != null && <Flash variant="danger" className="inline-pi-notice" role="alert">Could not end the Pi session: {endError}</Flash>} />;
 }
 const askThreadPi = (comments: PullReviewComment[], close: () => void) => <GitHubThreadPi comments={comments} close={close} />;
 
@@ -1960,7 +2008,7 @@ function GuideReview({ review, chapters, viewedIds, setViewedIds, guideReview, r
           : explain.error != null ? <Flash variant="danger">Explanation failed: {explain.error}</Flash> : explain.running && !explain.text ? <div className="guide-overview-loading"><span className="spinner" /><p>Explaining what this PR does…</p>{explain.activity != null && <AgentActivityLine activity={explain.activity} />}</div> : explain.text ? <div className="overview-text"><MarkdownText text={explain.text} fileLinks={{ prUrl: review.pr.url }} sections /></div> : null}
         <details className="overview-page-ask" onToggle={(event) => { if ((event.target as HTMLDetailsElement).open) setAskingPi(true); }}>
           <summary><span className="disclosure-chevron" aria-hidden="true">›</span><span className="kicker">Ask Pi about this change</span></summary>
-          {askingPi && <InlinePiTerminal session={terminalSessionId("guide", "overview")} context={"You are orienting a reviewer in this pull request from its guide overview. Answer questions about structure and intent, investigate the change, and keep all work grounded in this PR's worktree."} />}
+          {askingPi && <InlinePiTerminal title="Pi · overview" session={terminalSessionId("guide", "overview")} context={"You are orienting a reviewer in this pull request from its guide overview. Answer questions about structure and intent, investigate the change, and keep all work grounded in this PR's worktree."} />}
         </details>
       </section> : active == null ? null : <section className="guide-stage">
         <header className="guide-stage-head">
@@ -2334,7 +2382,7 @@ function FocusAreaInline({ prUrl, area, active, collapsedFocusAreaIds, setCollap
       <div className="actions"><FocusCommentButton area={area} /><Button variant="muted" className="small-muted-button focus-area-ask" aria-expanded={terminalOpen} aria-label={terminalOpen ? "Close Pi terminal" : "Ask Pi about this focus area"} onClick={() => setTerminalOpen((open) => !open)}>{terminalOpen ? "Close Pi" : "Ask Pi"}</Button><FocusResolutionButton area={area} /><Button variant="icon" aria-label="Collapse focus area" onClick={() => setCollapsedFocusAreaIds((current) => ({ ...current, [area.id]: true }))}><ChevronDownIcon size={16} /></Button></div>
     </div>
     <div className={`focus-area-finding${body.length > 0 ? " has-body" : ""}`}><FocusFindingContent prUrl={prUrl} title={area.title} body={body} /></div>
-    {terminalOpen && <InlinePiTerminal session={terminalSessionId("focus", area.id)} target={{ path: area.path, line: area.endLine, ...(area.startLine === area.endLine ? {} : { startLine: area.startLine }), side: "RIGHT" }} context={`You are discussing the focus area at ${location} in this pull request. Keep read-only investigation grounded in this location.
+    {terminalOpen && <InlinePiTerminal title={`Pi · ${location}`} session={terminalSessionId("focus", area.id)} target={{ path: area.path, line: area.endLine, ...(area.startLine === area.endLine ? {} : { startLine: area.startLine }), side: "RIGHT" }} context={`You are discussing the focus area at ${location} in this pull request. Keep read-only investigation grounded in this location.
 
 Focus finding:
 ${area.title}${body.length > 0 ? `\n\n${body}` : ""}`} />}
@@ -2344,21 +2392,7 @@ ${area.title}${body.length > 0 ? `\n\n${body}` : ""}`} />}
 function ThreadBox({ thread, prUrl, setThread, removeThread, addDraft }: { thread: Thread; prUrl: string; setThread: (thread: Thread) => void; removeThread: () => void; addDraft: (body: string) => void }) {
   const review = useContext(PiTerminalPrContext);
   const terminalOpen = thread.terminalOpen === true;
-  const slotRef = useRef<HTMLDivElement | null>(null);
-  const [expandedHeight, setExpandedHeight] = useState<number | null>(null);
-  const expanded = expandedHeight != null && !thread.collapsed;
-  useEffect(() => {
-    if (thread.collapsed) setExpandedHeight(null);
-  }, [thread.collapsed]);
-  useEffect(() => {
-    if (!expanded) return;
-    function restore(event: KeyboardEvent): void {
-      // Escape remains available to Pi and the comment editor while they have focus.
-      if (event.key === "Escape" && !(event.target instanceof Element && event.target.closest(".xterm, textarea, [contenteditable]"))) setExpandedHeight(null);
-    }
-    window.addEventListener("keydown", restore);
-    return () => window.removeEventListener("keydown", restore);
-  }, [expanded]);
+  const { slotRef, maximized: expanded, slotStyle, toggle: toggleExpanded } = useMaximizeInPlace(!thread.collapsed);
   const [composing, setComposing] = useState(!terminalOpen);
   const [draft, setDraft] = useState("");
   const [deleting, setDeleting] = useState(false);
@@ -2409,12 +2443,12 @@ ${thread.target.hunk.slice(0, 4_000)}`;
     setDraft("");
     setComposing(false);
   }
-  return <div className="line-review-slot" ref={slotRef} style={expanded ? { height: expandedHeight } : undefined}><div className={`inline-thread review-thread local-thread${terminalOpen ? " terminal-open" : " comment-open"}${expanded ? " line-review-expanded" : ""}`}>
+  return <div className="line-review-slot" ref={slotRef} style={slotStyle}><div className={`inline-thread review-thread local-thread${terminalOpen ? " terminal-open" : " comment-open"}${expanded ? " line-review-expanded pi-maximized" : ""}`}>
     <div className="thread-head">
       <div className="thread-title"><strong>{terminalOpen ? "Line review" : "Add review comment"}</strong><span>{location}</span></div>
       <div className="actions">
         {terminalOpen ? <Button variant="muted" className="small-muted-button" onClick={() => setComposing((current) => !current)} aria-expanded={composing}>{composing ? "Hide comment" : "Add comment"}</Button> : <Button variant="muted" className="small-muted-button" onClick={() => { setThread({ ...thread, terminalOpen: true }); setComposing(false); }}>Open Pi terminal</Button>}
-        {terminalOpen && <Button variant="icon" aria-label={expanded ? "Restore line review" : "Expand line review"} aria-pressed={expanded} title={expanded ? "Restore line review" : "Expand line review · drag the bottom-right corner to resize"} onClick={() => setExpandedHeight(expanded ? null : slotRef.current?.getBoundingClientRect().height ?? 0)}>{expanded ? <ScreenNormalIcon size={16} /> : <ScreenFullIcon size={16} />}</Button>}
+        {terminalOpen && <MaximizeButton maximized={expanded} label="Expand line review" toggle={toggleExpanded} />}
         <Button variant="icon" aria-label="Collapse thread" onClick={() => setThread({ ...thread, collapsed: true })}><ChevronDownIcon size={16} /></Button>
         <Button variant="icon" className="close-thread-button" aria-label={terminalOpen ? "Delete terminal" : "Discard comment"} onClick={() => void deleteThread()} disabled={deleting}><XIcon size={16} /></Button>
       </div>
@@ -2425,7 +2459,7 @@ ${thread.target.hunk.slice(0, 4_000)}`;
       <div className="actions"><span className="muted">⌘Enter to add</span><Button variant="muted" onClick={() => { setDraft(""); closeComposer(false); }}>Cancel</Button><Button className="composer-submit" onClick={saveDraft} disabled={draft.trim().length === 0}>Add draft comment</Button></div>
     </div>}
     {deleteError != null && <Flash variant="danger" className="terminal-delete-error" role="alert">Could not delete terminal: {deleteError}</Flash>}
-    {terminalOpen && <InlinePiTerminal session={terminalSessionId("inline", thread.key)} target={thread.target.line == null ? undefined : { path: thread.target.path, line: thread.target.line, ...(thread.target.startLine == null ? {} : { startLine: thread.target.startLine }), side: thread.target.side }} context={terminalContext} />}
+    {terminalOpen && <InlinePiTerminal maximizable={false} session={terminalSessionId("inline", thread.key)} target={thread.target.line == null ? undefined : { path: thread.target.path, line: thread.target.line, ...(thread.target.startLine == null ? {} : { startLine: thread.target.startLine }), side: thread.target.side }} context={terminalContext} />}
   </div></div>;
 }
 
