@@ -68,7 +68,7 @@ export type GpuWorkspaceExecResult = {
 };
 
 export type GpuWorkspaceStore = {
-  gpuWorkspaceForPr: (prKey: string) => GpuWorkspace | null;
+  gpuWorkspaceForPr: (prKey: string) => Promise<GpuWorkspace | null>;
   unregisterGpuWorkspace: (prKey: string, id?: string) => boolean;
   createOrReuseGpuWorkspace: (prKey: string, request: GpuWorkspaceRequest) => Promise<{ workspace: GpuWorkspace; reused: boolean }>;
   createGpuWorkspace: (request: GpuWorkspaceRequest) => Promise<GpuWorkspace>;
@@ -89,18 +89,33 @@ export function createGpuWorkspaceStore(runtime: GpuWorkspaceRuntime = defaultRu
   const pendingWorkspaceByPr = new Map<string, Promise<GpuWorkspace>>();
   const now = runtime.now ?? Date.now;
 
+  /** When each workspace was last seen in gpu-dev's active list after its nominal TTL. */
+  const confirmedAt = new Map<string, number>();
+  const RECONFIRM_MS = 60_000;
+
   /**
-   * The PR's workspace while its reservation can still be alive. gpu-dev releases a reservation at
-   * its TTL whether or not anyone cancels it, so an expired record is dropped rather than reported
-   * as ready or reused (which would block creating a new one).
+   * The PR's workspace while its reservation can still be alive. Within its TTL the record is
+   * trusted. Past it, gpu-dev has released the reservation unless someone extended it
+   * (`gpu-dev edit --extend`), so the record is kept only while `gpu-dev show` (active and
+   * pending reservations) still lists its id; otherwise it is dropped, so it is neither reported
+   * ready nor reused, and a new one can be reserved. If gpu-dev can't be asked, the record is kept
+   * rather than risk a second GPU.
    */
-  function liveWorkspace(prKey: string): GpuWorkspace | null {
+  async function liveWorkspace(prKey: string): Promise<GpuWorkspace | null> {
     const workspace = workspaceByPr.get(prKey);
     if (workspace == null) return null;
     if (now() < Date.parse(workspace.createdAt) + workspace.ttlHours * 3_600_000) return workspace;
-    workspaceByPr.delete(prKey);
+    if (workspace.id != null && now() - (confirmedAt.get(workspace.id) ?? -Infinity) < RECONFIRM_MS) return workspace;
+    const active = await runtime.execFile("gpu-dev", ["show"], { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 }).then(({ stdout, stderr }) => `${stdout}\n${stderr}`, () => null);
+    if (active == null) return workspace;
+    if (workspace.id != null && active.includes(workspace.id)) {
+      confirmedAt.set(workspace.id, now());
+      return workspace;
+    }
+    if (workspaceByPr.get(prKey) === workspace) workspaceByPr.delete(prKey);
     return null;
   }
+
 
   async function deleteGpuWorkspace(id: string): Promise<{ id: string; stdout: string; stderr: string }> {
     const { stdout, stderr } = await runtime.execFile("gpu-dev", ["cancel", id], { timeout: 120_000, maxBuffer: 4 * 1024 * 1024 });
@@ -153,7 +168,7 @@ export function createGpuWorkspaceStore(runtime: GpuWorkspaceRuntime = defaultRu
   }
 
   async function createOrReuseGpuWorkspace(prKey: string, request: GpuWorkspaceRequest): Promise<{ workspace: GpuWorkspace; reused: boolean }> {
-    const existing = liveWorkspace(prKey);
+    const existing = await liveWorkspace(prKey);
     if (existing != null) return { workspace: existing, reused: true };
     const pending = pendingWorkspaceByPr.get(prKey);
     if (pending != null) return { workspace: await pending, reused: true };
@@ -165,7 +180,7 @@ export function createGpuWorkspaceStore(runtime: GpuWorkspaceRuntime = defaultRu
     return { workspace: await created, reused: false };
   }
 
-  function gpuWorkspaceForPr(prKey: string): GpuWorkspace | null {
+  async function gpuWorkspaceForPr(prKey: string): Promise<GpuWorkspace | null> {
     return liveWorkspace(prKey);
   }
 

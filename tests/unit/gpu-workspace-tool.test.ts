@@ -32,7 +32,7 @@ function fakeStore(initialWorkspace: GpuWorkspace | null = workspace): { store: 
   return {
     calls,
     store: {
-      gpuWorkspaceForPr(key) {
+      async gpuWorkspaceForPr(key) {
         calls.push(`status:${key}`);
         return currentWorkspace;
       },

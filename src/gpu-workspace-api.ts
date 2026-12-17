@@ -23,7 +23,7 @@ export function gpuWorkspaceContract() {
 }
 
 export async function gpuWorkspaceStatusResponse(payload: Record<string, unknown>, store: GpuWorkspaceStore = defaultGpuWorkspaceStore): Promise<Record<string, unknown>> {
-  return { workspace: store.gpuWorkspaceForPr(prKeyFromGpuWorkspacePayload(payload)), contract: gpuWorkspaceContract() };
+  return { workspace: await store.gpuWorkspaceForPr(prKeyFromGpuWorkspacePayload(payload)), contract: gpuWorkspaceContract() };
 }
 
 export async function gpuWorkspaceCreateResponse(payload: Record<string, unknown>, store: GpuWorkspaceStore = defaultGpuWorkspaceStore): Promise<Record<string, unknown>> {

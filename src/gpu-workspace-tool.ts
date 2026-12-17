@@ -39,7 +39,7 @@ export function createGpuWorkspaceTool(prKey: string, store: GpuWorkspaceStore =
     }),
     async execute(_toolCallId, params) {
       const toolParams = params as GpuWorkspaceToolParams;
-      const existing = store.gpuWorkspaceForPr(prKey);
+      const existing = await store.gpuWorkspaceForPr(prKey);
       switch (toolParams.action) {
         case "status":
           return textToolResult({ workspace: existing });

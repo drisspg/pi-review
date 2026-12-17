@@ -28,7 +28,7 @@ function fakeStore(): { store: GpuWorkspaceStore; calls: string[] } {
   return {
     calls,
     store: {
-      gpuWorkspaceForPr(prKey) {
+      async gpuWorkspaceForPr(prKey) {
         calls.push(`status:${prKey}`);
         return workspace;
       },

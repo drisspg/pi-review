@@ -64,7 +64,7 @@ test("deduplicates concurrent create-or-reuse requests per PR", async () => {
   assert.equal(second.reused, true);
   assert.equal(first.workspace.id, second.workspace.id);
   assert.equal(execFileCalls.filter((call) => call.args[0] === "reserve").length, 1);
-  assert.equal(store.gpuWorkspaceForPr(prKey)?.id, "0c1baaac");
+  assert.equal((await store.gpuWorkspaceForPr(prKey))?.id, "0c1baaac");
 });
 
 test("exec resolves the SSH host through gpu-dev show and runs ssh", async () => {
@@ -84,23 +84,47 @@ test("unregister only removes matching workspace ids", async () => {
   await store.createOrReuseGpuWorkspace(prKey, { ref, gpuType: "b200-mig-1g" });
 
   assert.equal(store.unregisterGpuWorkspace(prKey, "deadbeef"), false);
-  assert.equal(store.gpuWorkspaceForPr(prKey)?.id, "0c1baaac");
+  assert.equal((await store.gpuWorkspaceForPr(prKey))?.id, "0c1baaac");
   assert.equal(store.unregisterGpuWorkspace(prKey, "0c1baaac"), true);
-  assert.equal(store.gpuWorkspaceForPr(prKey), null);
+  assert.equal((await store.gpuWorkspaceForPr(prKey)), null);
 });
 
-test("a workspace past its TTL is no longer reported or reused, so a new one can be reserved", async () => {
+test("past its TTL a workspace is dropped unless gpu-dev still lists it (extended), and kept if gpu-dev can't be asked", async () => {
   const { runtime, execFileCalls } = fakeRuntime();
   let clock = Date.parse("2026-12-17T00:00:00Z");
-  const store = createGpuWorkspaceStore({ ...runtime, now: () => clock });
+  let active: string | Error = "";
+  const store = createGpuWorkspaceStore({
+    ...runtime,
+    now: () => clock,
+    async execFile(command, args, options) {
+      if (args[0] === "show" && args.length === 1) {
+        execFileCalls.push({ command, args });
+        if (active instanceof Error) throw active;
+        return { stdout: active, stderr: "" };
+      }
+      return runtime.execFile(command, args, options);
+    },
+  });
+  const shows = () => execFileCalls.filter((call) => call.args[0] === "show" && call.args.length === 1).length;
 
   await store.createOrReuseGpuWorkspace(prKey, { ref, gpuType: "b200-mig-1g", ttlHours: 0.25 });
   clock += 14 * 60_000;
-  assert.equal(store.gpuWorkspaceForPr(prKey)?.id, "0c1baaac", "still live inside its 15 minute lease");
+  assert.equal((await store.gpuWorkspaceForPr(prKey))?.id, "0c1baaac", "trusted inside its 15 minute lease");
   assert.equal((await store.createOrReuseGpuWorkspace(prKey, { ref, gpuType: "b200-mig-1g" })).reused, true);
+  assert.equal(shows(), 0, "no gpu-dev calls during the lease");
 
   clock += 2 * 60_000;
-  assert.equal(store.gpuWorkspaceForPr(prKey), null, "gpu-dev has released it");
+  active = "Reservation 0c1baaac  active  (extended)";
+  assert.equal((await store.gpuWorkspaceForPr(prKey))?.id, "0c1baaac", "an extended reservation is kept");
+  assert.equal((await store.gpuWorkspaceForPr(prKey))?.id, "0c1baaac");
+  assert.equal(shows(), 1, "confirmation is reused for a minute");
+
+  clock += 2 * 60_000;
+  active = new Error("gpu-dev unreachable");
+  assert.equal((await store.gpuWorkspaceForPr(prKey))?.id, "0c1baaac", "kept when gpu-dev can't be asked, so no second GPU");
+
+  active = "no active reservations";
+  assert.equal(await store.gpuWorkspaceForPr(prKey), null, "released: dropped");
   assert.equal((await store.createOrReuseGpuWorkspace(prKey, { ref, gpuType: "b200-mig-1g", ttlHours: 0.25 })).reused, false);
   assert.equal(execFileCalls.filter((call) => call.args[0] === "reserve").length, 2);
 });
