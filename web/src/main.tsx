@@ -8,6 +8,7 @@ import { Button } from "./components/Button";
 import { FocusCommentButton, FocusCommentContext } from "./components/FocusComment";
 import { CodeText, InlineSnippetsProvider, MarkdownText } from "./components/Markdown";
 import { MarkdownEditor } from "./components/MarkdownEditor";
+import { UnfinishedCommentsProvider, useUnfinishedComment } from "./components/UnfinishedComments";
 import { ModalShell } from "./components/Modal";
 import { OverviewPage, openOverviewInTab } from "./components/OverviewPage";
 import { Tab, TabList, TabPanel, Tabs } from "./components/Tabs";
@@ -21,8 +22,8 @@ import { splitStackBlock } from "./lib/stack";
 import { PytorchQueuesPanel, PytorchWorkflowStrip } from "./components/PytorchWorkflow";
 import { ExistingComments, ExistingReviewThread } from "./components/Threads";
 import type { PiTerminalTarget } from "./components/PiTerminal";
-import { buildDiffAnnotationIndex, commentTarget, commentThreadDomId, diffAnnotationTargetKey, targetKey, targetLabel, type DiffAnnotationIndex } from "./lib/comments";
-import { contextRowsFromText, hunkNewStart, isTargetInSelection, lastNewLine, parsePatchRows, parsePatchSetSections, targetFromPoint, targetFromRow, type PatchSeedTexts } from "./lib/diff";
+import { buildDiffAnnotationIndex, commentLocationLabel, commentTarget, commentThreadDomId, diffAnnotationTargetKey, targetKey, targetLabel, type DiffAnnotationIndex } from "./lib/comments";
+import { contextGap, contextRowsFromText, expandContextGap, isTargetInSelection, remainingContext, type ContextGap, type ExpandedGap, parsePatchRows, parsePatchSetSections, targetFromPoint, targetFromRow, type PatchSeedTexts } from "./lib/diff";
 import { loadFileText } from "./lib/file-text";
 import { writeClipboard } from "./lib/dom";
 import { focusReviewHasNoFindings, focusReviewIsInconclusive, parseFocusAreas, splitFocusFinding } from "./lib/focus";
@@ -213,8 +214,8 @@ type DiffProps = {
   setOpenFiles: (open: Record<string, boolean>) => void;
   diffViewMode: DiffViewMode;
   setDiffViewMode: (mode: DiffViewMode) => void;
-  expandedNeighborRows: Record<string, DiffRow[]>;
-  expandNeighbor: (file: PullFile, key: string, startLine: number, endLine: number) => Promise<void>;
+  expandedNeighborRows: Record<string, ExpandedGap>;
+  expandNeighbor: (file: PullFile, key: string, gap: ContextGap, direction: "above" | "below") => Promise<void>;
   threads: Record<string, Thread>;
   setThreads: (threads: Record<string, Thread> | ((threads: Record<string, Thread>) => Record<string, Thread>)) => void;
   setViewed: (file: PullFile, viewed: boolean) => Promise<void>;
@@ -402,7 +403,7 @@ function reviewFeedbackPromptPayload(review: OpenResponse, drafts: DraftComment[
   const localReviewComments = [overallBody.trim().length > 0 ? { source: "requester-draft", id: "R0", kind: "Local overall review", author: "You", body: overallBody.trim() } : null, ...drafts.map((draft, index) => ({ source: "requester-draft", id: `D${index + 1}`, kind: "Local draft comment", author: "You", body: draft.body.trim(), location: draftLocation(draft) })).filter((draft) => draft.body.length > 0)].filter((comment) => comment != null);
   const reviewSummaries = review.reviewSummaries.filter((comment) => comment.body.trim().length > 0).map((comment) => ({ source: "github", id: `G-review-${comment.id}`, kind: `Review summary (${comment.state.toLowerCase().replace("_", " ")})`, author: commentAuthor(comment), body: comment.body.trim(), url: comment.html_url, updatedAt: commentUpdatedAt(comment) }));
   const issueComments = review.issueComments.filter((comment) => comment.body.trim().length > 0).map((comment) => ({ source: "github", id: `G-conversation-${comment.id}`, kind: "Conversation comment", author: commentAuthor(comment), body: comment.body.trim(), url: comment.html_url, updatedAt: commentUpdatedAt(comment) }));
-  const reviewComments = review.comments.filter((comment) => comment.body.trim().length > 0).map((comment) => ({ source: "github", id: `G-inline-${comment.id}`, kind: comment.in_reply_to_id == null ? "Inline review comment" : "Inline review reply", author: commentAuthor(comment), body: comment.body.trim(), location: targetLabel(commentTarget(comment)), state: comment.thread_resolved == null ? undefined : comment.thread_resolved ? "resolved thread" : "unresolved thread", url: comment.html_url, updatedAt: commentUpdatedAt(comment) }));
+  const reviewComments = review.comments.filter((comment) => comment.body.trim().length > 0).map((comment) => ({ source: "github", id: `G-inline-${comment.id}`, kind: comment.in_reply_to_id == null ? "Inline review comment" : "Inline review reply", author: commentAuthor(comment), body: comment.body.trim(), location: commentLocationLabel(comment), state: comment.thread_resolved == null ? undefined : comment.thread_resolved ? "resolved thread" : "unresolved thread", url: comment.html_url, updatedAt: commentUpdatedAt(comment) }));
   return {
     mode: "review-feedback",
     prKey: review.pr.key,
@@ -497,7 +498,7 @@ function idsFromFocusStates(areas: FocusArea[], states: Record<string, FocusArea
 function highlightFocusAreas(areas: FocusArea[], activeId: string | null, collapsedIds: Record<string, boolean>): void {
   document.querySelectorAll(".diff-row.focus-highlight, .diff-row.focus-highlight-active").forEach((row) => row.classList.remove("focus-highlight", "focus-highlight-active"));
   for (const area of areas.filter((candidate) => !collapsedIds[candidate.id])) {
-    document.querySelectorAll<HTMLElement>(".diff-row[data-path][data-line]").forEach((row) => {
+    document.querySelectorAll<HTMLElement>('.diff-row[data-side="RIGHT"][data-line]').forEach((row) => {
       const line = Number.parseInt(row.dataset.line ?? "", 10);
       if (row.dataset.path !== area.path || !Number.isFinite(line) || line < area.startLine || line > area.endLine) return;
       row.classList.add("focus-highlight");
@@ -518,7 +519,7 @@ function App() {
   const [explain, setExplain] = useState<FlowDag>({ running: false, text: "", error: null });
   const [openFiles, setOpenFiles] = useState<Record<string, boolean>>({});
   const [diffViewMode, setDiffViewMode] = useState<DiffViewMode>("unified");
-  const [expandedNeighborRows, setExpandedNeighborRows] = useState<Record<string, DiffRow[]>>({});
+  const [expandedNeighborRows, setExpandedNeighborRows] = useState<Record<string, ExpandedGap>>({});
   const [threads, setThreads] = useState<Record<string, Thread>>({});
   const [activeTarget, setActiveTarget] = useState<Target | null>(null);
   const [dragSelection, setDragSelection] = useState<DragSelection | null>(null);
@@ -1082,10 +1083,10 @@ function App() {
     }
   }
 
-  async function expandNeighbor(file: PullFile, key: string, startLine: number, endLine: number) {
+  async function expandNeighbor(file: PullFile, key: string, gap: ContextGap, direction: "above" | "below") {
     if (review == null) return;
-    const { text } = await api<{ text: string }>("/api/file/text", { method: "POST", body: JSON.stringify({ prUrl: review.pr.url, path: file.filename, sha: review.pr.headSha }) });
-    setExpandedNeighborRows((current) => ({ ...current, [key]: contextRowsFromText(text, startLine, endLine) }));
+    const text = await loadFileText(review.pr.url, file.filename, review.pr.headSha);
+    setExpandedNeighborRows((current) => ({ ...current, [key]: expandContextGap(text, gap, current[key], direction) }));
   }
 
   async function buildPiPrompt(payload: Record<string, unknown>): Promise<{ prompt: string; purpose: string }> {
@@ -1630,18 +1631,19 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
     return () => window.removeEventListener("keydown", restorePanel);
   }, [sideFocused]);
   const annotations = useMemo(() => buildDiffAnnotationIndex(props.review.comments, props.drafts, threads, props.focusAreas), [props.review.comments, props.drafts, threads, props.focusAreas]);
-  function jumpToComment(target: Target): void {
+  function jumpToComment(target: Target, rootId?: number): void {
+    if (reviewMode !== "diff") props.setReviewMode("diff");
+    setSideFocused(false);
+    if (!diffFiles.some(file => file.filename === target.path)) setDiffScope("all");
     if (props.openFiles[target.path] === false) props.setOpenFiles({ ...props.openFiles, [target.path]: true });
     if (props.commentsCollapsed) props.toggleAllComments();
     let attempts = 0;
     const maxAttempts = 20;
     const interval = 100;
     function tryScroll() {
-      const thread = document.getElementById(commentThreadDomId(target));
-      const row = target.line != null
-        ? document.querySelector(`.diff-row[data-path="${CSS.escape(target.path)}"][data-line="${target.line}"][data-side="${target.side}"]`)
-        : document.getElementById(`file-${target.path}`);
-      const element = thread ?? row;
+      const element = rootId != null ? document.getElementById(commentThreadDomId(rootId))
+        : target.line == null ? document.getElementById(`file-${target.path}`)
+        : document.querySelector(`.diff-row[data-path="${CSS.escape(target.path)}"][data-line="${target.line}"][data-side="${target.side}"]`);
       if (element) {
         element.scrollIntoView({ behavior: "smooth", block: "center" });
       } else if (++attempts < maxAttempts) {
@@ -1694,7 +1696,7 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
   </>;
   const currentScanId = props.review.focusScans.find(scan => scan.id === props.piPanel.focusScanId && scan.headSha === pr.headSha)?.id;
   const gridTemplateColumns = sideCollapsed || sideFocused ? "minmax(0, 1fr)" : `minmax(0, 1fr) 12px ${props.sideWidth}px`;
-  return <PiTerminalPrContext.Provider value={{ prKey: props.review.pr.key, headSha: props.review.pr.headSha, onDraftReview: (draftReview) => props.setDrafts(draftReview.comments) }}><FocusResolutionContext.Provider value={{ viewedIds: props.piPanel.viewedFocusIds, saving: savingFocusResolution, toggle: toggleFocusResolution }}><FocusCommentContext.Provider value={{ currentScanId, files: props.review.files, addDraft: draft => props.setDrafts(current => [...current, draft]) }}><GitHubDraftContext.Provider value={props.githubDrafts}><div className={`review-page${sideFocused ? " panel-focused" : ""}`}>
+  return <UnfinishedCommentsProvider key={props.review.pr.key}><PiTerminalPrContext.Provider value={{ prKey: props.review.pr.key, headSha: props.review.pr.headSha, onDraftReview: (draftReview) => props.setDrafts(draftReview.comments) }}><FocusResolutionContext.Provider value={{ viewedIds: props.piPanel.viewedFocusIds, saving: savingFocusResolution, toggle: toggleFocusResolution }}><FocusCommentContext.Provider value={{ currentScanId, files: props.review.files, addDraft: draft => props.setDrafts(current => [...current, draft]) }}><GitHubDraftContext.Provider value={props.githubDrafts}><div className={`review-page${sideFocused ? " panel-focused" : ""}`}>
     <div className={`review-layout${sideCollapsed ? " side-collapsed" : ""}${sideFocused ? " side-focused" : ""}`} style={{ gridTemplateColumns }}>
       <div className="review-main">
         <PrHeaderStrip pr={props.review.pr} refreshingActivity={props.refreshingActivity} refresh={() => props.refreshGithubActivity(true)} />
@@ -1738,7 +1740,7 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
       {sidePanel}
     </div>
     {draftCount > 0 && (sideCollapsed || sideTab !== "review") && <Button className="floating-submit" onClick={() => openSidePanel("review")}>Review draft ({draftCount}) →</Button>}
-  </div></GitHubDraftContext.Provider></FocusCommentContext.Provider></FocusResolutionContext.Provider></PiTerminalPrContext.Provider>;
+  </div></GitHubDraftContext.Provider></FocusCommentContext.Provider></FocusResolutionContext.Provider></PiTerminalPrContext.Provider></UnfinishedCommentsProvider>;
 }
 
 function PrChecks({ checks }: { checks: CommitChecks }) {
@@ -2121,12 +2123,11 @@ function focusAreaContextRows(fileText: string, area: FocusArea): DiffRow[] {
   return contextRowsFromText(fileText, start, end).map((row) => ({ ...row, hunk: "Focus area context" }));
 }
 
-function uniqueRows(rows: DiffRow[]): DiffRow[] {
-  const seen = new Set<string>();
-  return rows.filter((row) => {
-    const key = `${row.oldLine ?? ""}:${row.newLine ?? ""}:${row.text}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
+function additionalHeadRows(rows: DiffRow[], alreadyShown: DiffRow[]): DiffRow[] {
+  const seen = new Set(alreadyShown.filter(row => rowTargetSide(row) === "RIGHT").map(rowTargetLine));
+  return rows.filter(row => {
+    if (seen.has(row.newLine)) return false;
+    seen.add(row.newLine);
     return true;
   });
 }
@@ -2190,10 +2191,12 @@ function FileDiff({ file, review, openFiles, setOpenFiles, expandedNeighborRows,
   const fileReview = review.fileReviews.find((state) => state.path === file.filename);
   const open = openFiles[file.filename] ?? true;
   const reviewCommentThreads = annotations.commentThreadsByFile.get(file.filename) ?? [];
+  const gaps = useMemo(() => fileContextGaps(file, rows, expandedNeighborRows), [file, rows, expandedNeighborRows]);
+  const shownRows = useMemo(() => [...rows, ...[...gaps.values()].flatMap(({ expanded }) => expanded == null ? [] : [...expanded.below, ...expanded.above])], [rows, gaps]);
   const commentTargets = useMemo(() => reviewCommentThreads.map((thread) => commentTarget(thread[0])), [reviewCommentThreads]);
-  const missingRightTargets = useMemo(() => commentTargets.filter((target) => target.side === "RIGHT" && target.line != null && !targetIsRendered(rows, target)), [commentTargets, rows]);
+  const missingRightTargets = useMemo(() => commentTargets.filter((target) => target.side === "RIGHT" && target.line != null && !targetIsRendered(shownRows, target)), [commentTargets, shownRows]);
   const fileFocusAreas = useMemo(() => focusAreas.filter((area) => area.path === file.filename), [focusAreas, file.filename]);
-  const missingFocusAreas = useMemo(() => fileFocusAreas.filter((area) => !focusAreaStartIsRendered(rows, area)), [fileFocusAreas, rows]);
+  const missingFocusAreas = useMemo(() => fileFocusAreas.filter((area) => !focusAreaStartIsRendered(shownRows, area)), [fileFocusAreas, shownRows]);
   const [anchorFileText, setAnchorFileText] = useState<string | null>(null);
   useEffect(() => {
     if (!open || (missingRightTargets.length === 0 && missingFocusAreas.length === 0)) {
@@ -2206,18 +2209,18 @@ function FileDiff({ file, review, openFiles, setOpenFiles, expandedNeighborRows,
       .catch(() => { if (!cancelled) setAnchorFileText(null); });
     return () => { cancelled = true; };
   }, [open, missingRightTargets.length, missingFocusAreas.length, review.pr.url, review.pr.headSha, file.filename]);
-  const commentAnchorRows = useMemo(() => anchorFileText == null ? [] : uniqueRows(missingRightTargets.flatMap((target) => commentContextRows(anchorFileText, target))), [anchorFileText, missingRightTargets]);
-  const focusAnchorRows = useMemo(() => anchorFileText == null ? [] : uniqueRows(missingFocusAreas.flatMap((area) => focusAreaContextRows(anchorFileText, area))), [anchorFileText, missingFocusAreas]);
+  const commentAnchorRows = useMemo(() => anchorFileText == null ? [] : additionalHeadRows(missingRightTargets.flatMap((target) => commentContextRows(anchorFileText, target)), shownRows), [anchorFileText, missingRightTargets, shownRows]);
+  const focusAnchorRows = useMemo(() => anchorFileText == null ? [] : additionalHeadRows(missingFocusAreas.flatMap((area) => focusAreaContextRows(anchorFileText, area)), [...shownRows, ...commentAnchorRows]), [anchorFileText, missingFocusAreas, shownRows, commentAnchorRows]);
   const unrenderedCommentThreads = useMemo(() => reviewCommentThreads.filter((thread) => {
     const target = commentTarget(thread[0]);
-    return !targetIsRendered(rows, target) && !targetIsRendered(commentAnchorRows, target);
-  }), [reviewCommentThreads, rows, commentAnchorRows]);
+    return !targetIsRendered(shownRows, target) && !targetIsRendered(commentAnchorRows, target);
+  }), [reviewCommentThreads, shownRows, commentAnchorRows]);
   const rowProps: RowPlumbingProps = { setThreads, drafts, setDrafts, editingDraftId, setEditingDraftId, dragSelection, beginDrag, updateDrag, finishDrag, handleRowClick, openPiThread, prUrl: review.pr.url, refreshGithubActivity, collapseSignal: commentCollapseSignal, commentsCollapsed, diffViewMode, activeFocusAreaId, collapsedFocusAreaIds, setCollapsedFocusAreaIds };
   const diffBody = patchSetSections.length > 0
     ? <PatchSetRows file={file} sections={patchSetSections} {...rowProps} />
     : rows.length === 0
       ? <DiffRowView row={{ kind: "meta", oldLine: null, newLine: null, text: "Patch unavailable. Click to attach a file-level note.", hunk: "" }} target={{ path: file.filename, line: null, side: "RIGHT", hunk: "" }} {...rowProps} />
-      : <FoldedRows file={file} rows={rows} expandedNeighborRows={expandedNeighborRows} expandNeighbor={expandNeighbor} {...rowProps} />;
+      : <FoldedRows file={file} rows={rows} gaps={gaps} expandNeighbor={expandNeighbor} {...rowProps} />;
   /** Collapsing while the sticky header is stuck removes the file body above the viewport, stranding the scroll far below; snap back so the next open file sits right under the collapsed header. */
   function setFileOpen(nextOpen: boolean) {
     const section = document.getElementById(`file-${file.filename}`);
@@ -2253,35 +2256,47 @@ function UnrenderedCommentThreads({ threads, prUrl, refreshGithubActivity, colla
   return <><div className="fold neighbor">Outdated or unavailable review comments</div>{threads.map((thread) => <ExistingReviewThread key={thread[0].id} comments={thread} prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} askPi={askThreadPi} />)}</>;
 }
 
-function FoldedRows({ file, rows, expandedNeighborRows, expandNeighbor, ...rowProps }: { file: PullFile; rows: DiffRow[]; expandedNeighborRows: Record<string, DiffRow[]>; expandNeighbor: (file: PullFile, key: string, startLine: number, endLine: number) => Promise<void> } & RowPlumbingProps) {
-  const rendered: React.ReactNode[] = [];
-  for (let index = 0; index < rows.length; index += 1) {
-    if (rows[index].kind !== "hunk") {
-      rendered.push(<ConnectedRow key={`${file.filename}:${index}`} file={file} row={rows[index]} {...rowProps} />);
-      continue;
-    }
-
-    const nextHunkOffset = rows.slice(index + 1).findIndex((row) => row.kind === "hunk");
-    const blockEnd = nextHunkOffset === -1 ? rows.length : index + 1 + nextHunkOffset;
-    const block = rows.slice(index, blockEnd);
-    const start = hunkNewStart(rows[index]);
-    const lastLine = lastNewLine(block);
-
-    if (start != null) {
-      const aboveKey = `${file.filename}:${index}:above`;
-      rendered.push(<button className="expand-row" key={`${aboveKey}:button`} aria-label="Expand lines above" title="Expand lines above" onClick={() => void expandNeighbor(file, aboveKey, Math.max(1, start - (expandedNeighborRows[aboveKey]?.length ?? 0) - 10), start - 1)}><span className="expand-row-icon"><ChevronUpIcon size={16} /></span><span className="expand-row-label">Expand 10 lines above</span></button>);
-      (expandedNeighborRows[aboveKey] ?? []).forEach((row, offset) => rendered.push(<ConnectedRow key={`${aboveKey}:${offset}`} file={file} row={row} {...rowProps} />));
-    }
-
-    block.forEach((row, offset) => rendered.push(<ConnectedRow key={`${file.filename}:${index + offset}`} file={file} row={row} {...rowProps} />));
-
-    if (lastLine != null) {
-      const belowKey = `${file.filename}:${index}:below`;
-      (expandedNeighborRows[belowKey] ?? []).forEach((row, offset) => rendered.push(<ConnectedRow key={`${belowKey}:${offset}`} file={file} row={row} {...rowProps} />));
-      rendered.push(<button className="expand-row" key={`${belowKey}:button`} aria-label="Expand lines below" title="Expand lines below" onClick={() => void expandNeighbor(file, belowKey, lastLine + 1, lastLine + (expandedNeighborRows[belowKey]?.length ?? 0) + 10)}><span className="expand-row-icon"><ChevronDownIcon size={16} /></span><span className="expand-row-label">Expand 10 lines below</span></button>);
-    }
-    index = blockEnd - 1;
+function fileContextGaps(file: PullFile, rows: DiffRow[], expandedRows: DiffProps["expandedNeighborRows"]) {
+  const gaps = new Map<number, { key: string; gap: ContextGap; expanded?: ExpandedGap; above: boolean; below: boolean }>();
+  if (file.status === "added" || file.status === "removed") return gaps;
+  let previous: DiffRow | undefined;
+  function add(next: DiffRow | undefined, index: number) {
+    const gap = contextGap(previous, next);
+    const key = `${file.filename}:gap:${gap.start}:${gap.end}:${gap.oldOffset}`;
+    gaps.set(index, { key, gap, expanded: expandedRows[key], above: next != null, below: previous != null });
+    previous = next;
   }
+  rows.forEach((row, index) => { if (row.kind === "hunk") add(row, index); });
+  if (previous) add(undefined, rows.length);
+  return gaps;
+}
+
+function FoldedRows({ file, rows, gaps, expandNeighbor, ...rowProps }: { file: PullFile; rows: DiffRow[]; gaps: ReturnType<typeof fileContextGaps> } & Pick<DiffProps, "expandNeighbor"> & RowPlumbingProps) {
+  const rendered: React.ReactNode[] = [];
+  function renderGap(index: number) {
+    const entry = gaps.get(index);
+    if (!entry) return;
+    const { key, gap, expanded } = entry;
+    const { start, end } = remainingContext(gap, expanded);
+    function renderExpanded(row: DiffRow) {
+      rendered.push(<ConnectedRow key={`${key}:${row.newLine}`} file={file} row={row} {...rowProps} />);
+    }
+    function renderButton(direction: "above" | "below") {
+      const label = `Expand lines ${direction}`;
+      rendered.push(<button className="expand-row" key={`${key}:${direction}`} aria-label={label} title={label} onClick={() => void expandNeighbor(file, key, gap, direction)}><span className="expand-row-icon">{direction === "above" ? <ChevronUpIcon size={16} /> : <ChevronDownIcon size={16} />}</span><span className="expand-row-label">{label}</span></button>);
+    }
+    expanded?.below.forEach(renderExpanded);
+    if (start <= end) {
+      if (entry.below) renderButton("below");
+      if (entry.above) renderButton("above");
+    }
+    expanded?.above.forEach(renderExpanded);
+  }
+  rows.forEach((row, index) => {
+    renderGap(index);
+    rendered.push(<ConnectedRow key={`${file.filename}:${index}`} file={file} row={row} {...rowProps} />);
+  });
+  renderGap(rows.length);
   return <>{rendered}</>;
 }
 
@@ -2350,17 +2365,19 @@ function DiffRowView({ row, target, languagePath, setThreads, drafts, setDrafts,
   const threadPill = hasThreadPill ? <span className="pill">{(thread == null ? 0 : 1) + inlineCommentThreads.length + inlineDrafts.length + rowFocusAreas.length}</span> : null;
   const codeText = diffCodeText(row);
   const showMarker = !(rowHasKind(row, "hunk") || rowHasKind(row, "meta"));
+  const lineKind = rowHasKind(row, "added") ? "added" : rowHasKind(row, "removed") ? "removed" : "context";
+  const location = target == null ? null : target.line == null ? targetLabel(target) : `${lineKind} line ${target.line} (${target.side === "LEFT" ? "old" : "new"}) in ${target.path}`;
   const codeCell = (className = "code-cell") => <span className={className}>{showMarker && <span className="diff-marker">{diffMarker(row)}</span>}<CodeText code={codeText} language={language} syntaxContext={row.syntaxContext} /></span>;
   // Hover actions over the gutter: + opens/closes the line's comment (like clicking the row), π opens Pi inline.
   // Keyboard: the row already takes Enter/Space; the buttons stay mouse-only so rows aren't three tab stops each.
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
   const hoverActions = target == null || !showMarker ? null : <span className={"row-hover-actions" + (target.side === "LEFT" ? " left" : " right")} onMouseDown={(event) => { stop(event); event.preventDefault(); }} onClick={stop} onKeyDown={stop}>
-    <button type="button" tabIndex={-1} className="row-hover-comment" aria-label={"Comment on " + targetLabel(target)} title="Review comment on this line (shift-click extends a range)" onClick={(event) => handleRowClick(target, event.shiftKey)}>+</button>
-    <button type="button" tabIndex={-1} className="row-hover-pi" aria-label={"Ask Pi about " + targetLabel(target)} title="Ask Pi about this line (opens inline)" onClick={() => openPiThread(target)}>π</button>
+    <button type="button" tabIndex={-1} className="row-hover-comment" aria-label={"Comment on " + location} title="Review comment on this line (shift-click extends a range)" onClick={(event) => handleRowClick(target, event.shiftKey)}>+</button>
+    <button type="button" tabIndex={-1} className="row-hover-pi" aria-label={"Ask Pi about " + location} title="Ask Pi about this line (opens inline)" onClick={() => openPiThread(target)}>π</button>
   </span>;
   const unifiedCells = <><span className="num old-num">{row.oldLine ?? ""}</span><span className="num new-num">{row.newLine ?? ""}</span>{codeCell()}{threadPill}{hoverActions}</>;
   const splitCells = <><span className="num old-num">{row.oldLine ?? ""}</span><div className="split-code old-code">{row.newLine == null || rowHasKind(row, "context") || rowHasKind(row, "hunk") || rowHasKind(row, "meta") ? codeCell("code-cell split-code-cell") : null}</div><span className="num new-num">{row.newLine ?? ""}</span><div className="split-code new-code">{row.oldLine == null || rowHasKind(row, "context") || rowHasKind(row, "hunk") || rowHasKind(row, "meta") ? codeCell("code-cell split-code-cell") : null}</div>{threadPill}{hoverActions}</>;
-  return <><div className={`diff-row ${diffViewMode} ${row.kind} ${thread != null && !thread.collapsed ? "selected" : ""} ${selecting ? "range-selecting" : ""} ${inThreadRange ? "in-thread-range" : ""}`} data-path={target?.path} data-line={target?.line ?? undefined} data-side={target?.side} data-hunk={target?.hunk} role={target != null ? "button" : undefined} tabIndex={target != null ? 0 : undefined} aria-label={target != null ? `Review ${targetLabel(target)}` : undefined} onKeyDown={(event) => { if (target != null && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); handleRowClick(target, event.shiftKey); } }} onMouseDown={(event) => { if (target != null && event.button === 0) { if (isDiffCodeTarget(event.target)) return; event.preventDefault(); beginDrag(target); } }} onMouseEnter={() => { if (target != null && dragSelection != null) updateDrag(target); }} onMouseUp={() => { if (target != null) finishDrag(target); }} onClick={(event) => { if (target != null && !hasSelectedDiffCode(event)) handleRowClick(target, event.shiftKey); }}>{diffViewMode === "split" ? splitCells : unifiedCells}</div>{inlineCommentThreads.map((commentThread) => <ExistingReviewThread key={commentThread[0].id} comments={commentThread} prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} askPi={askThreadPi} />)}{rowFocusAreas.map((area) => <FocusAreaInline key={area.id} prUrl={prUrl} area={area} active={area.id === activeFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} />)}{inlineDrafts.map((draft) => <div className="inline-thread draft" id={`draft-${draft.id}`} key={draft.id}><DraftView draft={draft} drafts={drafts} setDrafts={setDrafts} editingDraftId={editingDraftId} setEditingDraftId={setEditingDraftId} /></div>)}{thread != null && <ThreadBox thread={thread} prUrl={prUrl} setThread={(updatedThread) => setThreads((current) => { const next = { ...current }; delete next[thread.key]; next[updatedThread.key] = updatedThread; return next; })} removeThread={() => setThreads((current) => { const next = { ...current }; delete next[thread.key]; return next; })} addDraft={(body) => setDrafts([...drafts, { id: newId(), path: thread.target.path, line: thread.target.line, startLine: thread.target.startLine, side: thread.target.side, body }])} />}</>;
+  return <><div className={`diff-row ${diffViewMode} ${row.kind} ${thread != null && !thread.collapsed ? "selected" : ""} ${selecting ? "range-selecting" : ""} ${inThreadRange ? "in-thread-range" : ""}`} data-path={target?.path} data-line={target?.line ?? undefined} data-side={target?.side} data-hunk={target?.hunk} role={target != null ? "button" : undefined} tabIndex={target != null ? 0 : undefined} aria-label={location == null ? undefined : `Review ${location}: ${codeText}`} onKeyDown={(event) => { if (target != null && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); handleRowClick(target, event.shiftKey); } }} onMouseDown={(event) => { if (target != null && event.button === 0) { if (isDiffCodeTarget(event.target)) return; event.preventDefault(); beginDrag(target); } }} onMouseEnter={() => { if (target != null && dragSelection != null) updateDrag(target); }} onMouseUp={() => { if (target != null) finishDrag(target); }} onClick={(event) => { if (target != null && !hasSelectedDiffCode(event)) handleRowClick(target, event.shiftKey); }}>{diffViewMode === "split" ? splitCells : unifiedCells}</div>{inlineCommentThreads.map((commentThread) => <ExistingReviewThread key={commentThread[0].id} comments={commentThread} prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} askPi={askThreadPi} />)}{rowFocusAreas.map((area) => <FocusAreaInline key={area.id} prUrl={prUrl} area={area} active={area.id === activeFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} />)}{inlineDrafts.map((draft) => <div className="inline-thread draft" id={`draft-${draft.id}`} key={draft.id}><DraftView draft={draft} drafts={drafts} setDrafts={setDrafts} editingDraftId={editingDraftId} setEditingDraftId={setEditingDraftId} /></div>)}{thread != null && <ThreadBox thread={thread} prUrl={prUrl} setThread={(updatedThread) => setThreads((current) => { const next = { ...current }; delete next[thread.key]; next[updatedThread.key] = updatedThread; return next; })} removeThread={() => setThreads((current) => { const next = { ...current }; delete next[thread.key]; return next; })} addDraft={(body) => setDrafts([...drafts, { id: newId(), path: thread.target.path, line: thread.target.line, startLine: thread.target.startLine, side: thread.target.side, body }])} />}</>;
 }
 
 /** Inline findings use persisted resolution state and disable writes while saving. */
@@ -2406,7 +2423,8 @@ function ThreadBox({ thread, prUrl, setThread, removeThread, addDraft }: { threa
   const terminalOpen = thread.terminalOpen === true;
   const { slotRef, maximized: expanded, slotStyle, toggle: toggleExpanded } = useMaximizeInPlace(!thread.collapsed);
   const [composing, setComposing] = useState(!terminalOpen);
-  const [draft, setDraft] = useState("");
+  const [unfinished, setDraft] = useUnfinishedComment(`line:${thread.key}`);
+  const draft = unfinished ?? "";
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [blame, setBlame] = useState<BlameInfo | null>(null);
@@ -2421,6 +2439,7 @@ function ThreadBox({ thread, prUrl, setThread, removeThread, addDraft }: { threa
   }, [thread.collapsed, prUrl, targetPath, targetLine, targetSide]);
   async function deleteThread(): Promise<void> {
     if (!terminalOpen) {
+      setDraft(undefined);
       removeThread();
       return;
     }
@@ -2429,6 +2448,7 @@ function ThreadBox({ thread, prUrl, setThread, removeThread, addDraft }: { threa
     setDeleteError(null);
     try {
       await api("/api/pi/terminal/delete", { method: "POST", body: JSON.stringify({ prKey: review.prKey, session: terminalSessionId("inline", thread.key) }) });
+      setDraft(undefined);
       removeThread();
     } catch (err) {
       setDeleteError(errorMessage(err));
@@ -2446,14 +2466,15 @@ ${thread.target.hunk.slice(0, 4_000)}`;
   function closeComposer(keepText: boolean): void {
     if (terminalOpen) { setComposing(false); return; }
     if (keepText) setThread({ ...thread, collapsed: true });
-    else removeThread();
+    else { setDraft(undefined); removeThread(); }
   }
   function saveDraft(): void {
     const body = draft.trim();
     if (body.length === 0) return;
     addDraft(body);
-    setDraft("");
-    setComposing(false);
+    setDraft(undefined);
+    if (terminalOpen) setComposing(false);
+    else removeThread();
   }
   return <div className="line-review-slot" ref={slotRef} style={slotStyle}><div className={`inline-thread review-thread local-thread${terminalOpen ? " terminal-open" : " comment-open"}${expanded ? " line-review-expanded pi-maximized" : ""}`}>
     <div className="thread-head">
@@ -2468,7 +2489,7 @@ ${thread.target.hunk.slice(0, 4_000)}`;
     {blame != null && <div className="thread-blame">Last changed {relativeTime(blame.authorTime)} by {blame.author} in <a href={blame.commitUrl} target="_blank" rel="noreferrer">{shortSha(blame.sha)}</a> · {blame.prNumber != null ? <a href={prUrl.replace(/\/pull\/\d+.*$/, `/pull/${blame.prNumber}`)} target="_blank" rel="noreferrer">{blame.summary}</a> : blame.summary}</div>}
     {composing && <div className="line-comment-composer">
       <MarkdownEditor autoFocus rows={2} value={draft} ariaLabel="Review comment" placeholder="Leave a review comment on this line" onChange={setDraft} onKeyDown={(event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); saveDraft(); } else if (event.key === "Escape") { event.preventDefault(); closeComposer(draft.trim().length > 0); } }} />
-      <div className="actions"><span className="muted">⌘Enter to add</span><Button variant="muted" onClick={() => { setDraft(""); closeComposer(false); }}>Cancel</Button><Button className="composer-submit" onClick={saveDraft} disabled={draft.trim().length === 0}>Add draft comment</Button></div>
+      <div className="actions"><span className="muted">⌘Enter to add</span><Button variant="muted" onClick={() => { setDraft(undefined); closeComposer(false); }}>Cancel</Button><Button className="composer-submit" onClick={saveDraft} disabled={draft.trim().length === 0}>Add draft comment</Button></div>
     </div>}
     {deleteError != null && <Flash variant="danger" className="terminal-delete-error" role="alert">Could not delete terminal: {deleteError}</Flash>}
     {terminalOpen && <InlinePiTerminal maximizable={false} session={terminalSessionId("inline", thread.key)} target={thread.target.line == null ? undefined : { path: thread.target.path, line: thread.target.line, ...(thread.target.startLine == null ? {} : { startLine: thread.target.startLine }), side: thread.target.side }} context={terminalContext} />}

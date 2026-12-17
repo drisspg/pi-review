@@ -178,29 +178,62 @@ function patchSetRowKind(text: string): string {
   return "meta patchset-meta";
 }
 
-export function contextRowsFromText(fileText: string | undefined, startLine: number, endLine: number): DiffRow[] {
-  if (fileText == null || endLine < startLine) return [];
-  const lines = fileText.split("\n");
+export function contextRowsFromText(fileText: string, startLine: number, endLine: number): DiffRow[] {
+  return contextRows(fileLines(fileText), startLine, endLine);
+}
+
+function fileLines(text: string): string[] {
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return lines;
+}
+
+function contextRows(lines: string[], startLine: number, endLine: number, oldOffset?: number): DiffRow[] {
   const rows: DiffRow[] = [];
   let tripleString: string | null = null;
   for (let line = 1; line <= Math.min(endLine, lines.length); line += 1) {
     const rowText = ` ${lines[line - 1] ?? ""}`;
-    if (line >= Math.max(1, startLine)) rows.push(diffRowWithSyntax({ kind: "context expanded-context", oldLine: line, newLine: line, text: rowText, hunk: "" }, tripleString));
+    if (line >= Math.max(1, startLine)) rows.push(diffRowWithSyntax({ kind: "context expanded-context", oldLine: oldOffset == null ? null : line + oldOffset, newLine: line, text: rowText, hunk: "" }, tripleString));
     tripleString = nextPythonTripleString(lines[line - 1] ?? "", tripleString);
   }
   return rows;
 }
 
-export function hunkNewStart(row: DiffRow): number | null {
-  const match = row.text.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-  return match == null ? null : Number.parseInt(match[1], 10);
+function hunkBounds(header: DiffRow | undefined) {
+  const match = header?.text.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+  if (!match) return null;
+  const oldCount = Number(match[2] ?? 1);
+  const newCount = Number(match[4] ?? 1);
+  // A zero-length range names the line *before* the insertion/deletion point.
+  const oldStart = Number(match[1]) + (oldCount === 0 ? 1 : 0);
+  const newStart = Number(match[3]) + (newCount === 0 ? 1 : 0);
+  return { newStart, oldEnd: oldStart + oldCount, newEnd: newStart + newCount };
 }
 
-export function lastNewLine(rows: DiffRow[]): number | null {
-  for (let index = rows.length - 1; index >= 0; index -= 1) {
-    if (rows[index].newLine != null) return rows[index].newLine;
+export function contextGap(previous: DiffRow | undefined, next: DiffRow | undefined) {
+  const before = hunkBounds(previous);
+  const after = hunkBounds(next);
+  const start = before?.newEnd ?? 1;
+  return { start, end: after == null ? Infinity : after.newStart - 1, oldOffset: before == null ? 0 : before.oldEnd - start };
+}
+
+export type ContextGap = ReturnType<typeof contextGap>;
+export type ExpandedGap = { below: DiffRow[]; above: DiffRow[]; fileEnd: number };
+
+export function remainingContext(gap: ContextGap, expanded?: ExpandedGap) {
+  return { start: gap.start + (expanded?.below.length ?? 0), end: Math.min(gap.end, expanded?.fileEnd ?? Infinity) - (expanded?.above.length ?? 0) };
+}
+
+/** Both controls reveal opposite ends of the same unchanged gap; never let their rows overlap. */
+export function expandContextGap(text: string, gap: ContextGap, expanded: ExpandedGap | undefined, direction: "above" | "below"): ExpandedGap {
+  const lines = fileLines(text);
+  const current = expanded ?? { below: [], above: [], fileEnd: lines.length };
+  const { start, end } = remainingContext(gap, current);
+  const chunkSize = 10;
+  if (direction === "below") {
+    return { ...current, below: [...current.below, ...contextRows(lines, start, Math.min(end, start + chunkSize - 1), gap.oldOffset)] };
   }
-  return null;
+  return { ...current, above: [...contextRows(lines, Math.max(start, end - chunkSize + 1), end, gap.oldOffset), ...current.above] };
 }
 
 export function isTargetInSelection(target: Target | null, selection: DragSelection | null): boolean {
