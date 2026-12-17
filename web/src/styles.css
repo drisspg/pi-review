@@ -1318,11 +1318,14 @@ body:has(.review-page) {
   position: sticky;
   top: calc(var(--sticky-toolbar-h) + var(--sticky-mode-tabs-h) + var(--space-2));
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--panel);
 }
+
+.guide-route-picker { display: none; }
 
 .guide-outline-head {
   display: flex;
@@ -1472,6 +1475,7 @@ body:has(.review-page) {
 
 .guide-overview-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
@@ -1583,6 +1587,7 @@ body:has(.review-page) {
 
 .guide-stage-head.guide-overview-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: end;
   justify-content: space-between;
   gap: var(--space-4);
@@ -1686,6 +1691,15 @@ body:has(.review-page) {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg);
+}
+
+.guide-location-status {
+  display: none;
+  margin: var(--space-3);
+}
+
+.guide-live-diff:has(.file):not(:has(.guide-step-highlight)) > .guide-location-status {
+  display: block;
 }
 
 .guide-live-diff .file {
@@ -7898,14 +7912,11 @@ summary:has(.disclosure-chevron)::-webkit-details-marker {
 
 @media (max-width: 900px) {
   .guide-workspace { grid-template-columns: minmax(0, 1fr); padding: 0; }
-  .guide-outline { position: static; display: flex; overflow-x: auto; }
-  .guide-outline-head { display: none; }
-  .guide-outline-chapter { display: contents; }
-  .guide-outline-stops { display: none; }
-  .guide-outline-entry { flex: 0 0 220px; border-top: 0; border-left: 1px solid var(--border); border-bottom: 3px solid transparent; }
-  .guide-outline-overview { border-left: 0; }
-  .guide-outline-entry.active { border-left-color: var(--border); border-bottom-color: var(--accent); }
-  .guide-outline .guide-refresh { flex: 0 0 auto; align-self: center; }
+  .guide-outline { position: static; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .guide-outline-head, .guide-outline-status { grid-column: 1 / -1; }
+  .guide-outline-entry, .guide-outline-chapter { display: none; }
+  .guide-route-picker { display: block; min-width: 0; height: var(--control-h); margin: var(--space-2) 0 var(--space-2) var(--space-3); }
+  .guide-outline .guide-refresh { grid-area: 2 / 2; margin: var(--space-2) var(--space-3); }
   .guide-stage { scroll-margin-top: 90px; }
 }
 

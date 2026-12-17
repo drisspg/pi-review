@@ -31,7 +31,7 @@ import { AnalysisError, runAnalysis, sameReviewPair } from "./lib/analysis";
 import type { AnalysisKind, AnalysisResult, AnalysisRun } from "../../src/analysis-types";
 import { isOverviewHtml } from "../../src/overview-html";
 
-import { parseGuideChapters, type GuideChapter } from "./lib/guide";
+import { nextUnreviewedStop, parseGuideChapters, type GuideChapter } from "./lib/guide";
 import { languageForPath } from "./lib/highlight";
 import { compactDuration, newId, prUrlFromKey, relativeTime, shortSha } from "./lib/pr";
 import { ReviewPipeline } from "./components/ReviewPipeline";
@@ -47,6 +47,8 @@ import "./styles.css";
 const OVERVIEW_FORMAT_KEY = "pi-review-overview-format";
 
 type DiffViewMode = "unified" | "split";
+type GuideRun = Pick<FocusReview, "running" | "error">;
+type SaveGuideProgress = (stepId: string, reviewed: boolean) => Promise<void>;
 
 type OpenPrOptions = {
   syncLocation?: boolean;
@@ -277,7 +279,7 @@ type PiPanelProps = {
   showAiReviewRecord: (record: AiReviewRecord | null | undefined) => void;
   runReview: () => Promise<void>;
   copyFeedbackPrompt: (overallBody?: string) => Promise<boolean>;
-  guideReview: FocusReview;
+  guideReview: GuideRun;
   runGuideReview: () => Promise<void>;
   focusReview: FocusReview;
   focusScanHistory: FocusScanRecord[];
@@ -547,7 +549,7 @@ function App() {
   const [aiReview, setAiReview] = useState<AiReview>({ running: false, text: "", messages: [] });
   const aiReviewRef = useRef(aiReview);
   const [aiReviewId, setAiReviewId] = useState<string | null>(null);
-  const [guideReview, setGuideReview] = useState<FocusReview>({ running: false, text: "" });
+  const [guideReview, setGuideReview] = useState<GuideRun>({ running: false });
   const [focusReview, setFocusReview] = useState<FocusReview>({ running: false, text: "" });
   const [focusScanId, setFocusScanId] = useState<string | null>(null);
   const [viewedFocusAreaIds, setViewedFocusAreaIds] = useState<Record<string, boolean>>({});
@@ -717,10 +719,6 @@ function App() {
     setExplain({ running: false, text: record?.answer ?? "", error: null });
   }
 
-  function showGuideReviewRecord(record: GuideReviewRecord | null | undefined) {
-    setGuideReview({ running: false, text: record?.answer ?? "" });
-  }
-
   function showFocusScanRecord(record: FocusScanRecord | null | undefined) {
     const savedAreas = parseFocusAreas(record?.answer ?? "");
     setFocusReview({ running: false, text: record?.answer ?? "" });
@@ -759,7 +757,7 @@ function App() {
     setInvalidDraftIds({});
     showAiReviewRecord(data.aiReview);
     showFocusScanRecord(data.focusScan);
-    showGuideReviewRecord(data.guideReview);
+    setGuideReview({ running: false });
     showOverviewRecord(data.overview);
     showExplainRecord(data.explain);
     setReviewMode("diff");
@@ -866,7 +864,7 @@ function App() {
       setOpenFiles((current) => ({ ...initialOpenFiles(data), ...current }));
       showAiReviewRecord(data.aiReview);
       showFocusScanRecord(data.focusScan);
-      showGuideReviewRecord(data.guideReview);
+      setGuideReview({ running: false });
       showOverviewRecord(data.overview);
       showExplainRecord(data.explain);
       void runAutomaticPiReviews(data);
@@ -943,14 +941,19 @@ function App() {
     }
   }
 
-  function saveGuideProgress(viewedIds: Record<string, boolean>): void {
+  const pendingGuideSaves = useRef(new Set<string>());
+  async function saveGuideProgress(stepId: string, reviewed: boolean): Promise<void> {
     const record = review?.guideReview;
-    if (record == null || record.answer !== guideReview.text) return;
-    const now = new Date().toISOString();
-    const stepStates = Object.fromEntries(parseGuideChapters(record.answer).flatMap((chapter) => chapter.steps).map((step) => [step.id, { reviewed: viewedIds[step.id] === true, updatedAt: now }]));
-    void api<{ guide: GuideReviewRecord }>("/api/guide-review/progress", { method: "POST", body: JSON.stringify({ prKey: record.prKey, id: record.id, stepStates }) })
-      .then(({ guide }) => updateCachedReview(record.prKey, (current) => current.guideReview?.id === guide.id ? { ...current, guideReview: guide } : current))
-      .catch((err) => setError(`Saving guide progress failed: ${errorMessage(err)}`));
+    if (!record) throw new Error("No matching saved walkthrough.");
+    if (pendingGuideSaves.current.has(record.id)) throw new Error("A progress save is already pending.");
+    pendingGuideSaves.current.add(record.id);
+    try {
+      const stepStates = { ...record.stepStates, [stepId]: { reviewed, updatedAt: new Date().toISOString() } };
+      const { guide } = await api<{ guide: GuideReviewRecord }>("/api/guide-review/progress", { method: "POST", body: JSON.stringify({ prKey: record.prKey, id: record.id, stepStates }) });
+      updateCachedReview(record.prKey, (current) => current.guideReview?.id === guide.id ? { ...current, guideReview: guide } : current);
+    } finally {
+      pendingGuideSaves.current.delete(record.id);
+    }
   }
 
   /** Outside clicks fold transient comment composers only; a running Pi terminal stays open until explicitly collapsed. */
@@ -1152,7 +1155,7 @@ function App() {
           updateAiReview((current) => ({ ...current, ...update, progress: progress ?? null }));
           setFocusReview((current) => ({ ...current, ...update, error: undefined, rawAnswer: undefined }));
           break;
-        case "guide-review": setGuideReview((current) => ({ ...current, ...update })); break;
+        case "guide-review": setGuideReview({ running: true }); break;
         case "code-walk": setOverview((current) => ({ ...current, ...update, error: null })); break;
         case "explain": setExplain((current) => ({ ...current, ...update, error: null })); break;
       }
@@ -1168,7 +1171,7 @@ function App() {
       const cached = updateCachedReview(target.pr.key, (current) => results.reduce(cacheAnalysisResult, current));
       for (const result of results) switch (result.kind) {
         case "main-review": showAiReviewRecord(result.record); break;
-        case "guide-review": showGuideReviewRecord(result.record); break;
+        case "guide-review": setGuideReview({ running: false }); break;
         case "code-walk": showOverviewRecord(result.record); break;
         case "explain": showExplainRecord(result.record); break;
         case "focus-review":
@@ -1189,9 +1192,9 @@ function App() {
           updateAiReview((current) => ({ ...current, running: false, activity: undefined, progress: err instanceof AnalysisError && err.progress ? err.progress : current.progress }));
           setFocusReview((current) => ({ ...current, running: false, activity: undefined, error: message, rawAnswer: err instanceof AnalysisError ? err.rawAnswer : undefined }));
           break;
-        case "guide-review": setGuideReview({ running: false, text: `Guide generation failed: ${message}` }); break;
-        case "code-walk": setOverview({ running: false, text: "", error: message }); break;
-        case "explain": setExplain({ running: false, text: "", error: message }); break;
+        case "guide-review": setGuideReview({ running: false, error: message }); break;
+        case "code-walk": setOverview(current => ({ ...current, running: false, activity: undefined, error: message })); break;
+        case "explain": setExplain(current => ({ ...current, running: false, activity: undefined, error: message })); break;
       }
     }
   }
@@ -1517,10 +1520,9 @@ function clampSidePanelWidth(width: number): number {
 
 type SideTab = "review" | "pi" | "comments";
 
-function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { reviewMode: "guide" | "diff"; setReviewMode: (mode: "guide" | "diff") => void; overview: FlowDag; runOverview: (force?: boolean) => Promise<void>; explain: FlowDag; runExplain: (force?: boolean) => Promise<void>; saveGuideProgress: (viewedIds: Record<string, boolean>) => void; piPanel: PiPanelProps; reviewEvent: "COMMENT" | "APPROVE" | "REQUEST_CHANGES"; setReviewEvent: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES") => void; reviewBody: string; setReviewBody: (body: string) => void; draftSaveStatus: "idle" | "saving" | "saved" | "error"; draftSaveError: string | null; retryDraftSave: () => void; archiveReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<void>; discardReview: () => Promise<void>; submitReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<void>; submitting: boolean; invalidDraftIds: Record<string, boolean>; refreshingActivity: boolean; githubDrafts: GitHubDraftControls; barMenu: ReactNode; goHome: () => void }) {
+function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { reviewMode: "guide" | "diff"; setReviewMode: (mode: "guide" | "diff") => void; overview: FlowDag; runOverview: (force?: boolean) => Promise<void>; explain: FlowDag; runExplain: (force?: boolean) => Promise<void>; saveGuideProgress: SaveGuideProgress; piPanel: PiPanelProps; reviewEvent: "COMMENT" | "APPROVE" | "REQUEST_CHANGES"; setReviewEvent: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES") => void; reviewBody: string; setReviewBody: (body: string) => void; draftSaveStatus: "idle" | "saving" | "saved" | "error"; draftSaveError: string | null; retryDraftSave: () => void; archiveReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<void>; discardReview: () => Promise<void>; submitReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<void>; submitting: boolean; invalidDraftIds: Record<string, boolean>; refreshingActivity: boolean; githubDrafts: GitHubDraftControls; barMenu: ReactNode; goHome: () => void }) {
   const diffViewLabel = props.diffViewMode === "unified" ? "Split view" : "Unified view";
   const reviewMode = props.reviewMode;
-  const [viewedGuideIds, setViewedGuideIds] = useState<Record<string, boolean>>({});
   const [sideTab, setSideTab] = useState<SideTab>("review");
   const [sideCollapsed, setSideCollapsed] = useState(true);
   const [sideFocused, setSideFocused] = useState(false);
@@ -1598,7 +1600,8 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
   const draftCount = props.drafts.length;
   const piActivity = props.piPanel.review.messages.length + (props.piPanel.review.text.length > 0 && props.piPanel.review.messages.length === 0 ? 1 : 0);
   const focusCount = props.focusAreas.length;
-  const guideChapters = useMemo(() => parseGuideChapters(props.piPanel.guideReview.text), [props.piPanel.guideReview.text]);
+  const guideText = props.review.guideReview?.answer ?? "";
+  const guideChapters = useMemo(() => parseGuideChapters(guideText), [guideText]);
   const piBadge = focusCount > 0 ? focusCount : piActivity > 0 ? piActivity : null;
   const commentCount = props.review.comments.length + props.review.issueComments.length + props.review.reviewSummaries.length;
   function openSidePanel(tab: SideTab): void {
@@ -1611,14 +1614,9 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
     if (mode === "guide") {
       setSideFocused(false);
       setSideCollapsed(true);
-      if (props.piPanel.guideReview.text.trim().length === 0 && !props.piPanel.guideReview.running) void props.piPanel.runGuideReview();
+      if (!guideText && !props.piPanel.guideReview.running) void props.piPanel.runGuideReview();
     }
   }
-  useEffect(() => {
-    const record = props.review.guideReview;
-    if (record != null && record.answer === props.piPanel.guideReview.text) setViewedGuideIds(Object.fromEntries(Object.entries(record.stepStates ?? {}).filter(([, state]) => state.reviewed).map(([id]) => [id, true])));
-    else setViewedGuideIds({});
-  }, [props.piPanel.guideReview.text, props.review.guideReview?.id]);
   useEffect(() => {
     if (!sideFocused) return;
     function restorePanel(event: KeyboardEvent): void {
@@ -1662,13 +1660,10 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
     }
     window.setTimeout(tryScroll, 50);
   }
-  function prepareGuideStep(step: FocusArea): void {
-    if (props.openFiles[step.path] === false) props.setOpenFiles({ ...props.openFiles, [step.path]: true });
-  }
   function renderGuideDiff(step: FocusArea): ReactNode {
     const file = props.review.files.find((candidate) => candidate.filename === step.path);
     if (file == null) return <Flash variant="danger">The guide references {step.path}, but that file is not in the current diff.</Flash>;
-    return <DiffAnnotationsContext.Provider value={annotations}><FileDiff key={file.filename} file={file} {...props} /></DiffAnnotationsContext.Provider>;
+    return <DiffAnnotationsContext.Provider value={annotations}><FileDiff key={file.filename} file={file} guideStep={step} {...props} /></DiffAnnotationsContext.Provider>;
   }
   const sidePanel = sideCollapsed ? null : <>
     {!sideFocused && <div className="resize-handle" role="separator" aria-label="Resize side panel" onMouseDown={(event) => startResizeSidePanel(event, props.sideWidth, props.setSideWidth)} />}
@@ -1719,7 +1714,7 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
             {props.barMenu}
           </div>
         </div>
-        {reviewMode === "guide" ? <GuideReview review={props.review} chapters={guideChapters} viewedIds={viewedGuideIds} setViewedIds={setViewedGuideIds} guideReview={props.piPanel.guideReview} runGuideReview={props.piPanel.runGuideReview} overview={props.overview} runOverview={props.runOverview} explain={props.explain} runExplain={props.runExplain} onProgress={props.saveGuideProgress} onActivate={prepareGuideStep} renderDiff={renderGuideDiff} /> : <main className="files">
+        {reviewMode === "guide" ? <GuideReview key={props.review.guideReview?.id ?? pr.headSha} review={props.review} chapters={guideChapters} guideReview={props.piPanel.guideReview} runGuideReview={props.piPanel.runGuideReview} overview={props.overview} runOverview={props.runOverview} explain={props.explain} runExplain={props.runExplain} onProgress={props.saveGuideProgress} renderDiff={renderGuideDiff} /> : <main className="files">
           <PrSummary pr={props.review.pr} />
           {interdiffError != null && <div className="interdiff-banner" role="status">
             <span>Couldn't compare against your last-reviewed commit {shortSha(sinceSha ?? "")} (it may have been force-pushed away) — showing all changes. {interdiffError}</span>
@@ -1825,33 +1820,28 @@ function PrSummary({ pr }: { pr: StoredPullRequest }) {
 function focusAreaLocation(area: Pick<FocusArea, "path" | "startLine" | "endLine">): string {  return `${area.path}:${area.startLine === area.endLine ? area.startLine : `${area.startLine}-${area.endLine}`}`;
 }
 
-function GuideReview({ review, chapters, viewedIds, setViewedIds, guideReview, runGuideReview, overview, runOverview, explain, runExplain, onProgress, onActivate, renderDiff }: { review: OpenResponse; chapters: GuideChapter[]; viewedIds: Record<string, boolean>; setViewedIds: React.Dispatch<React.SetStateAction<Record<string, boolean>>>; guideReview: FocusReview; runGuideReview: () => Promise<void>; overview: FlowDag; runOverview: (force?: boolean) => Promise<void>; explain: FlowDag; runExplain: (force?: boolean) => Promise<void>; onProgress: (viewedIds: Record<string, boolean>) => void; onActivate: (step: FocusArea) => void; renderDiff: (step: FocusArea) => ReactNode }) {
+function GuideReview({ review, chapters, guideReview, runGuideReview, overview, runOverview, explain, runExplain, onProgress, renderDiff }: { review: OpenResponse; chapters: GuideChapter[]; guideReview: GuideRun; runGuideReview: () => Promise<void>; overview: FlowDag; runOverview: (force?: boolean) => Promise<void>; explain: FlowDag; runExplain: (force?: boolean) => Promise<void>; onProgress: SaveGuideProgress; renderDiff: (step: FocusArea) => ReactNode }) {
+  const states = review.guideReview?.stepStates;
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const walkthrough = useMemo(() => chapters.flatMap((chapter, chapterIndex) => chapter.steps.map((step) => ({ chapter, chapterIndex, step }))), [chapters]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  // Without a walkthrough the overview is all there is to show.
-  const overviewSelected = selectedId === "overview" || walkthrough.length === 0;
-  const activeIndex = Math.max(0, walkthrough.findIndex(({ step }) => step.id === selectedId));
-  const active = overviewSelected ? null : walkthrough[activeIndex] ?? null;
-  const reviewedCount = walkthrough.filter(({ step }) => viewedIds[step.id]).length;
+  const reviewedCount = walkthrough.filter(({ step }) => states?.[step.id]?.reviewed).length;
+  // This component is keyed by the saved guide: orient on Overview, or resume a started route.
+  const firstOutstanding = walkthrough.find(({ step }) => !states?.[step.id]?.reviewed) ?? walkthrough[0];
+  const [selectedId, setSelectedId] = useState(() => reviewedCount ? firstOutstanding.step.id : "overview");
+  const activeIndex = walkthrough.findIndex(({ step }) => step.id === selectedId);
+  const active = walkthrough[activeIndex];
+  const overviewSelected = active == null;
+  const complete = reviewedCount > 0 && reviewedCount === walkthrough.length;
+  const nextOutstanding = nextUnreviewedStop(walkthrough, activeIndex, states);
+  const activeReviewed = active != null && states?.[active.step.id]?.reviewed === true;
 
-  // Whether the overview was picked for the reviewer rather than by them.
-  const autoOverview = useRef(false);
   const [askingPi, setAskingPi] = useState(false);
   const overviewHtml = isOverviewHtml(overview.text);
   // Text (a terminal-style explanation) or Visual (the overview page); the reviewer's pick sticks.
   const [overviewFormat, setOverviewFormat] = useState<"text" | "visual">(() => localStorage.getItem(OVERVIEW_FORMAT_KEY) === "visual" ? "visual" : "text");
   useEffect(() => { localStorage.setItem(OVERVIEW_FORMAT_KEY, overviewFormat); }, [overviewFormat]);
   const showVisual = overviewFormat === "visual";
-
-  useEffect(() => {
-    if (walkthrough.length === 0) return;
-    const started = walkthrough.some(({ step }) => viewedIds[step.id]);
-    if (selectedId === "overview" ? !(autoOverview.current && started) : walkthrough.some(({ step }) => step.id === selectedId)) return;
-    // Orient on the overview first. Once the walkthrough is under way (its progress can arrive
-    // after the chapters), resume at the first unreviewed stop.
-    autoOverview.current = !started;
-    setSelectedId(started ? (walkthrough.find(({ step }) => !viewedIds[step.id]) ?? walkthrough[0]).step.id : "overview");
-  }, [selectedId, viewedIds, walkthrough]);
 
   // Showing a format (or a new HEAD) asks the server for it unforced: a current saved artifact is
   // reused, and a missing or stale one (older version, pre-page markdown overview) is rebuilt.
@@ -1861,74 +1851,43 @@ function GuideReview({ review, chapters, viewedIds, setViewedIds, guideReview, r
     if (!showVisual && !explain.running && explain.error == null) void runExplain(false);
   }, [overviewSelected, showVisual, review.pr.headSha]);
 
-  useEffect(() => {
-    if (active == null) return;
-    const step = active.step;
-    onActivate(step);
-    let cancelled = false;
-    let attempts = 0;
-    let timer = 0;
-    function reveal(): void {
-      if (cancelled) return;
-      const stage = document.querySelector<HTMLElement>(".guide-live-diff");
-      if (stage == null) return;
-      stage.querySelectorAll(".guide-step-highlight").forEach((row) => row.classList.remove("guide-step-highlight"));
-      const rows = [...stage.querySelectorAll<HTMLElement>(`.diff-row[data-path="${CSS.escape(step.path)}"][data-line]`)].filter((row) => {
-        const line = Number.parseInt(row.dataset.line ?? "", 10);
-        return line >= step.startLine && line <= step.endLine;
-      });
-      rows.forEach((row) => row.classList.add("guide-step-highlight"));
-      const target = rows[0] ?? stage.querySelector<HTMLElement>(`#file-${CSS.escape(step.path)}`);
-      if (target != null) target.scrollIntoView({ behavior: "smooth", block: "center" });
-      else if (++attempts < 20) timer = window.setTimeout(reveal, 100);
-    }
-    timer = window.setTimeout(reveal, 50);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-      document.querySelectorAll(".guide-step-highlight").forEach((row) => row.classList.remove("guide-step-highlight"));
-    };
-  }, [active?.step.id]);
-
   function activate(id: string): void {
-    autoOverview.current = false;
+    setSaveError(null);
     setSelectedId(id);
     window.setTimeout(() => document.querySelector(".guide-stage")?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
   }
 
-  function toggleReviewed(step: FocusArea): void {
-    const reviewed = !(viewedIds[step.id] ?? false);
-    const next = { ...viewedIds, [step.id]: reviewed };
-    setViewedIds(next);
-    onProgress(next);
-    // Marking the active stop reviewed advances to the next unreviewed stop.
-    if (reviewed && active?.step.id === step.id) {
-      const following = walkthrough.slice(activeIndex + 1).find(({ step: candidate }) => next[candidate.id] !== true);
-      if (following != null) activate(following.step.id);
+  async function toggleReviewed(): Promise<void> {
+    if (active == null || saving) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await onProgress(active.step.id, !activeReviewed);
+      if (!activeReviewed && nextOutstanding != null) setSelectedId(nextOutstanding);
+    } catch (err) {
+      setSaveError(`Saving guide progress failed: ${errorMessage(err)}`);
+    } finally {
+      setSaving(false);
     }
   }
 
   function move(direction: -1 | 1): void {
-    // Moving forward means the reviewer is done with the current stop.
-    if (direction === 1 && active != null && viewedIds[active.step.id] !== true) {
-      const next = { ...viewedIds, [active.step.id]: true };
-      setViewedIds(next);
-      onProgress(next);
-    }
-    const target = walkthrough[activeIndex + direction];
-    if (target != null) activate(target.step.id);
+    if (saving) return;
+    if (direction === 1 && !activeReviewed) { void toggleReviewed(); return; }
+    const next = direction === 1 && nextOutstanding != null ? nextOutstanding : walkthrough[activeIndex + direction]?.step.id;
+    if (next != null) activate(next);
   }
 
   // Keyboard-first review; re-registered each render so the handlers see current state.
   useEffect(() => {
     function handleKey(event: KeyboardEvent): void {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (saving || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
-      if (target != null && (target.isContentEditable || target.closest("input, textarea, select, [contenteditable], .xterm, .review-modal-card") != null)) return;
+      if (target?.closest("button, a, summary, input, textarea, select, [contenteditable], [role=button], [role=menu], [role=tablist], .xterm, .review-modal-card")) return;
       if (active == null) {
         if (walkthrough.length > 0 && (event.key === "j" || event.key === "ArrowRight")) {
           event.preventDefault();
-          activate((walkthrough.find(({ step }) => !viewedIds[step.id]) ?? walkthrough[0]).step.id);
+          activate(firstOutstanding.step.id);
         }
         return;
       }
@@ -1940,7 +1899,7 @@ function GuideReview({ review, chapters, viewedIds, setViewedIds, guideReview, r
         move(-1);
       } else if (event.key === "r") {
         event.preventDefault();
-        toggleReviewed(active.step);
+        void toggleReviewed();
       } else if (event.key === "o") {
         event.preventDefault();
         activate("overview");
@@ -1954,24 +1913,28 @@ function GuideReview({ review, chapters, viewedIds, setViewedIds, guideReview, r
     <div className="guide-workspace">
       <nav className="guide-outline" aria-label="Review route">
         <div className="guide-outline-head"><strong>Review route</strong><span>{reviewedCount}/{walkthrough.length} reviewed</span></div>
-        <button type="button" className={`guide-outline-entry guide-outline-overview${overviewSelected ? " active" : ""}`} onClick={() => activate("overview")}>
+        <select className="guide-route-picker" aria-label="Review route stop" disabled={saving} value={selectedId} onChange={event => activate(event.target.value)}>
+          <option value="overview">Overview</option>
+          {chapters.map(chapter => <optgroup key={chapter.id} label={chapter.title}>{chapter.steps.map(step => <option key={step.id} value={step.id}>{step.title}{states?.[step.id]?.reviewed ? " · reviewed" : ""}</option>)}</optgroup>)}
+        </select>
+        <button type="button" disabled={saving} className={`guide-outline-entry guide-outline-overview${overviewSelected ? " active" : ""}`} onClick={() => activate("overview")}>
           <span className="guide-outline-number" aria-hidden="true">◇</span>
           <span className="guide-outline-title"><strong>Overview</strong><small>visual orientation</small></span>
         </button>
         {chapters.map((chapter, chapterIndex) => {
-          const reviewed = chapter.steps.filter((step) => viewedIds[step.id]).length;
+          const reviewed = chapter.steps.filter((step) => states?.[step.id]?.reviewed).length;
           const expanded = active?.chapter.id === chapter.id;
-          const target = chapter.steps.find((step) => !viewedIds[step.id]) ?? chapter.steps[0];
+          const target = chapter.steps.find((step) => !states?.[step.id]?.reviewed) ?? chapter.steps[0];
           return <div className={`guide-outline-chapter${expanded ? " expanded" : ""}`} key={chapter.id}>
-            <button type="button" className={`guide-outline-entry${expanded ? " active" : ""}${reviewed === chapter.steps.length ? " complete" : ""}`} onClick={() => activate(target.id)}>
+            <button type="button" disabled={saving} aria-expanded={expanded} className={`guide-outline-entry${expanded ? " active" : ""}${reviewed === chapter.steps.length ? " complete" : ""}`} onClick={() => activate(target.id)}>
               <span className="guide-outline-number">{String(chapterIndex + 1).padStart(2, "0")}</span>
               <span className="guide-outline-title"><strong>{chapter.title}</strong><small>{reviewed}/{chapter.steps.length} stops</small></span>
             </button>
             {expanded && <div className="guide-outline-stops">
               {chapter.steps.map((step) => {
                 const stepSelected = active?.step.id === step.id;
-                const stepReviewed = viewedIds[step.id] ?? false;
-                return <button type="button" key={step.id} aria-expanded={stepSelected} className={`guide-outline-stop${stepSelected ? " active" : ""}${stepReviewed ? " reviewed" : ""}`} onClick={() => activate(step.id)}>
+                const stepReviewed = states?.[step.id]?.reviewed ?? false;
+                return <button type="button" key={step.id} disabled={saving} aria-label={`${step.title}, ${stepReviewed ? "reviewed" : "not reviewed"}`} aria-current={stepSelected ? "step" : undefined} className={`guide-outline-stop${stepSelected ? " active" : ""}${stepReviewed ? " reviewed" : ""}`} onClick={() => activate(step.id)}>
                   <span className="guide-outline-stop-mark" aria-hidden="true">{stepReviewed ? "✓" : "•"}</span>
                   <span className="guide-outline-stop-title">{step.title}</span>
                 </button>;
@@ -1979,44 +1942,55 @@ function GuideReview({ review, chapters, viewedIds, setViewedIds, guideReview, r
             </div>}
           </div>;
         })}
-        {chapters.length === 0 && <p className="guide-outline-status" role="status">{guideReview.running ? "Building the walkthrough…" : guideReview.text.startsWith("Guide generation failed:") ? guideReview.text : "No walkthrough yet."}</p>}
-        <Button variant="muted" className="small-muted-button guide-refresh" onClick={() => void runGuideReview()} disabled={guideReview.running}>{chapters.length > 0 ? guideReview.running ? "Rebuilding…" : "Refresh walkthrough" : guideReview.running ? "Building…" : "Build walkthrough"}</Button>
+        {(guideReview.error || chapters.length === 0) && <p className="guide-outline-status" role="status">{guideReview.error ? `Guide generation failed: ${guideReview.error}` : guideReview.running ? "Building the walkthrough…" : "No walkthrough yet."}</p>}
+        <Button variant="muted" className="small-muted-button guide-refresh" onClick={() => void runGuideReview()} disabled={guideReview.running || saving}>{chapters.length > 0 ? guideReview.running ? "Rebuilding…" : "Refresh walkthrough" : guideReview.running ? "Building…" : "Build walkthrough"}</Button>
       </nav>
       {overviewSelected ? <section className="guide-stage guide-overview">
+        <Tabs value={overviewFormat} onValueChange={({ value }) => setOverviewFormat(value as typeof overviewFormat)}>
         <header className="guide-stage-head guide-overview-head">
           <div><span className="guide-chapter-number">Overview</span><h3>What’s going on in this change</h3></div>
           <div className="guide-overview-actions">
-            <div className="overview-format" role="tablist" aria-label="Overview format">
-              {(["text", "visual"] as const).map((format) => <button key={format} type="button" role="tab" aria-selected={overviewFormat === format} className={`side-tab${overviewFormat === format ? " active" : ""}`} onClick={() => setOverviewFormat(format)}>{format === "text" ? "Text" : "Visual"}</button>)}
-            </div>
+            <TabList className="overview-format" aria-label="Overview format">
+              {(["text", "visual"] as const).map(format => <Tab key={format} value={format} className={`side-tab${overviewFormat === format ? " active" : ""}`}>{format === "text" ? "Text" : "Visual"}</Tab>)}
+            </TabList>
             {showVisual && overviewHtml && !overview.running && <Button variant="muted" className="small-muted-button" onClick={() => openOverviewInTab(overview.text)}>Open in new tab</Button>}
             {showVisual
               ? <Button variant="muted" className="small-muted-button" onClick={() => void runOverview()} disabled={overview.running}>{overview.running ? "Building…" : overviewHtml ? "Refresh overview" : "Build overview"}</Button>
               : <Button variant="muted" className="small-muted-button" onClick={() => void runExplain()} disabled={explain.running}>{explain.running ? "Writing…" : explain.text ? "Refresh explanation" : "Explain"}</Button>}
           </div>
         </header>
-        {showVisual
-          ? overview.error != null ? <Flash variant="danger">Overview failed: {overview.error}</Flash> : overview.running && !overviewHtml ? <div className="guide-overview-loading"><span className="spinner" /><p>Building a focused visual explanation of this PR…</p>{overview.activity != null && <AgentActivityLine activity={overview.activity} />}</div> : overviewHtml ? <OverviewPage html={overview.text} prUrl={review.pr.url} /> : null
-          : explain.error != null ? <Flash variant="danger">Explanation failed: {explain.error}</Flash> : explain.running && !explain.text ? <div className="guide-overview-loading"><span className="spinner" /><p>Explaining what this PR does…</p>{explain.activity != null && <AgentActivityLine activity={explain.activity} />}</div> : explain.text ? <div className="overview-text"><MarkdownText text={explain.text} fileLinks={{ prUrl: review.pr.url }} sections /></div> : null}
+        <TabPanel value="visual">{showVisual && <>
+          {overview.error != null && <Flash variant="danger" role="alert">Overview failed: {overview.error}</Flash>}
+          {overviewHtml ? <OverviewPage html={overview.text} prUrl={review.pr.url} /> : overview.running && <div className="guide-overview-loading"><span className="spinner" /><p>Building a focused visual explanation of this PR…</p>{overview.activity != null && <AgentActivityLine activity={overview.activity} />}</div>}
+        </>}</TabPanel>
+        <TabPanel value="text">{!showVisual && <>
+          {explain.error != null && <Flash variant="danger" role="alert">Explanation failed: {explain.error}</Flash>}
+          {explain.text ? <div className="overview-text"><MarkdownText text={explain.text} fileLinks={{ prUrl: review.pr.url }} sections /></div> : explain.running && <div className="guide-overview-loading"><span className="spinner" /><p>Explaining what this PR does…</p>{explain.activity != null && <AgentActivityLine activity={explain.activity} />}</div>}
+        </>}</TabPanel>
+        </Tabs>
         <details className="overview-page-ask" onToggle={(event) => { if ((event.target as HTMLDetailsElement).open) setAskingPi(true); }}>
           <summary><span className="disclosure-chevron" aria-hidden="true">›</span><span className="kicker">Ask Pi about this change</span></summary>
           {askingPi && <InlinePiTerminal title="Pi · overview" session={terminalSessionId("guide", "overview")} context={"You are orienting a reviewer in this pull request from its guide overview. Answer questions about structure and intent, investigate the change, and keep all work grounded in this PR's worktree."} />}
         </details>
-      </section> : active == null ? null : <section className="guide-stage">
+      </section> : <section className="guide-stage">
         <header className="guide-stage-head">
           <span className="guide-chapter-number">Chapter {active.chapterIndex + 1} of {chapters.length}</span>
           <h3>{active.chapter.title}</h3>
           {active.chapter.body.length > 0 && <MarkdownText text={active.chapter.body} fileLinks={{ prUrl: review.pr.url }} />}
         </header>
         <section className="guide-active-stop">
-          <div><span className="guide-chapter-number">Stop {active.chapter.steps.indexOf(active.step) + 1} of {active.chapter.steps.length}</span><h4>{active.step.title}</h4><code>{focusAreaLocation(active.step)}</code><label className="guide-reviewed-check"><Checkbox checked={viewedIds[active.step.id] ?? false} onChange={() => toggleReviewed(active.step)} />Reviewed</label></div>
+          <div><span className="guide-chapter-number">Stop {active.chapter.steps.indexOf(active.step) + 1} of {active.chapter.steps.length}</span><h4>{active.step.title}</h4><code>{focusAreaLocation(active.step)}</code><label className="guide-reviewed-check"><Checkbox checked={activeReviewed} disabled={saving} onChange={() => void toggleReviewed()} />Mark stop reviewed</label></div>
+          {saveError != null && <Flash variant="danger" role="alert">{saveError}</Flash>}
           {active.step.body.length > 0 && <MarkdownText text={active.step.body} fileLinks={{ prUrl: review.pr.url }} />}
         </section>
-        <div className="guide-live-diff">{renderDiff(active.step)}</div>
+        <div className="guide-live-diff">
+          <p className="guide-location-status" role="status">This HEAD location is not in the displayed diff.</p>
+          {renderDiff(active.step)}
+        </div>
         <footer className="guide-step-navigation">
-          <Button variant="muted" disabled={activeIndex === 0} onClick={() => move(-1)}>← Previous</Button>
+          <Button variant="muted" disabled={saving || activeIndex === 0} onClick={() => move(-1)}>← Previous</Button>
           <span>Stop {activeIndex + 1} of {walkthrough.length}<span className="guide-key-hints"><kbd>j</kbd>/<kbd>k</kbd> stops · <kbd>r</kbd> reviewed · <kbd>o</kbd> overview</span></span>
-          <Button disabled={activeIndex === walkthrough.length - 1 && active != null && (viewedIds[active.step.id] ?? false)} onClick={() => move(1)}>{activeIndex === walkthrough.length - 1 ? "Walkthrough complete" : `Next: ${walkthrough[activeIndex + 1].step.title}`} →</Button>
+          <Button disabled={saving || complete} onClick={() => move(1)}>{complete ? "Walkthrough complete" : activeReviewed ? "Next unreviewed stop →" : nextOutstanding != null ? "Mark reviewed & next →" : "Mark reviewed"}</Button>
         </footer>
       </section>}
     </div>
@@ -2131,6 +2105,7 @@ function additionalHeadRows(rows: DiffRow[], alreadyShown: DiffRow[]): DiffRow[]
 
 /** Props threaded unchanged from FileDiff down to every rendered diff row. */
 type RowPlumbingProps = {
+  guideStep?: FocusArea;
   setThreads: DiffProps["setThreads"];
   drafts: DraftComment[];
   setDrafts: (drafts: DraftComment[]) => void;
@@ -2178,13 +2153,20 @@ function usePatchSeedTexts(file: PullFile, pr: StoredPullRequest): PatchSeedText
   return seeds;
 }
 
-function FileDiff({ file, review, openFiles, setOpenFiles, expandedNeighborRows, expandNeighbor, setThreads, setViewed, drafts, setDrafts, dragSelection, beginDrag, updateDrag, finishDrag, handleRowClick, openPiThread, refreshGithubActivity, commentCollapseSignal, commentsCollapsed, diffViewMode, focusAreas, activeFocusAreaId, collapsedFocusAreaIds, setCollapsedFocusAreaIds }: Omit<DiffProps, "threads" | "setActiveFocusAreaId"> & { file: PullFile }) {
+function FileDiff({ file, guideStep, review, openFiles, setOpenFiles, expandedNeighborRows, expandNeighbor, setThreads, setViewed, drafts, setDrafts, dragSelection, beginDrag, updateDrag, finishDrag, handleRowClick, openPiThread, refreshGithubActivity, commentCollapseSignal, commentsCollapsed, diffViewMode, focusAreas, activeFocusAreaId, collapsedFocusAreaIds, setCollapsedFocusAreaIds }: Omit<DiffProps, "threads" | "setActiveFocusAreaId"> & { file: PullFile; guideStep?: FocusArea }) {
   const annotations = useContext(DiffAnnotationsContext);
   const seedTexts = usePatchSeedTexts(file, review.pr);
   const rows = useMemo(() => parsePatchRows(file.patch, seedTexts), [file.patch, seedTexts]);
   const patchSetSections = useMemo(() => parsePatchSetSections(file.patch), [file.patch]);
   const fileReview = review.fileReviews.find((state) => state.path === file.filename);
   const open = openFiles[file.filename] ?? true;
+  const fileElement = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (guideStep && !open) setOpenFiles({ ...openFiles, [file.filename]: true });
+  }, [guideStep]);
+  useEffect(() => {
+    if (guideStep && open) fileElement.current?.querySelector(".guide-step-highlight")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [guideStep, open]);
   const reviewCommentThreads = annotations.commentThreadsByFile.get(file.filename) ?? [];
   const gaps = useMemo(() => fileContextGaps(file, rows, expandedNeighborRows), [file, rows, expandedNeighborRows]);
   const shownRows = useMemo(() => [...rows, ...[...gaps.values()].flatMap(({ expanded }) => expanded == null ? [] : [...expanded.below, ...expanded.above])], [rows, gaps]);
@@ -2210,7 +2192,7 @@ function FileDiff({ file, review, openFiles, setOpenFiles, expandedNeighborRows,
     const target = commentTarget(thread[0]);
     return !targetIsRendered(shownRows, target) && !targetIsRendered(commentAnchorRows, target);
   }), [reviewCommentThreads, shownRows, commentAnchorRows]);
-  const rowProps: RowPlumbingProps = { setThreads, drafts, setDrafts, dragSelection, beginDrag, updateDrag, finishDrag, handleRowClick, openPiThread, prUrl: review.pr.url, refreshGithubActivity, collapseSignal: commentCollapseSignal, commentsCollapsed, diffViewMode, activeFocusAreaId, collapsedFocusAreaIds, setCollapsedFocusAreaIds };
+  const rowProps: RowPlumbingProps = { guideStep, setThreads, drafts, setDrafts, dragSelection, beginDrag, updateDrag, finishDrag, handleRowClick, openPiThread, prUrl: review.pr.url, refreshGithubActivity, collapseSignal: commentCollapseSignal, commentsCollapsed, diffViewMode, activeFocusAreaId, collapsedFocusAreaIds, setCollapsedFocusAreaIds };
   const diffBody = patchSetSections.length > 0
     ? <PatchSetRows file={file} sections={patchSetSections} {...rowProps} />
     : rows.length === 0
@@ -2223,7 +2205,7 @@ function FileDiff({ file, review, openFiles, setOpenFiles, expandedNeighborRows,
     setOpenFiles({ ...openFiles, [file.filename]: nextOpen });
     if (!nextOpen && section != null && headerTop != null && section.getBoundingClientRect().top < headerTop - 1) window.setTimeout(() => section.scrollIntoView({ block: "start" }), 0);
   }
-  return <section className="file" id={`file-${file.filename}`}><div className="file-summary"><button className="file-summary-left" onClick={() => setFileOpen(!open)}><span className="collapse-chevron">{open ? <ChevronDownIcon size={16} /> : <ChevronRightIcon size={16} />}</span><span className="file-stats" aria-label={`${file.additions} additions and ${file.deletions} deletions`}><span className="stat-add">+{file.additions.toLocaleString()}</span><span className="stat-del">−{file.deletions.toLocaleString()}</span></span><strong className="file-path">{file.filename}</strong>{file.generated && <span className="generated-badge">Generated</span>}</button><label className="viewed-toggle" onClick={(event) => event.stopPropagation()}><Checkbox checked={fileReview?.viewed ?? false} onChange={(event) => { const viewed = event.target.checked; if (viewed) setFileOpen(false); void setViewed(file, viewed); }} /> Viewed</label></div>{open && <div className="patch">{diffBody}{commentAnchorRows.length > 0 && <CommentAnchorRows file={file} rows={commentAnchorRows} {...rowProps} />}{focusAnchorRows.length > 0 && <FocusAnchorRows file={file} rows={focusAnchorRows} {...rowProps} />}{unrenderedCommentThreads.length > 0 && <UnrenderedCommentThreads threads={unrenderedCommentThreads} prUrl={review.pr.url} refreshGithubActivity={refreshGithubActivity} collapseSignal={commentCollapseSignal} commentsCollapsed={commentsCollapsed} />}</div>}</section>;
+  return <section ref={fileElement} className="file" id={`file-${file.filename}`}><div className="file-summary"><button className="file-summary-left" onClick={() => setFileOpen(!open)}><span className="collapse-chevron">{open ? <ChevronDownIcon size={16} /> : <ChevronRightIcon size={16} />}</span><span className="file-stats" aria-label={`${file.additions} additions and ${file.deletions} deletions`}><span className="stat-add">+{file.additions.toLocaleString()}</span><span className="stat-del">−{file.deletions.toLocaleString()}</span></span><strong className="file-path">{file.filename}</strong>{file.generated && <span className="generated-badge">Generated</span>}</button><label className="viewed-toggle" onClick={(event) => event.stopPropagation()}><Checkbox checked={fileReview?.viewed ?? false} onChange={(event) => { const viewed = event.target.checked; if (viewed) setFileOpen(false); void setViewed(file, viewed); }} /> Viewed</label></div>{open && <div className="patch">{diffBody}{commentAnchorRows.length > 0 && <CommentAnchorRows file={file} rows={commentAnchorRows} {...rowProps} />}{focusAnchorRows.length > 0 && <FocusAnchorRows file={file} rows={focusAnchorRows} {...rowProps} />}{unrenderedCommentThreads.length > 0 && <UnrenderedCommentThreads threads={unrenderedCommentThreads} prUrl={review.pr.url} refreshGithubActivity={refreshGithubActivity} collapseSignal={commentCollapseSignal} commentsCollapsed={commentsCollapsed} />}</div>}</section>;
 }
 
 function patchSetSectionKey(file: PullFile, title: string, firstLine: number | null | undefined): string {
@@ -2347,7 +2329,7 @@ function DraftView({ draft, index, invalid = false, drafts, setDrafts, onJump }:
   </div>;
 }
 
-function DiffRowView({ row, target, languagePath, setThreads, drafts, setDrafts, dragSelection, beginDrag, updateDrag, finishDrag, handleRowClick, openPiThread, prUrl, refreshGithubActivity, collapseSignal, commentsCollapsed, diffViewMode, activeFocusAreaId, collapsedFocusAreaIds, setCollapsedFocusAreaIds }: { row: DiffRow; target: Target | null; languagePath?: string } & RowPlumbingProps) {
+function DiffRowView({ row, target, guideStep, languagePath, setThreads, drafts, setDrafts, dragSelection, beginDrag, updateDrag, finishDrag, handleRowClick, openPiThread, prUrl, refreshGithubActivity, collapseSignal, commentsCollapsed, diffViewMode, activeFocusAreaId, collapsedFocusAreaIds, setCollapsedFocusAreaIds }: { row: DiffRow; target: Target | null; languagePath?: string } & RowPlumbingProps) {
   const annotations = useContext(DiffAnnotationsContext);
   const annotationKey = target == null ? null : diffAnnotationTargetKey(target);
   const thread = annotationKey == null ? null : annotations.threadsByTarget.get(annotationKey) ?? null;
@@ -2355,6 +2337,7 @@ function DiffRowView({ row, target, languagePath, setThreads, drafts, setDrafts,
   const inlineDrafts = annotationKey == null ? [] : annotations.draftsByTarget.get(annotationKey) ?? [];
   const selecting = isTargetInSelection(target, dragSelection);
   const inThreadRange = annotationKey != null && annotations.openThreadRangeTargets.has(annotationKey);
+  const inGuideStep = guideStep != null && target?.side === "RIGHT" && target.line != null && guideStep.startLine <= target.line && target.line <= guideStep.endLine;
   const rowFocusAreas = annotationKey == null ? [] : annotations.focusAreasByTarget.get(annotationKey) ?? [];
   const language = rowHasKind(row, "hunk") || rowHasKind(row, "meta") ? "" : languageForPath(languagePath ?? target?.path);
   const hasThreadPill = thread != null || inlineCommentThreads.length + inlineDrafts.length + rowFocusAreas.length > 0;
@@ -2373,7 +2356,7 @@ function DiffRowView({ row, target, languagePath, setThreads, drafts, setDrafts,
   </span>;
   const unifiedCells = <><span className="num old-num">{row.oldLine ?? ""}</span><span className="num new-num">{row.newLine ?? ""}</span>{codeCell()}{threadPill}{hoverActions}</>;
   const splitCells = <><span className="num old-num">{row.oldLine ?? ""}</span><div className="split-code old-code">{row.newLine == null || rowHasKind(row, "context") || rowHasKind(row, "hunk") || rowHasKind(row, "meta") ? codeCell("code-cell split-code-cell") : null}</div><span className="num new-num">{row.newLine ?? ""}</span><div className="split-code new-code">{row.oldLine == null || rowHasKind(row, "context") || rowHasKind(row, "hunk") || rowHasKind(row, "meta") ? codeCell("code-cell split-code-cell") : null}</div>{threadPill}{hoverActions}</>;
-  return <><div className={`diff-row ${diffViewMode} ${row.kind} ${thread != null && !thread.collapsed ? "selected" : ""} ${selecting ? "range-selecting" : ""} ${inThreadRange ? "in-thread-range" : ""}`} data-path={target?.path} data-line={target?.line ?? undefined} data-side={target?.side} data-hunk={target?.hunk} role={target != null ? "button" : undefined} tabIndex={target != null ? 0 : undefined} aria-label={location == null ? undefined : `Review ${location}: ${codeText}`} onKeyDown={(event) => { if (target != null && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); handleRowClick(target, event.shiftKey); } }} onMouseDown={(event) => { if (target != null && event.button === 0) { if (isDiffCodeTarget(event.target)) return; event.preventDefault(); beginDrag(target); } }} onMouseEnter={() => { if (target != null && dragSelection != null) updateDrag(target); }} onMouseUp={() => { if (target != null) finishDrag(target); }} onClick={(event) => { if (target != null && !hasSelectedDiffCode(event)) handleRowClick(target, event.shiftKey); }}>{diffViewMode === "split" ? splitCells : unifiedCells}</div>{inlineCommentThreads.map((commentThread) => <ExistingReviewThread key={commentThread[0].id} comments={commentThread} prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} askPi={askThreadPi} />)}{rowFocusAreas.map((area) => <FocusAreaInline key={area.id} prUrl={prUrl} area={area} active={area.id === activeFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} />)}{inlineDrafts.map((draft) => <div className="inline-thread draft" id={`draft-${draft.id}`} key={draft.id}><DraftView draft={draft} drafts={drafts} setDrafts={setDrafts} /></div>)}{thread != null && <ThreadBox thread={thread} prUrl={prUrl} setThread={(updatedThread) => setThreads((current) => { const next = { ...current }; delete next[thread.key]; next[updatedThread.key] = updatedThread; return next; })} removeThread={() => setThreads((current) => { const next = { ...current }; delete next[thread.key]; return next; })} addDraft={(body) => setDrafts([...drafts, { id: newId(), path: thread.target.path, line: thread.target.line, startLine: thread.target.startLine, side: thread.target.side, body }])} />}</>;
+  return <><div className={`diff-row ${diffViewMode} ${row.kind} ${inGuideStep ? "guide-step-highlight" : ""} ${thread != null && !thread.collapsed ? "selected" : ""} ${selecting ? "range-selecting" : ""} ${inThreadRange ? "in-thread-range" : ""}`} data-path={target?.path} data-line={target?.line ?? undefined} data-side={target?.side} data-hunk={target?.hunk} role={target != null ? "button" : undefined} tabIndex={target != null ? 0 : undefined} aria-label={location == null ? undefined : `Review ${location}: ${codeText}`} onKeyDown={(event) => { if (target != null && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); handleRowClick(target, event.shiftKey); } }} onMouseDown={(event) => { if (target != null && event.button === 0) { if (isDiffCodeTarget(event.target)) return; event.preventDefault(); beginDrag(target); } }} onMouseEnter={() => { if (target != null && dragSelection != null) updateDrag(target); }} onMouseUp={() => { if (target != null) finishDrag(target); }} onClick={(event) => { if (target != null && !hasSelectedDiffCode(event)) handleRowClick(target, event.shiftKey); }}>{diffViewMode === "split" ? splitCells : unifiedCells}</div>{inlineCommentThreads.map((commentThread) => <ExistingReviewThread key={commentThread[0].id} comments={commentThread} prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} askPi={askThreadPi} />)}{rowFocusAreas.map((area) => <FocusAreaInline key={area.id} prUrl={prUrl} area={area} active={area.id === activeFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} />)}{inlineDrafts.map((draft) => <div className="inline-thread draft" id={`draft-${draft.id}`} key={draft.id}><DraftView draft={draft} drafts={drafts} setDrafts={setDrafts} /></div>)}{thread != null && <ThreadBox thread={thread} prUrl={prUrl} setThread={(updatedThread) => setThreads((current) => { const next = { ...current }; delete next[thread.key]; next[updatedThread.key] = updatedThread; return next; })} removeThread={() => setThreads((current) => { const next = { ...current }; delete next[thread.key]; return next; })} addDraft={(body) => setDrafts([...drafts, { id: newId(), path: thread.target.path, line: thread.target.line, startLine: thread.target.startLine, side: thread.target.side, body }])} />}</>;
 }
 
 /** Inline findings use persisted resolution state and disable writes while saving. */
