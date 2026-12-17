@@ -88,3 +88,19 @@ test("unregister only removes matching workspace ids", async () => {
   assert.equal(store.unregisterGpuWorkspace(prKey, "0c1baaac"), true);
   assert.equal(store.gpuWorkspaceForPr(prKey), null);
 });
+
+test("a workspace past its TTL is no longer reported or reused, so a new one can be reserved", async () => {
+  const { runtime, execFileCalls } = fakeRuntime();
+  let clock = Date.parse("2026-12-17T00:00:00Z");
+  const store = createGpuWorkspaceStore({ ...runtime, now: () => clock });
+
+  await store.createOrReuseGpuWorkspace(prKey, { ref, gpuType: "b200-mig-1g", ttlHours: 0.25 });
+  clock += 14 * 60_000;
+  assert.equal(store.gpuWorkspaceForPr(prKey)?.id, "0c1baaac", "still live inside its 15 minute lease");
+  assert.equal((await store.createOrReuseGpuWorkspace(prKey, { ref, gpuType: "b200-mig-1g" })).reused, true);
+
+  clock += 2 * 60_000;
+  assert.equal(store.gpuWorkspaceForPr(prKey), null, "gpu-dev has released it");
+  assert.equal((await store.createOrReuseGpuWorkspace(prKey, { ref, gpuType: "b200-mig-1g", ttlHours: 0.25 })).reused, false);
+  assert.equal(execFileCalls.filter((call) => call.args[0] === "reserve").length, 2);
+});

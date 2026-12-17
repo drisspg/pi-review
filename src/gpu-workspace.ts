@@ -26,6 +26,8 @@ type SpawnResult = {
 export type GpuWorkspaceRuntime = {
   execFile: (command: string, args: string[], options: ExecFileOptions) => Promise<{ stdout: string; stderr: string }>;
   spawn: (command: string, args: string[], timeoutMs: number) => Promise<SpawnResult>;
+  /** Clock for reservation expiry; defaults to Date.now. */
+  now?: () => number;
 };
 
 export type GpuWorkspaceRequest = {
@@ -85,6 +87,20 @@ const defaultRuntime: GpuWorkspaceRuntime = {
 export function createGpuWorkspaceStore(runtime: GpuWorkspaceRuntime = defaultRuntime): GpuWorkspaceStore {
   const workspaceByPr = new Map<string, GpuWorkspace>();
   const pendingWorkspaceByPr = new Map<string, Promise<GpuWorkspace>>();
+  const now = runtime.now ?? Date.now;
+
+  /**
+   * The PR's workspace while its reservation can still be alive. gpu-dev releases a reservation at
+   * its TTL whether or not anyone cancels it, so an expired record is dropped rather than reported
+   * as ready or reused (which would block creating a new one).
+   */
+  function liveWorkspace(prKey: string): GpuWorkspace | null {
+    const workspace = workspaceByPr.get(prKey);
+    if (workspace == null) return null;
+    if (now() < Date.parse(workspace.createdAt) + workspace.ttlHours * 3_600_000) return workspace;
+    workspaceByPr.delete(prKey);
+    return null;
+  }
 
   async function deleteGpuWorkspace(id: string): Promise<{ id: string; stdout: string; stderr: string }> {
     const { stdout, stderr } = await runtime.execFile("gpu-dev", ["cancel", id], { timeout: 120_000, maxBuffer: 4 * 1024 * 1024 });
@@ -132,12 +148,12 @@ export function createGpuWorkspaceStore(runtime: GpuWorkspaceRuntime = defaultRu
       setupScript: setup.script,
       stdout,
       stderr,
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(now()).toISOString(),
     };
   }
 
   async function createOrReuseGpuWorkspace(prKey: string, request: GpuWorkspaceRequest): Promise<{ workspace: GpuWorkspace; reused: boolean }> {
-    const existing = workspaceByPr.get(prKey);
+    const existing = liveWorkspace(prKey);
     if (existing != null) return { workspace: existing, reused: true };
     const pending = pendingWorkspaceByPr.get(prKey);
     if (pending != null) return { workspace: await pending, reused: true };
@@ -150,7 +166,7 @@ export function createGpuWorkspaceStore(runtime: GpuWorkspaceRuntime = defaultRu
   }
 
   function gpuWorkspaceForPr(prKey: string): GpuWorkspace | null {
-    return workspaceByPr.get(prKey) ?? null;
+    return liveWorkspace(prKey);
   }
 
   function unregisterGpuWorkspace(prKey: string, id?: string): boolean {
