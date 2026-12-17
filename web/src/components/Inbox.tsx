@@ -240,7 +240,15 @@ export function InboxPanel({ openPr }: { openPr: (url: string) => Promise<boolea
     const next = visible[Math.min(visible.length - 1, Math.max(0, index + delta))].id;
     setSelectedId(next);
     // Only explicit navigation scrolls; the initial selection after a load must not move the page.
-    listRef.current?.querySelector<HTMLElement>(`[data-inbox-id="${next}"]`)?.scrollIntoView({ block: "nearest" });
+    const row = listRef.current?.querySelector<HTMLElement>(`[data-inbox-id="${next}"]`);
+    row?.scrollIntoView({ block: "nearest" });
+    // Focus follows the selection when a row control owns it, so Enter activates the selected row's control.
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const from = active?.closest<HTMLElement>("[data-inbox-id]");
+    if (active == null || row == null || from == null || from === row || !listRef.current?.contains(from)) return;
+    const controlIndex = [...from.querySelectorAll("a, button")].indexOf(active);
+    const control = row.querySelectorAll<HTMLElement>("a, button")[controlIndex];
+    (control != null && !control.matches(":disabled") ? control : row.querySelector<HTMLElement>("a"))?.focus({ preventScroll: true });
   }
 
   useEffect(() => {

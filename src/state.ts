@@ -464,12 +464,16 @@ export function createStateStore(runtime: StateStoreRuntime = defaultRuntime, pa
     });
   }
 
-  /** Patch progress by artifact identity without changing its generation or provenance. */
+  /**
+   * Patch progress by artifact identity without changing its generation or provenance. Steps merge into
+   * the stored progress inside the serialized mutation, so tabs marking different stops keep each other's marks.
+   */
   async function updateGuideReviewProgress(input: Parameters<StateStore["updateGuideReviewProgress"]>[0]): Promise<GuideReviewRecord> {
     return mutateState(async (state) => {
       const index = state.guideReviews.findIndex((stored) => stored.prKey === input.prKey && stored.id === input.id);
       if (index === -1) throw new Error("Saved analysis not found");
-      const next = { ...state.guideReviews[index], stepStates: input.stepStates, updatedAt: runtime.now() };
+      const stored = state.guideReviews[index];
+      const next = { ...stored, stepStates: { ...stored.stepStates, ...input.stepStates }, updatedAt: runtime.now() };
       state.guideReviews[index] = next;
       await writeState(state);
       return next;

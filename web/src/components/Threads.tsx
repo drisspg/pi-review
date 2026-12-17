@@ -9,7 +9,7 @@ import { commentLocationLabel, commentTarget, commentThreadDomId, foldTimeline, 
 import type { PullIssueComment, PullRequestReviewSummary, PullReviewComment } from "../types";
 import { MarkdownText } from "./Markdown";
 import { MarkdownEditor } from "./MarkdownEditor";
-import { useUnfinishedComment } from "./UnfinishedComments";
+import { useCommentSubmission, useUnfinishedComment } from "./UnfinishedComments";
 
 function commenterColor(login: string): string {
   let hash = 0;
@@ -115,29 +115,33 @@ function GitHubCommentView({ comment, commentKind, prUrl, refreshGithubActivity,
   const login = comment.user?.login ?? "github";
   const bot = isBotLogin(login);
   const timestamp = ("submitted_at" in comment ? comment.submitted_at : null) ?? comment.updated_at ?? null;
-  const [unfinished, setUnfinished] = useUnfinishedComment(`edit:${commentKind}:${comment.id}`);
+  const editKey = `edit:${commentKind}:${comment.id}`;
+  const [unfinished, setUnfinished] = useUnfinishedComment(editKey);
+  const [submitting, submit] = useCommentSubmission(editKey);
   const [editing, setEditing] = useState(unfinished != null);
-  const [postedBody, setPostedBody] = useState(comment.body);
+  // The refreshed comment is the posted text; a saved edit shows only until a refresh replaces the body it edited.
+  const [saved, setSaved] = useState<{ replaced: string; body: string } | null>(null);
+  const postedBody = saved?.replaced === comment.body ? saved.body : comment.body;
   const body = editing ? unfinished ?? postedBody : postedBody;
-  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Bot output (CI summaries, merge logs) is reference material: fold it to one line until asked for.
   const [folded, setFolded] = useState(bot);
+  // A save finished by another (or an unmounted) view of this comment ends this view's edit too.
+  useEffect(() => { if (!submitting && unfinished == null) setEditing(false); }, [submitting]);
   async function saveEdit() {
-    if (body.trim().length === 0 || submitting) return;
-    setSubmitting(true);
-    setError(null);
-    try {
-      await api("/api/comment/edit", { method: "POST", body: JSON.stringify({ prUrl, kind: commentKind, commentId: comment.id, body }) });
-      setPostedBody(body);
-      setUnfinished(undefined);
-      setEditing(false);
-      void refreshGithubActivity();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setSubmitting(false);
-    }
+    if (body.trim().length === 0) return;
+    await submit(async () => {
+      setError(null);
+      try {
+        await api("/api/comment/edit", { method: "POST", body: JSON.stringify({ prUrl, kind: commentKind, commentId: comment.id, body }) });
+        setSaved({ replaced: comment.body, body });
+        setUnfinished(undefined);
+        setEditing(false);
+        void refreshGithubActivity();
+      } catch (err) {
+        setError(errorMessage(err));
+      }
+    });
   }
   function startEditing() {
     setUnfinished(unfinished ?? postedBody);
@@ -228,25 +232,29 @@ function GitHubThreadCard({ id, className = "comment", title, subtitle, status, 
 }
 
 function ThreadReplyBox({ prUrl, kind, commentId, refreshGithubActivity }: { prUrl: string; kind: "issue" | "review"; commentId?: number; refreshGithubActivity: () => Promise<void> }) {
-  const [unfinished, setBody] = useUnfinishedComment(`reply:${kind}:${commentId ?? "conversation"}`);
+  const replyKey = `reply:${kind}:${commentId ?? "conversation"}`;
+  const [unfinished, setUnfinished] = useUnfinishedComment(replyKey);
+  const [submitting, submit] = useCommentSubmission(replyKey);
   const body = unfinished ?? "";
+  // Only text is unfinished: an emptied composer leaves nothing to reopen.
+  const setBody = (value: string) => setUnfinished(value.length > 0 ? value : undefined);
   const [composing, setComposing] = useState(unfinished != null);
-  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A reply posted by another (or an unmounted) view of this thread closes this composer too.
+  useEffect(() => { if (!submitting && unfinished == null) setComposing(false); }, [submitting]);
   async function submitReply() {
-    if (body.trim().length === 0 || submitting) return;
-    setSubmitting(true);
-    setError(null);
-    try {
-      await api("/api/comment/reply", { method: "POST", body: JSON.stringify({ prUrl, kind, commentId, body }) });
-      setBody(undefined);
-      setComposing(false);
-      await refreshGithubActivity();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setSubmitting(false);
-    }
+    if (body.trim().length === 0) return;
+    await submit(async () => {
+      setError(null);
+      try {
+        await api("/api/comment/reply", { method: "POST", body: JSON.stringify({ prUrl, kind, commentId, body }) });
+        setUnfinished(undefined);
+        setComposing(false);
+        await refreshGithubActivity();
+      } catch (err) {
+        setError(errorMessage(err));
+      }
+    });
   }
   // Collapsed by default: a full editor under every thread makes the panel read like forms, not conversation.
   if (!composing) return <div className="thread-reply thread-reply-collapsed"><button type="button" className="thread-reply-trigger" onClick={() => setComposing(true)}>{body.trim().length > 0 ? "Continue reply…" : "Reply…"}</button></div>;
@@ -254,7 +262,7 @@ function ThreadReplyBox({ prUrl, kind, commentId, refreshGithubActivity }: { prU
     <MarkdownEditor autoFocus value={body} onChange={setBody} placeholder="Reply…" ariaLabel="Reply to thread" onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setComposing(false); } }} />
     {error != null && <Flash variant="danger" className="operation-error" role="alert">Reply failed: {error}</Flash>}
     <div className="thread-reply-actions">
-      <Button variant="muted" onClick={() => { setBody(undefined); setComposing(false); }}>Cancel</Button>
+      <Button variant="muted" onClick={() => { setUnfinished(undefined); setComposing(false); }}>Cancel</Button>
       <Button className="composer-submit" onClick={() => void submitReply()} disabled={submitting || body.trim().length === 0}>{submitting ? "Replying…" : error == null ? "Reply" : "Retry"}</Button>
     </div>
   </div>;

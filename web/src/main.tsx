@@ -78,9 +78,9 @@ function terminalSessionId(prefix: string, value: string): string {
   return `${prefix}-${(hash >>> 0).toString(36)}`;
 }
 
-/** Escape belongs to Pi's terminal and to editors; anywhere else it may restore a maximized or focused view. */
+/** Escape belongs to Pi's terminal, text fields, and whatever already handled it (a menu closing); otherwise it may restore a maximized or focused view. */
 function escapeRestoresView(event: KeyboardEvent): boolean {
-  return event.key === "Escape" && !(event.target instanceof Element && event.target.closest(".xterm, textarea, [contenteditable]"));
+  return event.key === "Escape" && !event.defaultPrevented && !(event.target instanceof Element && event.target.closest(".xterm, input, textarea, select, [contenteditable], [role=menu]"));
 }
 
 /**
@@ -500,18 +500,6 @@ function idsFromFocusStates(areas: FocusArea[], states: Record<string, FocusArea
   return Object.fromEntries(areas.filter((area) => states[focusAreaKey(area)]?.[field] === true).map((area) => [area.id, true]));
 }
 
-function highlightFocusAreas(areas: FocusArea[], activeId: string | null, collapsedIds: Record<string, boolean>): void {
-  document.querySelectorAll(".diff-row.focus-highlight, .diff-row.focus-highlight-active").forEach((row) => row.classList.remove("focus-highlight", "focus-highlight-active"));
-  for (const area of areas.filter((candidate) => !collapsedIds[candidate.id])) {
-    document.querySelectorAll<HTMLElement>('.diff-row[data-side="RIGHT"][data-line]').forEach((row) => {
-      const line = Number.parseInt(row.dataset.line ?? "", 10);
-      if (row.dataset.path !== area.path || !Number.isFinite(line) || line < area.startLine || line > area.endLine) return;
-      row.classList.add("focus-highlight");
-      if (area.id === activeId) row.classList.add("focus-highlight-active");
-    });
-  }
-}
-
 function App() {
   const [input, setInput] = useState("");
   const [prs, setPrs] = useState<PullRequestListItem[]>([]);
@@ -650,7 +638,6 @@ function App() {
   }, [theme]);
 
   const focusAreas = useMemo(() => parseFocusAreas(focusReview.text), [focusReview.text]);
-  useEffect(() => highlightFocusAreas(focusAreas, activeFocusAreaId, collapsedFocusAreaIds), [focusAreas, activeFocusAreaId, collapsedFocusAreaIds, openFiles, expandedNeighborRows]);
   useEffect(() => setCollapsedFocusAreaIds((current) => Object.fromEntries(Object.entries(current).filter(([id]) => focusAreas.some((area) => area.id === id)))), [focusAreas]);
 
   useEffect(() => {
@@ -948,7 +935,8 @@ function App() {
     if (pendingGuideSaves.current.has(record.id)) throw new Error("A progress save is already pending.");
     pendingGuideSaves.current.add(record.id);
     try {
-      const stepStates = { ...record.stepStates, [stepId]: { reviewed, updatedAt: new Date().toISOString() } };
+      // Only the changed step: the server merges it, so another tab's marks survive.
+      const stepStates = { [stepId]: { reviewed, updatedAt: new Date().toISOString() } };
       const { guide } = await api<{ guide: GuideReviewRecord }>("/api/guide-review/progress", { method: "POST", body: JSON.stringify({ prKey: record.prKey, id: record.id, stepStates }) });
       updateCachedReview(record.prKey, (current) => current.guideReview?.id === guide.id ? { ...current, guideReview: guide } : current);
     } finally {
@@ -1519,18 +1507,25 @@ function clampSidePanelWidth(width: number): number {
 }
 
 type SideTab = "review" | "pi" | "comments";
+/** Matches the stylesheet breakpoint where the side panel becomes a fixed overlay above the diff. */
+const NARROW_LAYOUT_QUERY = "(max-width: 760px)";
 
 function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { reviewMode: "guide" | "diff"; setReviewMode: (mode: "guide" | "diff") => void; overview: FlowDag; runOverview: (force?: boolean) => Promise<void>; explain: FlowDag; runExplain: (force?: boolean) => Promise<void>; saveGuideProgress: SaveGuideProgress; piPanel: PiPanelProps; reviewEvent: "COMMENT" | "APPROVE" | "REQUEST_CHANGES"; setReviewEvent: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES") => void; reviewBody: string; setReviewBody: (body: string) => void; draftSaveStatus: "idle" | "saving" | "saved" | "error"; draftSaveError: string | null; retryDraftSave: () => void; archiveReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<void>; discardReview: () => Promise<void>; submitReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<void>; submitting: boolean; invalidDraftIds: Record<string, boolean>; refreshingActivity: boolean; githubDrafts: GitHubDraftControls; barMenu: ReactNode; goHome: () => void }) {
   const diffViewLabel = props.diffViewMode === "unified" ? "Split view" : "Unified view";
   const reviewMode = props.reviewMode;
+  const pr = props.review.pr;
   const [sideTab, setSideTab] = useState<SideTab>("review");
   const [sideCollapsed, setSideCollapsed] = useState(true);
   const [sideFocused, setSideFocused] = useState(false);
-  // Visited tabs stay mounted (hidden) so switching tabs keeps the terminal connected and panel state intact; closing the panel releases them.
-  const [mountedTabs, setMountedTabs] = useState<ReadonlySet<SideTab>>(() => new Set());
-  if (!sideCollapsed && !mountedTabs.has(sideTab)) setMountedTabs(new Set(mountedTabs).add(sideTab));
-  if (sideCollapsed && mountedTabs.size > 0) setMountedTabs(new Set());
-  const pr = props.review.pr;
+  // Visited tabs stay mounted (hidden) so switching tabs keeps the terminal connected and panel state intact;
+  // closing the panel or moving to another PR releases them, so a PR never starts a tab it didn't visit.
+  const [mountedTabs, setMountedTabs] = useState<{ prKey: string; tabs: ReadonlySet<SideTab> }>(() => ({ prKey: pr.key, tabs: new Set() }));
+  if (mountedTabs.prKey !== pr.key) {
+    setMountedTabs({ prKey: pr.key, tabs: new Set() });
+    setSideTab("review");
+  } else if (!sideCollapsed && !mountedTabs.tabs.has(sideTab)) setMountedTabs({ prKey: pr.key, tabs: new Set(mountedTabs.tabs).add(sideTab) });
+  else if (sideCollapsed && mountedTabs.tabs.size > 0) setMountedTabs({ prKey: pr.key, tabs: new Set() });
+  const visitedTabs = mountedTabs.tabs;
   const sinceSha = pr.lastReviewedHeadSha;
   const canInterdiff = sinceSha != null && sinceSha !== pr.headSha;
   const [diffScope, setDiffScope] = useState<"all" | "since-review">("all");
@@ -1626,39 +1621,42 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
     return () => window.removeEventListener("keydown", restorePanel);
   }, [sideFocused]);
   const annotations = useMemo(() => buildDiffAnnotationIndex(props.review.comments, props.drafts, threads, props.focusAreas), [props.review.comments, props.drafts, threads, props.focusAreas]);
-  function jumpToComment(target: Target, rootId?: number): void {
+  /**
+   * Show the diff and scroll to the element `find` returns once it renders. On narrow layouts the side
+   * panel overlays the diff, so it is dismissed and focus moves to the destination.
+   */
+  function revealInDiff(find: () => HTMLElement | null): void {
     if (reviewMode !== "diff") props.setReviewMode("diff");
+    const overlaid = window.matchMedia(NARROW_LAYOUT_QUERY).matches;
+    if (overlaid) setSideCollapsed(true);
+    let attempts = 0;
+    function tryScroll() {
+      const element = find();
+      if (element == null) {
+        if (++attempts < 20) window.setTimeout(tryScroll, 100);
+        return;
+      }
+      element.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (!overlaid) return;
+      if (!element.hasAttribute("tabindex")) element.tabIndex = -1;
+      element.focus({ preventScroll: true });
+    }
+    window.setTimeout(tryScroll, 50);
+  }
+  function jumpToComment(target: Target, rootId?: number): void {
     setSideFocused(false);
     if (!diffFiles.some(file => file.filename === target.path)) setDiffScope("all");
     if (props.openFiles[target.path] === false) props.setOpenFiles({ ...props.openFiles, [target.path]: true });
     if (props.commentsCollapsed) props.toggleAllComments();
-    let attempts = 0;
-    const maxAttempts = 20;
-    const interval = 100;
-    function tryScroll() {
-      const element = rootId != null ? document.getElementById(commentThreadDomId(rootId))
-        : target.line == null ? document.getElementById(`file-${target.path}`)
-        : document.querySelector(`.diff-row[data-path="${CSS.escape(target.path)}"][data-line="${target.line}"][data-side="${target.side}"]`);
-      if (element) {
-        element.scrollIntoView({ behavior: "smooth", block: "center" });
-      } else if (++attempts < maxAttempts) {
-        window.setTimeout(tryScroll, interval);
-      }
-    }
-    window.setTimeout(tryScroll, 50);
+    revealInDiff(() => rootId != null ? document.getElementById(commentThreadDomId(rootId))
+      : target.line == null ? document.getElementById(`file-${target.path}`)
+      : document.querySelector<HTMLElement>(`.diff-row[data-path="${CSS.escape(target.path)}"][data-line="${target.line}"][data-side="${target.side}"]`));
   }
   /** Switch to the diff, open the finding's file, and scroll its inline card (or resolved pill) into view. */
   function jumpToFocusArea(area: FocusArea): void {
-    if (reviewMode !== "diff") props.setReviewMode("diff");
     if (props.openFiles[area.path] === false) props.setOpenFiles({ ...props.openFiles, [area.path]: true });
     setActiveFocusAreaId(area.id);
-    let attempts = 0;
-    function tryScroll() {
-      const element = document.getElementById(`focus-area-${area.id}`);
-      if (element) element.scrollIntoView({ behavior: "smooth", block: "center" });
-      else if (++attempts < 20) window.setTimeout(tryScroll, 100);
-    }
-    window.setTimeout(tryScroll, 50);
+    revealInDiff(() => document.getElementById(`focus-area-${area.id}`));
   }
   function renderGuideDiff(step: FocusArea): ReactNode {
     const file = props.review.files.find((candidate) => candidate.filename === step.path);
@@ -1679,9 +1677,9 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
         <Button variant="icon" className="side-panel-button" title="Hide review panel" aria-label="Hide review panel" onClick={() => { setSideFocused(false); setSideCollapsed(true); }}><ChevronRightIcon size={16} /></Button>
       </nav>
       <div className="side-tab-panels">
-        <TabPanel value="review" className="side-tab-panel review-tab-panel">{mountedTabs.has("review") && <ReviewSummary pr={props.review.pr} files={props.review.files} drafts={props.drafts} setDrafts={props.setDrafts} event={props.reviewEvent} setEvent={props.setReviewEvent} body={props.reviewBody} setBody={props.setReviewBody} draftSaveStatus={props.draftSaveStatus} draftSaveError={props.draftSaveError} retryDraftSave={props.retryDraftSave} archiveReview={props.archiveReview} discardReview={props.discardReview} submitReview={props.submitReview} submitting={props.submitting} invalidDraftIds={props.invalidDraftIds} copyFeedbackPrompt={props.piPanel.copyFeedbackPrompt} onJumpToTarget={jumpToComment} />}</TabPanel>
-        <TabPanel value="pi" className="side-tab-panel pi-tab-panel">{mountedTabs.has("pi") && <InlineSnippetsProvider value={{ headSha: props.review.pr.headSha, snippets: true }}><AiReviewPanel key={props.review.pr.url} prKey={props.review.pr.key} prUrl={props.review.pr.url} panelFocused={sideFocused} setPanelFocused={setSideFocused} {...props.piPanel} focusAreas={props.focusAreas} activeFocusAreaId={props.activeFocusAreaId} jumpToFocusArea={jumpToFocusArea} /></InlineSnippetsProvider>}</TabPanel>
-        <TabPanel value="comments" className="side-tab-panel comments-tab-panel">{mountedTabs.has("comments") && <ExistingComments prUrl={props.review.pr.url} comments={props.review.comments} issueComments={props.review.issueComments} reviewSummaries={props.review.reviewSummaries} refreshGithubActivity={props.refreshGithubActivity} collapseSignal={props.commentCollapseSignal} commentsCollapsed={props.commentsCollapsed} toggleAllComments={props.toggleAllComments} onJumpToComment={jumpToComment} />}</TabPanel>
+        <TabPanel value="review" className="side-tab-panel review-tab-panel">{visitedTabs.has("review") && <ReviewSummary key={pr.key} pr={props.review.pr} files={props.review.files} drafts={props.drafts} setDrafts={props.setDrafts} event={props.reviewEvent} setEvent={props.setReviewEvent} body={props.reviewBody} setBody={props.setReviewBody} draftSaveStatus={props.draftSaveStatus} draftSaveError={props.draftSaveError} retryDraftSave={props.retryDraftSave} archiveReview={props.archiveReview} discardReview={props.discardReview} submitReview={props.submitReview} submitting={props.submitting} invalidDraftIds={props.invalidDraftIds} copyFeedbackPrompt={props.piPanel.copyFeedbackPrompt} onJumpToTarget={jumpToComment} />}</TabPanel>
+        <TabPanel value="pi" className="side-tab-panel pi-tab-panel">{visitedTabs.has("pi") && <InlineSnippetsProvider value={{ headSha: props.review.pr.headSha, snippets: true }}><AiReviewPanel key={props.review.pr.url} prKey={props.review.pr.key} prUrl={props.review.pr.url} panelFocused={sideFocused} setPanelFocused={setSideFocused} {...props.piPanel} focusAreas={props.focusAreas} activeFocusAreaId={props.activeFocusAreaId} jumpToFocusArea={jumpToFocusArea} /></InlineSnippetsProvider>}</TabPanel>
+        <TabPanel value="comments" className="side-tab-panel comments-tab-panel">{visitedTabs.has("comments") && <ExistingComments key={pr.key} prUrl={props.review.pr.url} comments={props.review.comments} issueComments={props.review.issueComments} reviewSummaries={props.review.reviewSummaries} refreshGithubActivity={props.refreshGithubActivity} collapseSignal={props.commentCollapseSignal} commentsCollapsed={props.commentsCollapsed} toggleAllComments={props.toggleAllComments} onJumpToComment={jumpToComment} />}</TabPanel>
       </div>
       </Tabs>
     </aside>
@@ -1882,8 +1880,11 @@ function GuideReview({ review, chapters, guideReview, runGuideReview, overview, 
   useEffect(() => {
     function handleKey(event: KeyboardEvent): void {
       if (saving || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      // Reserve only keys the focused control owns: everything in text fields, menus, Pi, and dialogs, and
+      // arrows in a tablist. A focused button or link keeps just Enter/Space, which the guide never binds.
       const target = event.target instanceof HTMLElement ? event.target : null;
-      if (target?.closest("button, a, summary, input, textarea, select, [contenteditable], [role=button], [role=menu], [role=tablist], .xterm, .review-modal-card")) return;
+      if (target?.closest("input, textarea, select, [contenteditable], [role=menu], .xterm, .review-modal-card")) return;
+      if (event.key.startsWith("Arrow") && target?.closest("[role=tablist]")) return;
       if (active == null) {
         if (walkthrough.length > 0 && (event.key === "j" || event.key === "ArrowRight")) {
           event.preventDefault();
@@ -2106,6 +2107,8 @@ function additionalHeadRows(rows: DiffRow[], alreadyShown: DiffRow[]): DiffRow[]
 /** Props threaded unchanged from FileDiff down to every rendered diff row. */
 type RowPlumbingProps = {
   guideStep?: FocusArea;
+  /** This file's focus findings; rows inside an expanded one are highlighted. */
+  fileFocusAreas: FocusArea[];
   setThreads: DiffProps["setThreads"];
   drafts: DraftComment[];
   setDrafts: (drafts: DraftComment[]) => void;
@@ -2192,7 +2195,7 @@ function FileDiff({ file, guideStep, review, openFiles, setOpenFiles, expandedNe
     const target = commentTarget(thread[0]);
     return !targetIsRendered(shownRows, target) && !targetIsRendered(commentAnchorRows, target);
   }), [reviewCommentThreads, shownRows, commentAnchorRows]);
-  const rowProps: RowPlumbingProps = { guideStep, setThreads, drafts, setDrafts, dragSelection, beginDrag, updateDrag, finishDrag, handleRowClick, openPiThread, prUrl: review.pr.url, refreshGithubActivity, collapseSignal: commentCollapseSignal, commentsCollapsed, diffViewMode, activeFocusAreaId, collapsedFocusAreaIds, setCollapsedFocusAreaIds };
+  const rowProps: RowPlumbingProps = { guideStep, fileFocusAreas, setThreads, drafts, setDrafts, dragSelection, beginDrag, updateDrag, finishDrag, handleRowClick, openPiThread, prUrl: review.pr.url, refreshGithubActivity, collapseSignal: commentCollapseSignal, commentsCollapsed, diffViewMode, activeFocusAreaId, collapsedFocusAreaIds, setCollapsedFocusAreaIds };
   const diffBody = patchSetSections.length > 0
     ? <PatchSetRows file={file} sections={patchSetSections} {...rowProps} />
     : rows.length === 0
@@ -2329,7 +2332,7 @@ function DraftView({ draft, index, invalid = false, drafts, setDrafts, onJump }:
   </div>;
 }
 
-function DiffRowView({ row, target, guideStep, languagePath, setThreads, drafts, setDrafts, dragSelection, beginDrag, updateDrag, finishDrag, handleRowClick, openPiThread, prUrl, refreshGithubActivity, collapseSignal, commentsCollapsed, diffViewMode, activeFocusAreaId, collapsedFocusAreaIds, setCollapsedFocusAreaIds }: { row: DiffRow; target: Target | null; languagePath?: string } & RowPlumbingProps) {
+function DiffRowView({ row, target, guideStep, fileFocusAreas, languagePath, setThreads, drafts, setDrafts, dragSelection, beginDrag, updateDrag, finishDrag, handleRowClick, openPiThread, prUrl, refreshGithubActivity, collapseSignal, commentsCollapsed, diffViewMode, activeFocusAreaId, collapsedFocusAreaIds, setCollapsedFocusAreaIds }: { row: DiffRow; target: Target | null; languagePath?: string } & RowPlumbingProps) {
   const annotations = useContext(DiffAnnotationsContext);
   const annotationKey = target == null ? null : diffAnnotationTargetKey(target);
   const thread = annotationKey == null ? null : annotations.threadsByTarget.get(annotationKey) ?? null;
@@ -2339,6 +2342,9 @@ function DiffRowView({ row, target, guideStep, languagePath, setThreads, drafts,
   const inThreadRange = annotationKey != null && annotations.openThreadRangeTargets.has(annotationKey);
   const inGuideStep = guideStep != null && target?.side === "RIGHT" && target.line != null && guideStep.startLine <= target.line && target.line <= guideStep.endLine;
   const rowFocusAreas = annotationKey == null ? [] : annotations.focusAreasByTarget.get(annotationKey) ?? [];
+  const headLine = target?.side === "RIGHT" ? target.line : null;
+  const highlightingAreas = headLine == null ? [] : fileFocusAreas.filter((area) => !collapsedFocusAreaIds[area.id] && area.startLine <= headLine && headLine <= area.endLine);
+  const focusHighlight = highlightingAreas.length === 0 ? "" : highlightingAreas.some((area) => area.id === activeFocusAreaId) ? "focus-highlight focus-highlight-active" : "focus-highlight";
   const language = rowHasKind(row, "hunk") || rowHasKind(row, "meta") ? "" : languageForPath(languagePath ?? target?.path);
   const hasThreadPill = thread != null || inlineCommentThreads.length + inlineDrafts.length + rowFocusAreas.length > 0;
   const threadPill = hasThreadPill ? <span className="pill">{(thread == null ? 0 : 1) + inlineCommentThreads.length + inlineDrafts.length + rowFocusAreas.length}</span> : null;
@@ -2356,7 +2362,7 @@ function DiffRowView({ row, target, guideStep, languagePath, setThreads, drafts,
   </span>;
   const unifiedCells = <><span className="num old-num">{row.oldLine ?? ""}</span><span className="num new-num">{row.newLine ?? ""}</span>{codeCell()}{threadPill}{hoverActions}</>;
   const splitCells = <><span className="num old-num">{row.oldLine ?? ""}</span><div className="split-code old-code">{row.newLine == null || rowHasKind(row, "context") || rowHasKind(row, "hunk") || rowHasKind(row, "meta") ? codeCell("code-cell split-code-cell") : null}</div><span className="num new-num">{row.newLine ?? ""}</span><div className="split-code new-code">{row.oldLine == null || rowHasKind(row, "context") || rowHasKind(row, "hunk") || rowHasKind(row, "meta") ? codeCell("code-cell split-code-cell") : null}</div>{threadPill}{hoverActions}</>;
-  return <><div className={`diff-row ${diffViewMode} ${row.kind} ${inGuideStep ? "guide-step-highlight" : ""} ${thread != null && !thread.collapsed ? "selected" : ""} ${selecting ? "range-selecting" : ""} ${inThreadRange ? "in-thread-range" : ""}`} data-path={target?.path} data-line={target?.line ?? undefined} data-side={target?.side} data-hunk={target?.hunk} role={target != null ? "button" : undefined} tabIndex={target != null ? 0 : undefined} aria-label={location == null ? undefined : `Review ${location}: ${codeText}`} onKeyDown={(event) => { if (target != null && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); handleRowClick(target, event.shiftKey); } }} onMouseDown={(event) => { if (target != null && event.button === 0) { if (isDiffCodeTarget(event.target)) return; event.preventDefault(); beginDrag(target); } }} onMouseEnter={() => { if (target != null && dragSelection != null) updateDrag(target); }} onMouseUp={() => { if (target != null) finishDrag(target); }} onClick={(event) => { if (target != null && !hasSelectedDiffCode(event)) handleRowClick(target, event.shiftKey); }}>{diffViewMode === "split" ? splitCells : unifiedCells}</div>{inlineCommentThreads.map((commentThread) => <ExistingReviewThread key={commentThread[0].id} comments={commentThread} prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} askPi={askThreadPi} />)}{rowFocusAreas.map((area) => <FocusAreaInline key={area.id} prUrl={prUrl} area={area} active={area.id === activeFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} />)}{inlineDrafts.map((draft) => <div className="inline-thread draft" id={`draft-${draft.id}`} key={draft.id}><DraftView draft={draft} drafts={drafts} setDrafts={setDrafts} /></div>)}{thread != null && <ThreadBox thread={thread} prUrl={prUrl} setThread={(updatedThread) => setThreads((current) => { const next = { ...current }; delete next[thread.key]; next[updatedThread.key] = updatedThread; return next; })} removeThread={() => setThreads((current) => { const next = { ...current }; delete next[thread.key]; return next; })} addDraft={(body) => setDrafts([...drafts, { id: newId(), path: thread.target.path, line: thread.target.line, startLine: thread.target.startLine, side: thread.target.side, body }])} />}</>;
+  return <><div className={`diff-row ${diffViewMode} ${row.kind} ${inGuideStep ? "guide-step-highlight" : ""} ${focusHighlight} ${thread != null && !thread.collapsed ? "selected" : ""} ${selecting ? "range-selecting" : ""} ${inThreadRange ? "in-thread-range" : ""}`} data-path={target?.path} data-line={target?.line ?? undefined} data-side={target?.side} data-hunk={target?.hunk} role={target != null ? "button" : undefined} tabIndex={target != null ? 0 : undefined} aria-label={location == null ? undefined : `Review ${location}: ${codeText}`} onKeyDown={(event) => { if (target != null && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); handleRowClick(target, event.shiftKey); } }} onMouseDown={(event) => { if (target != null && event.button === 0) { if (isDiffCodeTarget(event.target)) return; event.preventDefault(); beginDrag(target); } }} onMouseEnter={() => { if (target != null && dragSelection != null) updateDrag(target); }} onMouseUp={() => { if (target != null) finishDrag(target); }} onClick={(event) => { if (target != null && !hasSelectedDiffCode(event)) handleRowClick(target, event.shiftKey); }}>{diffViewMode === "split" ? splitCells : unifiedCells}</div>{inlineCommentThreads.map((commentThread) => <ExistingReviewThread key={commentThread[0].id} comments={commentThread} prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} askPi={askThreadPi} />)}{rowFocusAreas.map((area) => <FocusAreaInline key={area.id} prUrl={prUrl} area={area} active={area.id === activeFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} />)}{inlineDrafts.map((draft) => <div className="inline-thread draft" id={`draft-${draft.id}`} key={draft.id}><DraftView draft={draft} drafts={drafts} setDrafts={setDrafts} /></div>)}{thread != null && <ThreadBox thread={thread} prUrl={prUrl} setThread={(updatedThread) => setThreads((current) => { const next = { ...current }; delete next[thread.key]; next[updatedThread.key] = updatedThread; return next; })} removeThread={() => setThreads((current) => { const next = { ...current }; delete next[thread.key]; return next; })} addDraft={(body) => setDrafts([...drafts, { id: newId(), path: thread.target.path, line: thread.target.line, startLine: thread.target.startLine, side: thread.target.side, body }])} />}</>;
 }
 
 /** Inline findings use persisted resolution state and disable writes while saving. */
@@ -2679,10 +2685,14 @@ function AiReviewPanel({ prKey, prUrl, panelFocused, setPanelFocused, review, ai
   const terminalReview = useContext(PiTerminalPrContext);
   const feedbackCopy = useCopyAction(async () => { await copyFeedbackPrompt(); });
   const [terminalFocused, setTerminalFocused] = useState(false);
+  const [terminalFocusRequest, setTerminalFocusRequest] = useState(0);
   // Whether "Focus terminal" focused the panel, so "Show review context" restores only a focus it caused.
   const terminalFocusedPanel = useRef(false);
+  // Terminal focus lives inside a focused panel: restoring the panel anywhere else ends it too.
   useEffect(() => {
-    if (!panelFocused) terminalFocusedPanel.current = false;
+    if (panelFocused) return;
+    terminalFocusedPanel.current = false;
+    setTerminalFocused(false);
   }, [panelFocused]);
   function toggleTerminalFocus(): void {
     if (terminalFocused) {
@@ -2691,6 +2701,7 @@ function AiReviewPanel({ prKey, prUrl, panelFocused, setPanelFocused, review, ai
     } else {
       terminalFocusedPanel.current = !panelFocused;
       setPanelFocused(true);
+      setTerminalFocusRequest((count) => count + 1);
     }
     setTerminalFocused(!terminalFocused);
   }
@@ -2701,7 +2712,7 @@ function AiReviewPanel({ prKey, prUrl, panelFocused, setPanelFocused, review, ai
       <strong>Pi terminal</strong>
       <Button variant="muted" className="small-muted-button" onClick={toggleTerminalFocus} aria-pressed={terminalFocused}>{terminalFocused ? "Show review context" : "Focus terminal"}</Button>
     </div>
-    {terminalReview == null ? <Flash variant="danger">Open the pull request before starting its terminal.</Flash> : <React.Suspense fallback={<div className="pi-native-terminal-loading" role="status">Loading terminal…</div>}><PiTerminal prKey={prKey} headSha={terminalReview.headSha} onDraftReview={terminalReview.onDraftReview} /></React.Suspense>}
+    {terminalReview == null ? <Flash variant="danger">Open the pull request before starting its terminal.</Flash> : <React.Suspense fallback={<div className="pi-native-terminal-loading" role="status">Loading terminal…</div>}><PiTerminal prKey={prKey} headSha={terminalReview.headSha} focusRequest={terminalFocusRequest} onDraftReview={terminalReview.onDraftReview} /></React.Suspense>}
   </section>;
   const selectedAiReviewId = aiReviewId ?? "";
   const selectedFocusScanId = focusScanId ?? "";

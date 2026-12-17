@@ -457,7 +457,6 @@ body {
 :where(button, select):not([data-component]) { min-height: var(--control-h); }
 
 :where(button, select):not([data-component]),
-.toolbar-link,
 .ui-button {
   transition:
     background-color var(--dur-fast) var(--ease),
@@ -734,7 +733,6 @@ kbd {
 }
 
 .toolbar-breadcrumb,
-.toolbar-loading,
 .muted {
   color: var(--muted);
   font-size: 0.86rem;
@@ -743,13 +741,6 @@ kbd {
 .toolbar-breadcrumb {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.toolbar-loading {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
   white-space: nowrap;
 }
 
@@ -763,8 +754,7 @@ kbd {
 }
 
 .toolbar-actions > button,
-.toolbar-actions > select,
-.toolbar-actions > .toolbar-link {
+.toolbar-actions > select {
   width: auto;
   height: var(--control-h);
   box-sizing: border-box;
@@ -775,21 +765,6 @@ kbd {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-
-.toolbar-link {
-  display: inline-flex;
-  align-items: center;
-  padding: var(--space-1) 10px;
-  color: var(--text);
-  background: var(--panel2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-}
-
-.toolbar-link:hover {
-  border-color: var(--muted);
-  background: var(--hover-bg);
 }
 
 .error {
@@ -7865,7 +7840,6 @@ summary:has(.disclosure-chevron)::-webkit-details-marker {
   .side .review-summary .review-submit { flex: 1 1 auto; white-space: normal; }
   .github-draft-review-actions { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .github-draft-review-actions button { width: 100%; min-width: 0; padding-inline: var(--space-1); font-size: 0.75rem; white-space: normal; }
-  .toolbar-actions > .toolbar-link { display: none; }
   .pr-header-strip { display: grid; }
   .files-toolbar { align-items: center; flex-direction: row; flex-wrap: wrap; width: 100%; max-width: calc(100vw - 16px); box-sizing: border-box; height: auto; min-height: var(--sticky-toolbar-h); }
   .files-toolbar-actions { width: 100%; max-width: 100%; flex: 1 1 100%; gap: 2px; margin-left: auto; justify-content: flex-end; overflow-x: auto; }

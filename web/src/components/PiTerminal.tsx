@@ -71,15 +71,20 @@ function useGpuRenderer(terminal: Terminal, surface: HTMLElement): void {
   }
 }
 
-/** Render a real interactive Pi TUI connected to a server-owned pseudoterminal. */
-export function PiTerminal({ prKey, headSha, session = "main", context, target, compact = false, onDraftReview }: { prKey: string; headSha: string; session?: string; context?: string; target?: PiTerminalTarget; compact?: boolean; onDraftReview?: (draftReview: DraftReview) => void }) {
+/**
+ * Render a real interactive Pi TUI connected to a server-owned pseudoterminal.
+ * Each change of a nonzero `focusRequest` moves keyboard focus into the terminal.
+ */
+export function PiTerminal({ prKey, headSha, session = "main", context, target, compact = false, focusRequest = 0, onDraftReview }: { prKey: string; headSha: string; session?: string; context?: string; target?: PiTerminalTarget; compact?: boolean; focusRequest?: number; onDraftReview?: (draftReview: DraftReview) => void }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const terminalRef = useRef<Terminal | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const onDraftReviewRef = useRef(onDraftReview);
   const [status, setStatus] = useState<TerminalStatus>("connecting");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => { onDraftReviewRef.current = onDraftReview; }, [onDraftReview]);
+  useEffect(() => { if (focusRequest > 0) terminalRef.current?.focus(); }, [focusRequest]);
   useEffect(() => {
     if (containerRef.current == null) return;
     const container: HTMLDivElement = containerRef.current;
@@ -103,6 +108,7 @@ export function PiTerminal({ prKey, headSha, session = "main", context, target, 
     // Inline images (charts, screenshots): the server launches Pi with PI_IMAGE_PROTOCOL=iterm2.
     terminal.loadAddon(new ImageAddon({ sixelSupport: false }));
     terminal.open(container);
+    terminalRef.current = terminal;
     useGpuRenderer(terminal, container);
     const socket = new WebSocket(terminalWebSocketUrl(window.location.href, prKey, session, headSha, context, target));
     socketRef.current = socket;
@@ -172,11 +178,12 @@ export function PiTerminal({ prKey, headSha, session = "main", context, target, 
         });
       } else if (message.type === "output") {
         const chars = message.data.length;
-        // Watching Pi work in a terminal is review time, even without touching the keyboard.
+        // Watching Pi work in a terminal is review time, even without touching the keyboard;
+        // output into a hidden terminal (a background side-panel tab) is not being watched.
         const now = Date.now();
         if (now - watch.since > WATCH_WINDOW_MS) watch = { since: now, chars: 0 };
         watch.chars += chars;
-        if (watch.chars >= WATCHED_OUTPUT_CHARS) noteActivity();
+        if (watch.chars >= WATCHED_OUTPUT_CHARS && container.clientWidth > 0) noteActivity();
         terminal.write(message.data, () => acknowledgeOutput(chars));
       } else if (message.type === "draftReview") {
         onDraftReviewRef.current?.(message.draftReview);
@@ -201,6 +208,7 @@ export function PiTerminal({ prKey, headSha, session = "main", context, target, 
       themeObserver.disconnect();
       resizeObserver.disconnect();
       if (socketRef.current === socket) socketRef.current = null;
+      if (terminalRef.current === terminal) terminalRef.current = null;
       socket.close();
       terminal.dispose();
     };

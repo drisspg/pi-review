@@ -661,6 +661,19 @@ test("inbox keyboard triage ignores arrow keys aimed at the Your PRs board", asy
   await expect(rows).toHaveCount(1);
 });
 
+test("inbox keyboard selection carries a focused row control along, so Enter acts on the selected row", async ({ page }) => {
+  const doneRequests = await mockInbox(page, [inboxPrItem("101", "First request", "https://github.com/example/repo/pull/101"), inboxPrItem("102", "Second request", "https://github.com/example/repo/pull/102")]);
+  await goHome(page);
+  const rows = page.getByRole("region", { name: "GitHub inbox" }).locator(".inbox-row:not(.skeleton)");
+  await expect(rows).toHaveCount(2);
+  await page.getByRole("button", { name: "Mark First request done" }).focus();
+  await page.keyboard.press("j");
+  await expect(rows.nth(1)).toHaveClass(/selected/);
+  await expect(page.getByRole("button", { name: "Mark Second request done" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => doneRequests).toEqual([["102"]]);
+});
+
 test("the inbox's initial selection does not scroll the start page", async ({ page }) => {
   await mockInbox(page, Array.from({ length: 8 }, (_, index) => inboxPrItem(String(300 + index), `Request ${index}`, `https://github.com/example/repo/pull/${300 + index}`)));
   // Short enough that the first inbox row starts below the fold whatever the queues above it hold.
@@ -985,8 +998,9 @@ test("unfinished local comment survives folding its file", async ({ page }) => {
   await editor.fill("Unfinished local note");
   await file.locator(".file-summary-left").click();
   await file.locator(".file-summary-left").click();
-  const marker = file.getByRole("button", { name: /^Comment ·/ });
-  if (await marker.count()) await marker.click();
+  // Clicking outside the thread (the file header) folds the unfinished comment into its marker.
+  await expect(editor).toHaveCount(0);
+  await file.getByRole("button", { name: /^Comment ·/ }).click();
   await expect(editor).toHaveValue("Unfinished local note");
 });
 
@@ -1433,17 +1447,20 @@ test("keeps failed GitHub comment edits and replies retryable", async ({ page })
   await expect(replyThread.locator(".thread-reply").getByRole("button", { name: "Retry" })).toBeVisible();
 });
 
-async function loadSameLineThreads(page: Page) {
+/** Serve three same-line GitHub threads on open and refresh; returns their bodies by id, which tests may change. */
+async function loadSameLineThreads(page: Page): Promise<Map<number, string>> {
   const row = (await openFileWithAddedRows(page, 1)).first();
   const path = await row.getAttribute("data-path");
   const line = Number(await row.getAttribute("data-line"));
-  await page.route("**/api/pr/open", async route => {
+  const bodies = new Map([1, 2, 3].map(id => [id, `Discussion ${id}`]));
+  await page.route("**/api/pr/{open,activity}", async route => {
     const data = await (await route.fetch()).json();
-    const comments = [1, 2, 3].map(id => ({ id, path, line: id === 3 ? null : line, original_line: line, side: "RIGHT", body: `Discussion ${id}`, html_url: `${prUrl}#discussion_r${id}` }));
+    const comments = [1, 2, 3].map(id => ({ id, path, line: id === 3 ? null : line, original_line: line, side: "RIGHT", body: bodies.get(id), html_url: `${prUrl}#discussion_r${id}` }));
     await route.fulfill({ json: { ...data, comments } });
   });
   await page.reload();
   await expect(page.locator(".inline-thread.existing")).toHaveCount(3);
+  return bodies;
 }
 
 test("unfinished GitHub reply survives folding the thread and its file", async ({ page }) => {
@@ -1460,6 +1477,72 @@ test("unfinished GitHub reply survives folding the thread and its file", async (
   await header.click();
   await header.click();
   await expect(editor).toHaveValue("Unfinished GitHub reply");
+});
+
+test("a GitHub reply in flight cannot be resubmitted after its thread folds and reopens", async ({ page }) => {
+  await loadSameLineThreads(page);
+  const replies: unknown[] = [];
+  const gate = Promise.withResolvers<void>();
+  await page.route("**/api/comment/reply", async (route) => {
+    replies.push(route.request().postDataJSON());
+    await gate.promise;
+    await route.fulfill({ json: { result: { ok: true } } });
+  });
+  const thread = page.locator(".inline-thread.existing").first();
+  await thread.getByRole("button", { name: "Reply…" }).click();
+  await thread.getByRole("textbox", { name: "Reply to thread" }).fill("Post this once");
+  await thread.getByRole("button", { name: "Reply", exact: true }).click();
+  await expect.poll(() => replies.length).toBe(1);
+  try {
+    await thread.getByLabel("Collapse thread").click();
+    await thread.getByLabel("Expand thread").click();
+    await expect(thread.getByRole("button", { name: "Replying…" })).toBeDisabled();
+  } finally { gate.resolve(); }
+  await expect(thread.getByRole("button", { name: "Reply…" })).toBeVisible();
+  expect(replies).toHaveLength(1);
+});
+
+test("an emptied GitHub reply composer does not reopen after folding the thread", async ({ page }) => {
+  await loadSameLineThreads(page);
+  const thread = page.locator(".inline-thread.existing").first();
+  await thread.getByRole("button", { name: "Reply…" }).click();
+  const editor = thread.getByRole("textbox", { name: "Reply to thread" });
+  await editor.fill("x");
+  await editor.fill("");
+  await thread.getByLabel("Collapse thread").click();
+  await thread.getByLabel("Expand thread").click();
+  await expect(editor).toHaveCount(0);
+  await expect(thread.getByRole("button", { name: "Reply…" })).toBeVisible();
+});
+
+test("a kept-mounted Comments card follows an inline edit and prefills the refreshed body", async ({ page }) => {
+  const bodies = await loadSameLineThreads(page);
+  await page.route("**/api/comment/edit", async (route) => {
+    const { commentId, body } = route.request().postDataJSON() as { commentId: number; body: string };
+    bodies.set(commentId, body);
+    await route.fulfill({ json: { result: { ok: true } } });
+  });
+  await openSideTab(page, "Comments");
+  const sideCard = page.locator(".side .github-thread").filter({ has: page.locator(`a[href="${prUrl}#discussion_r1"]`) });
+  await expect(sideCard.locator(".markdown")).toHaveText("Discussion 1");
+  const inline = page.locator(".inline-thread.existing").first();
+  await inline.getByRole("button", { name: "Edit", exact: true }).click();
+  await inline.getByRole("textbox", { name: "Edit comment" }).fill("Edited inline");
+  await inline.getByRole("button", { name: "Save" }).click();
+  await expect(sideCard.locator(".markdown")).toHaveText("Edited inline");
+  await sideCard.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(sideCard.getByRole("textbox", { name: "Edit comment" })).toHaveValue("Edited inline");
+});
+
+test("jumping from Comments on a phone dismisses the panel overlay and focuses the thread", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loadSameLineThreads(page);
+  await openSideTab(page, "Comments");
+  await page.locator(".side .github-thread").filter({ hasText: "Discussion 2" }).locator(".thread-title-link").click();
+  await expect(page.locator(".side")).toHaveCount(0);
+  const card = page.locator(".inline-thread.existing").filter({ hasText: "Discussion 2" });
+  await expect(card).toBeFocused();
+  await expect(card).toBeInViewport();
 });
 
 test("unfinished GitHub edit survives folding and Cancel restores the posted comment", async ({ page }) => {
@@ -1706,6 +1789,64 @@ test("leaves Escape to the focused Pi terminal and restores the panel when its r
   await page.locator(".review-summary-head h2").click();
   await page.keyboard.press("Escape");
   await expect(layout).not.toHaveClass(/side-focused/);
+});
+
+test("Focus terminal focuses a connected terminal, and restoring the panel from another tab ends terminal focus", async ({ page }) => {
+  await mockNativeTerminal(page);
+  await openSideTab(page, "Pi");
+  const layout = page.locator(".review-layout");
+  const session = page.locator(".pi-terminal-session");
+  const input = page.getByRole("textbox", { name: "Terminal input" });
+  await expect(page.locator(".xterm-rows")).toContainText("Native Pi ready");
+  await session.locator("strong").click();
+  await expect(input).not.toBeFocused();
+  await session.getByRole("button", { name: "Focus terminal" }).click();
+  await expect(input).toBeFocused();
+
+  await openSideTab(page, "Comments");
+  await page.keyboard.press("Escape");
+  await expect(layout).not.toHaveClass(/side-focused/);
+  await openSideTab(page, "Pi");
+  await expect(session.getByRole("button", { name: "Focus terminal" })).toBeVisible();
+  await expect(page.locator(".ai-review")).not.toHaveClass(/terminal-focused/);
+});
+
+test("Escape that closes a menu or leaves the Comments filter keeps the focused panel", async ({ page }) => {
+  const layout = page.locator(".review-layout");
+  await openSideTab(page, "Comments");
+  await page.getByRole("button", { name: "Focus review panel" }).click();
+  await expect(layout).toHaveClass(/side-focused/);
+  await page.locator(".side .comment-filter input").click();
+  await page.keyboard.press("Escape");
+  await expect(layout).toHaveClass(/side-focused/);
+
+  await openSideTab(page, "Review");
+  await page.getByPlaceholder("Overall review body").fill("Menu escape check");
+  await page.getByRole("button", { name: "More review actions" }).click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(layout).toHaveClass(/side-focused/);
+});
+
+test("side-panel tabs visited on one PR do not start on the next PR", async ({ page }) => {
+  const secondUrl = "https://github.com/Dao-AILab/flash-attention/pull/999999";
+  await page.route("**/api/pr/open", async (route) => {
+    if ((route.request().postDataJSON() as { input: string }).input !== secondUrl) return route.fallback();
+    const data = await (await route.fetch({ postData: JSON.stringify({ input: prUrl }) })).json();
+    await route.fulfill({ json: { ...data, pr: { ...data.pr, key: data.pr.key.replace(/#\d+$/, "#999999"), url: secondUrl, number: 999999, title: "Second PR" } } });
+  });
+  // The second PR exists only in this mock; keep its header from asking GitHub about it.
+  await page.route("**/api/pr/stack", (route) => route.fulfill({ json: { stack: null } }));
+  await mockNativeTerminal(page);
+  await openSideTab(page, "Pi");
+  await expect(page.locator(".xterm-rows")).toContainText("Native Pi ready");
+  await openSideTab(page, "Review");
+  await page.evaluate((url) => { window.location.hash = `#/review?pr=${encodeURIComponent(url)}`; }, secondUrl);
+  await expect(page).toHaveTitle(/Second PR/);
+  await expect(page.getByRole("tab", { name: /^Review/ })).toHaveAttribute("aria-selected", "true");
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => (window as unknown as { __terminalConnections: number }).__terminalConnections)).toBe(1);
 });
 
 test("draws the native terminal with WebGL by default and falls back to DOM when the GPU context is lost", async ({ page }) => {
@@ -2088,6 +2229,12 @@ test("resolves local focus findings only after persistence and reopens them afte
   const oldRow = page.locator(`.diff-row[data-path="${path}"][data-side="LEFT"][data-line="${line}"]`);
   await expect(oldRow).toBeVisible();
   await expect(oldRow).not.toHaveClass(/focus-highlight/);
+  // Opening the row's comment rerenders its classes; the finding's highlight must survive that.
+  await row.click();
+  await expect(row).toHaveClass(/selected/);
+  await expect(row).toHaveClass(/focus-highlight/);
+  await page.keyboard.press("Escape");
+  await expect(row).not.toHaveClass(/selected/);
   await page.route("**/api/focus-scan/progress", (route) => route.fulfill({ status: 500, json: { error: "Save rejected" } }));
   await resolve.click();
   await expect(page.getByRole("alert").filter({ hasText: "Save rejected" })).toBeVisible();
@@ -2121,7 +2268,13 @@ async function mockWalkthrough(page: Page) {
     const record = { id: kind, prKey, headSha, answer };
     return route.fulfill({ json: { run: { status: "complete", kind, prKey, headSha, result: { kind, record } } } });
   });
-  await page.route("**/api/guide-review/progress", (route) => route.fulfill({ json: { guide: { ...route.request().postDataJSON(), headSha: openedPr!.headSha, answer: guideText } } }));
+  // Like the server, merge each step change into the saved progress.
+  let stepStates = {};
+  await page.route("**/api/guide-review/progress", (route) => {
+    const payload = route.request().postDataJSON();
+    stepStates = { ...stepStates, ...payload.stepStates };
+    return route.fulfill({ json: { guide: { ...payload, stepStates, headSha: openedPr!.headSha, answer: guideText } } });
+  });
 }
 
 test.describe("walkthrough", { tag: "@walkthrough" }, () => {
@@ -2177,6 +2330,18 @@ test.describe("walkthrough", { tag: "@walkthrough" }, () => {
     await expect(page.locator(".guide-outline-head")).toContainText("0/4 reviewed");
     await stop.getByRole("checkbox").click();
     await expect(stop).toContainText("Check output");
+    await expect(page.locator(".guide-outline-head")).toContainText("1/4 reviewed");
+  });
+
+  test("stop shortcuts keep working after clicking a stop in the route", async ({ page }) => {
+    await page.getByRole("button", { name: /Inspect the change/ }).click();
+    const stop = page.locator(".guide-active-stop");
+    await page.locator(".guide-outline-stop").nth(1).click();
+    await expect(stop).toContainText("Check output");
+    await page.keyboard.press("k");
+    await expect(stop).toContainText("New implementation");
+    await page.locator(".guide-outline-stop").nth(1).click();
+    await page.keyboard.press("r");
     await expect(page.locator(".guide-outline-head")).toContainText("1/4 reviewed");
   });
 

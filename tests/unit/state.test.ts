@@ -346,6 +346,20 @@ for (const kind of ["focus", "guide"] as const) {
   });
 }
 
+test("guide progress from two tabs marking different stops keeps both marks", async () => {
+  const { runtime } = fakeRuntime();
+  const store = createStateStore(runtime, paths);
+  const guide = await store.saveGuideReview({ prKey: "pr", headSha: "head", answer: "guide", stepStates: { a: { reviewed: true, updatedAt: "t0" } } });
+  await Promise.all([
+    store.updateGuideReviewProgress({ prKey: "pr", id: guide.id, stepStates: { b: { reviewed: true, updatedAt: "t1" } } }),
+    store.updateGuideReviewProgress({ prKey: "pr", id: guide.id, stepStates: { c: { reviewed: true, updatedAt: "t2" } } }),
+  ]);
+  // A later un-mark of one stop changes only that stop.
+  const updated = await store.updateGuideReviewProgress({ prKey: "pr", id: guide.id, stepStates: { a: { reviewed: false, updatedAt: "t3" } } });
+  assert.deepEqual(updated.stepStates, { a: { reviewed: false, updatedAt: "t3" }, b: { reviewed: true, updatedAt: "t1" }, c: { reviewed: true, updatedAt: "t2" } });
+  assert.deepEqual((await store.listGuideReviews("pr"))[0]?.stepStates, updated.stepStates);
+});
+
 test("draft append checks current HEAD after queued PR and human draft mutations", async () => {
   const { runtime } = fakeRuntime();
   const store = createStateStore(runtime, paths);
