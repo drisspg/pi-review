@@ -44,8 +44,12 @@ import "@primer/primitives/dist/css/functional/themes/dark-dimmed.css";
 import "@primer/primitives/dist/css/functional/themes/light.css";
 import "./styles.css";
 
-/** Which overview format the reviewer reads (Text or Visual); also picks the one warmed on open. */
-const OVERVIEW_FORMAT_KEY = "pi-review-overview-format";
+/**
+ * The overview format the reviewer chose. Text is the default and always warmed on open; an
+ * explicit switch is remembered, and a Visual choice also warms the Visual page. (The -v2 key
+ * reset earlier saved Visual choices to the Text default.)
+ */
+const OVERVIEW_FORMAT_KEY = "pi-review-overview-format-v2";
 
 type DiffViewMode = "unified" | "split";
 type GuideRun = Pick<FocusReview, "running" | "error">;
@@ -1117,9 +1121,10 @@ function App() {
   /** The backend decides freshness and joins existing work, including after navigation/reload. */
   async function runAutomaticPiReviews(nextReview: OpenResponse) {
     if (!(await autoReviewsEnabled())) return;
-    // Warm only the overview format the reviewer reads; the other builds when its tab is opened.
-    const overviewKind = localStorage.getItem(OVERVIEW_FORMAT_KEY) === "visual" ? "code-walk" : "explain";
-    await Promise.all((['main-review', 'guide-review', overviewKind] as const).map((kind) => runAnalysisFor(nextReview, kind, false)));
+    // The Text explanation is always warmed in the background, so the default view is ready when opened;
+    // the costlier Visual page is warmed too only for a reviewer who chose it, and otherwise builds on demand.
+    const kinds: AnalysisKind[] = ["main-review", "guide-review", "explain", ...(localStorage.getItem(OVERVIEW_FORMAT_KEY) === "visual" ? ["code-walk" as const] : [])];
+    await Promise.all(kinds.map((kind) => runAnalysisFor(nextReview, kind, false)));
   }
 
   async function runAiReview() {
@@ -1860,9 +1865,12 @@ function GuideReview({ review, chapters, guideReview, runGuideReview, overview, 
 
   const [askingPi, setAskingPi] = useState(false);
   const overviewHtml = isOverviewHtml(overview.text);
-  // Text (a terminal-style explanation) or Visual (the overview page); the reviewer's pick sticks.
-  const [overviewFormat, setOverviewFormat] = useState<"text" | "visual">(() => localStorage.getItem(OVERVIEW_FORMAT_KEY) === "visual" ? "visual" : "text");
-  useEffect(() => { localStorage.setItem(OVERVIEW_FORMAT_KEY, overviewFormat); }, [overviewFormat]);
+  // Text (a terminal-style explanation) or Visual (the overview page); only an explicit switch is saved.
+  const [overviewFormat, setOverviewFormatState] = useState<"text" | "visual">(() => localStorage.getItem(OVERVIEW_FORMAT_KEY) === "visual" ? "visual" : "text");
+  const setOverviewFormat = (format: "text" | "visual") => {
+    localStorage.setItem(OVERVIEW_FORMAT_KEY, format);
+    setOverviewFormatState(format);
+  };
   const showVisual = overviewFormat === "visual";
 
   // Showing a format (or a new HEAD) asks the server for it unforced: a current saved artifact is

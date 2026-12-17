@@ -174,15 +174,23 @@ async function mockInbox(page: Page, items: ReturnType<typeof inboxPrItem>[]): P
   return doneRequests;
 }
 
+let autoStartedKinds: string[] = [];
+
 test.beforeEach(async ({ page }, testInfo) => {
   openedPr = null;
   // Terminal assertions read xterm's DOM rows; only the WebGL test keeps the default GPU renderer.
   if (!testInfo.title.includes("WebGL")) await page.addInitScript(() => localStorage.setItem("pi-review-terminal-renderer", "dom"));
   // Guide tests exercise the visual overview page; the text explanation test switches format itself.
-  if (!testInfo.title.includes("Text tab")) await page.addInitScript(() => localStorage.setItem("pi-review-overview-format", "visual"));
+  if (!testInfo.title.includes("Text tab")) await page.addInitScript(() => localStorage.setItem("pi-review-overview-format-v2", "visual"));
   // Unexpected analysis must never escape to live Pi, including after a reload.
   await page.route("**/api/analysis/{start,status}", (route) => route.fulfill({ status: 500, json: { error: "Unmocked analysis request" } }));
   if (testInfo.tags.includes("@walkthrough")) await mockWalkthrough(page);
+  autoStartedKinds = [];
+  if (testInfo.tags.includes("@auto-reviews")) {
+    // A server with auto reviews on: record which analyses an open warms (they still answer 500 above).
+    await page.route("**/api/config", (route) => route.fulfill({ json: { autoReviews: true, localFileText: true } }));
+    await page.route("**/api/analysis/start", (route) => { autoStartedKinds.push((route.request().postDataJSON() as { kind: string }).kind); return route.fallback(); });
+  }
   await page.goto("/");
   await page.locator("input").first().fill(prUrl);
   const responsePromise = page.waitForResponse((response) => response.url().endsWith("/api/pr/open") && response.request().method() === "POST");
@@ -194,7 +202,10 @@ test.beforeEach(async ({ page }, testInfo) => {
   await expect(page.locator(".review-layout")).toBeVisible({ timeout: 60_000 });
 });
 
-test.afterEach(async ({ request }) => {
+test.afterEach(async ({ page, request }) => {
+  // Background refreshes (e.g. a follow-up after a comment write) may still be in a test's route
+  // handler when the page closes; they are not part of what the test asserts.
+  await page.unrouteAll({ behavior: "ignoreErrors" });
   if (openedPr == null) return;
   await request.post("/api/draft-review/save", { data: { prKey: openedPr.key, headSha: openedPr.headSha, event: "COMMENT", body: "", comments: [] } });
 });
@@ -3219,3 +3230,11 @@ test("Escape leaves a line comment: empty closes it, unfinished folds into its m
   await expect(page.locator(".inline-thread.collapsed")).toHaveCount(0);
 });
 
+
+test("opening a PR warms the default Text tab's explanation in the background (Text tab default)", { tag: "@auto-reviews" }, async () => {
+  await expect.poll(() => autoStartedKinds.toSorted()).toEqual(["explain", "guide-review", "main-review"]);
+});
+
+test("a reviewer who chose Visual gets the Visual page warmed too, still with the explanation", { tag: "@auto-reviews" }, async () => {
+  await expect.poll(() => autoStartedKinds.toSorted()).toEqual(["code-walk", "explain", "guide-review", "main-review"]);
+});

@@ -103,7 +103,7 @@ src/                    Node server (TypeScript, ESM, run via tsx)
 web/src/                React frontend (Vite)
   main.tsx              Almost all screens/components: App, AppToolbar, StartPage/PrCard,
                         ReviewPage, PrHeaderStrip, PrSummary, GuideReview (Review route rail +
-                        the Overview, with Text / Visual tabs (choice kept in localStorage): Text is a
+                        the Overview, with Text (default) / Visual tabs (an explicit Visual choice is kept in localStorage): Text is a
                         terminal-style markdown explanation (explain, EXPLAIN_VERSION, warmed on open),
                         Visual a model-written show-me HTML page (code-walk, OVERVIEW_VERSION, built on
                         first visit); shown even without a walkthrough and landed on until the
