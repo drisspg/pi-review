@@ -18,6 +18,7 @@ import { PruneCheckoutsModal, type PruneResult } from "./components/PruneCheckou
 import { StackStrip } from "./components/StackStrip";
 import { noteActivity, useActivityTracker } from "./lib/activity";
 import { useCollapsedSection } from "./lib/collapse";
+import { createSerialRefresh } from "./lib/serial-refresh";
 import { splitStackBlock } from "./lib/stack";
 import { PytorchQueuesPanel, PytorchWorkflowStrip } from "./components/PytorchWorkflow";
 import { CommentEditContext, ExistingComments, ExistingReviewThread } from "./components/Threads";
@@ -837,31 +838,53 @@ function App() {
     };
   }, [review?.pr.key, review?.pr.headSha, reviewEvent, reviewBody, drafts, draftSaveRetry]);
 
+  // Latest render's view state for the refresher, which outlives renders.
+  const activityViewRef = useRef({ review });
+  activityViewRef.current.review = review;
+  const activityRefresh = useMemo(() => createSerialRefresh<boolean, { data: OpenResponse; requestId: number }>({
+    fetch: async (resetCheckout) => {
+      const { review: current } = activityViewRef.current;
+      const requestId = openRequestIdRef.current;
+      if (current == null) throw new Error("No pull request is open");
+      return { requestId, data: await api<OpenResponse>(resetCheckout ? "/api/pr/refresh" : "/api/pr/activity", { method: "POST", body: JSON.stringify({ input: current.pr.url }) }) };
+    },
+    apply: async ({ data, requestId }) => {
+      if (requestId !== openRequestIdRef.current || activeReviewKeyRef.current !== data.pr.key) return false;
+      applyActivityRef.current(data);
+      await Promise.all([refreshHistoryRef.current(), refreshLogsRef.current()]);
+      return true;
+    },
+    onBusy: setRefreshingActivity,
+  }), []);
+  const applyActivityRef = useRef((_data: OpenResponse) => {});
+  applyActivityRef.current = (data) => {
+    cacheReview(data);
+    activeReviewHeadRef.current = data.pr.headSha;
+    setReview(data);
+    setOpenFiles((current) => ({ ...initialOpenFiles(data), ...current }));
+    showAiReviewRecord(data.aiReview);
+    showFocusScanRecord(data.focusScan);
+    setGuideReview({ running: false });
+    showOverviewRecord(data.overview);
+    showExplainRecord(data.explain);
+    void runAutomaticPiReviews(data);
+  };
+  const refreshHistoryRef = useRef(refreshHistory);
+  refreshHistoryRef.current = refreshHistory;
+  const refreshLogsRef = useRef(refreshLogs);
+  refreshLogsRef.current = refreshLogs;
+
+  /** Refetch GitHub activity (or, explicitly, reset the checkout to the PR head). Serial: never applies a snapshot older than a local comment edit. */
   async function refreshGithubActivity(resetCheckout = false) {
-    if (review == null || refreshingActivity) return;
-    setRefreshingActivity(true);
+    if (review == null) return;
     setError(null);
-    const requestId = openRequestIdRef.current;
     try {
-      const data = await api<OpenResponse>(resetCheckout ? "/api/pr/refresh" : "/api/pr/activity", { method: "POST", body: JSON.stringify({ input: review.pr.url }) });
-      if (requestId !== openRequestIdRef.current || activeReviewKeyRef.current !== data.pr.key) return;
-      cacheReview(data);
-      activeReviewHeadRef.current = data.pr.headSha;
-      setReview(data);
-      setOpenFiles((current) => ({ ...initialOpenFiles(data), ...current }));
-      showAiReviewRecord(data.aiReview);
-      showFocusScanRecord(data.focusScan);
-      setGuideReview({ running: false });
-      showOverviewRecord(data.overview);
-      showExplainRecord(data.explain);
-      void runAutomaticPiReviews(data);
-      await Promise.all([refreshHistory(), refreshLogs()]);
+      await activityRefresh.refresh(resetCheckout, false);
     } catch (err) {
       setError(errorMessage(err));
-    } finally {
-      setRefreshingActivity(false);
     }
   }
+
 
   async function pullGithubDraftReview() {
     if (review == null || githubDraftLoading) return;
@@ -1336,7 +1359,7 @@ function App() {
       <ul>{checkoutDeleteFailures.map(({ prKey, message }) => <li key={prKey}><strong>{prKey}</strong>: {message}</li>)}</ul>
     </details><p>Saved reviews are unchanged. Local files or potentially unique commits still need preservation before these checkouts can be deleted.</p></Flash>}
     {error != null && <Flash variant="danger" className="error" role="alert">{error}{checkoutResetInput != null && <div className="checkout-reset-recovery"><span>Reset discards local code edits and ordinary untracked files. Saved reviews and ignored environments are kept.</span><Button disabled={busy} onClick={() => void openPr(checkoutResetInput, { resetCheckout: true })}>Reset checkout and open</Button></div>}</Flash>}
-    {busy && review == null ? <div className="loading-page"><svg className="loading-cog" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20a1 1 0 0 1-1-1v-1.07A7.002 7.002 0 0 1 5.07 12H4a1 1 0 1 1 0-2h1.07A7.002 7.002 0 0 1 11 4.07V3a1 1 0 1 1 2 0v1.07A7.002 7.002 0 0 1 18.93 10H20a1 1 0 1 1 0 2h-1.07A7.002 7.002 0 0 1 13 18.93V20a1 1 0 0 1-1 1Z" /><circle cx="12" cy="12" r="3" /></svg><p>Loading pull request…</p><Button variant="muted" onClick={cancelOpen}>Cancel</Button></div> : review == null ? <StartPage prs={prs} openPr={openPr} openActivity={() => setActivityOpen(true)} onPruned={applyPruneResult} deleteCheckouts={deleteCheckouts} deleting={deletingCheckouts} openInput={input} setOpenInput={setInput} busy={busy} /> : <ReviewPage review={review} reviewMode={reviewMode} setReviewMode={setReviewMode} overview={overview} runOverview={runOverview} explain={explain} runExplain={runExplain} saveGuideProgress={saveGuideProgress} openFiles={openFiles} setOpenFiles={setOpenFiles} diffViewMode={diffViewMode} setDiffViewMode={setDiffViewMode} expandedNeighborRows={expandedNeighborRows} expandNeighbor={expandNeighbor} threads={threads} setThreads={setThreads} setViewed={setViewed} drafts={drafts} setDrafts={setDrafts} sideWidth={sideWidth} setSideWidth={setSideWidth} dragSelection={dragSelection} beginDrag={beginDrag} updateDrag={updateDrag} finishDrag={finishDrag} handleRowClick={handleRowClick} openPiThread={openPiThread} commentCollapseSignal={commentCollapseSignal} commentsCollapsed={commentsCollapsed} toggleAllComments={toggleAllComments} focusAreas={focusAreas} activeFocusAreaId={activeFocusAreaId} setActiveFocusAreaId={setActiveFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} piPanel={{ review: aiReview, aiReviewHistory: review.aiReviews, aiReviewId, showAiReviewRecord, runReview: runAiReview, copyFeedbackPrompt: copyReviewFeedbackPrompt, guideReview, runGuideReview, focusReview, focusScanHistory: review.focusScans, focusScanId, showFocusScanRecord, runFocusReview, viewedFocusIds: viewedFocusAreaIds, setViewedFocusIds: setViewedFocusAreaIds, saveFocusScan }} reviewEvent={reviewEvent} setReviewEvent={setReviewEvent} reviewBody={reviewBody} setReviewBody={setReviewBody} draftSaveStatus={draftSaveStatus} draftSaveError={draftSaveError} retryDraftSave={() => setDraftSaveRetry((retry) => retry + 1)} archiveReview={archiveReview} discardReview={discardReview} submitReview={submitReview} submitting={submitting} invalidDraftIds={invalidDraftIds} refreshGithubActivity={refreshGithubActivity} recordCommentEdit={(edit) => updateCachedReview(review.pr.key, (current) => applyCommentEdit(current, edit))} refreshingActivity={refreshingActivity} githubDrafts={{ review: githubDraftReview, loaded: githubDraftLoaded, loading: githubDraftLoading, moving: githubDraftMoving, error: githubDraftError, pull: pullGithubDraftReview, moveLocalDrafts: moveLocalDraftsToGithub, copyHandoff: copyGithubDraftHandoff }} barMenu={reviewBarMenu} goHome={goHome} />}    {diagnosticsOpen && diagnostics != null && <DiagnosticsModal diagnostics={diagnostics} aiReview={aiReview} focusReview={focusReview} focusAreaCount={focusAreas.length} refresh={loadDiagnostics} close={() => setDiagnosticsOpen(false)} />}
+    {busy && review == null ? <div className="loading-page"><svg className="loading-cog" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20a1 1 0 0 1-1-1v-1.07A7.002 7.002 0 0 1 5.07 12H4a1 1 0 1 1 0-2h1.07A7.002 7.002 0 0 1 11 4.07V3a1 1 0 1 1 2 0v1.07A7.002 7.002 0 0 1 18.93 10H20a1 1 0 1 1 0 2h-1.07A7.002 7.002 0 0 1 13 18.93V20a1 1 0 0 1-1 1Z" /><circle cx="12" cy="12" r="3" /></svg><p>Loading pull request…</p><Button variant="muted" onClick={cancelOpen}>Cancel</Button></div> : review == null ? <StartPage prs={prs} openPr={openPr} openActivity={() => setActivityOpen(true)} onPruned={applyPruneResult} deleteCheckouts={deleteCheckouts} deleting={deletingCheckouts} openInput={input} setOpenInput={setInput} busy={busy} /> : <ReviewPage review={review} reviewMode={reviewMode} setReviewMode={setReviewMode} overview={overview} runOverview={runOverview} explain={explain} runExplain={runExplain} saveGuideProgress={saveGuideProgress} openFiles={openFiles} setOpenFiles={setOpenFiles} diffViewMode={diffViewMode} setDiffViewMode={setDiffViewMode} expandedNeighborRows={expandedNeighborRows} expandNeighbor={expandNeighbor} threads={threads} setThreads={setThreads} setViewed={setViewed} drafts={drafts} setDrafts={setDrafts} sideWidth={sideWidth} setSideWidth={setSideWidth} dragSelection={dragSelection} beginDrag={beginDrag} updateDrag={updateDrag} finishDrag={finishDrag} handleRowClick={handleRowClick} openPiThread={openPiThread} commentCollapseSignal={commentCollapseSignal} commentsCollapsed={commentsCollapsed} toggleAllComments={toggleAllComments} focusAreas={focusAreas} activeFocusAreaId={activeFocusAreaId} setActiveFocusAreaId={setActiveFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} piPanel={{ review: aiReview, aiReviewHistory: review.aiReviews, aiReviewId, showAiReviewRecord, runReview: runAiReview, copyFeedbackPrompt: copyReviewFeedbackPrompt, guideReview, runGuideReview, focusReview, focusScanHistory: review.focusScans, focusScanId, showFocusScanRecord, runFocusReview, viewedFocusIds: viewedFocusAreaIds, setViewedFocusIds: setViewedFocusAreaIds, saveFocusScan }} reviewEvent={reviewEvent} setReviewEvent={setReviewEvent} reviewBody={reviewBody} setReviewBody={setReviewBody} draftSaveStatus={draftSaveStatus} draftSaveError={draftSaveError} retryDraftSave={() => setDraftSaveRetry((retry) => retry + 1)} archiveReview={archiveReview} discardReview={discardReview} submitReview={submitReview} submitting={submitting} invalidDraftIds={invalidDraftIds} refreshGithubActivity={refreshGithubActivity} recordCommentEdit={(edit) => { activityRefresh.invalidate(); updateCachedReview(review.pr.key, (current) => applyCommentEdit(current, edit)); }} refreshingActivity={refreshingActivity} githubDrafts={{ review: githubDraftReview, loaded: githubDraftLoaded, loading: githubDraftLoading, moving: githubDraftMoving, error: githubDraftError, pull: pullGithubDraftReview, moveLocalDrafts: moveLocalDraftsToGithub, copyHandoff: copyGithubDraftHandoff }} barMenu={reviewBarMenu} goHome={goHome} />}    {diagnosticsOpen && diagnostics != null && <DiagnosticsModal diagnostics={diagnostics} aiReview={aiReview} focusReview={focusReview} focusAreaCount={focusAreas.length} refresh={loadDiagnostics} close={() => setDiagnosticsOpen(false)} />}
     {review != null && settingsOpen && <PiSettingsModal prKey={review.pr.key} diagnostics={diagnostics} setDiagnostics={setDiagnostics} openDiagnostics={openDiagnostics} close={() => setSettingsOpen(false)} />}
     {activityOpen && <ActivityModal close={() => setActivityOpen(false)} openPr={(url) => void openPr(url)} />}
     {memoryOpen && <ReviewMemoryModal memory={reviewMemory} loading={memoryLoading} distilling={memoryDistilling} refresh={() => void loadReviewMemory()} distill={() => void distillReviewMemory()} close={() => setMemoryOpen(false)} />}
