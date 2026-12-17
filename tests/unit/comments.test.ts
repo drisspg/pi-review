@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildDiffAnnotationIndex, diffAnnotationTargetKey, focusCommentAnchor, foldTimeline } from "../../web/src/lib/comments.js";
+import { applyCommentEdit, buildDiffAnnotationIndex, diffAnnotationTargetKey, focusCommentAnchor, foldTimeline } from "../../web/src/lib/comments.js";
 import type { DraftComment, FocusArea, PullReviewComment, Thread } from "../../web/src/types.js";
 
 const lineKey = (line: number) => diffAnnotationTargetKey({ path: "src/a.ts", side: "RIGHT", line });
@@ -56,6 +56,16 @@ test("outdated threads remain with their file but never annotate a current row",
 test("two GitHub threads on one line stay separate cards", () => {
   const index = buildDiffAnnotationIndex([reviewComment({ id: 1 }), reviewComment({ id: 2 }), reviewComment({ id: 3, in_reply_to_id: 1 })], [], {}, []);
   assert.deepEqual(index.commentThreadsByTarget.get(lineKey(10))?.map((thread) => thread.map((comment) => comment.id)), [[1, 3], [2]]);
+});
+
+test("an accepted comment edit changes only that comment in its own list", () => {
+  const review = { comments: [reviewComment({ id: 7 }), reviewComment({ id: 8 })], issueComments: [{ id: 7, body: "issue", html_url: "issue" }], reviewSummaries: [{ id: 7, body: "summary", html_url: "summary", state: "COMMENTED" }] };
+  const edited = applyCommentEdit(review, { kind: "review", id: 7, body: "edited" });
+  assert.deepEqual(edited.comments.map((comment) => comment.body), ["edited", "comment"]);
+  assert.equal(edited.issueComments, review.issueComments);
+  assert.equal(edited.reviewSummaries, review.reviewSummaries);
+  assert.equal(applyCommentEdit(review, { kind: "issue", id: 7, body: "edited" }).issueComments[0].body, "edited");
+  assert.equal(applyCommentEdit(review, { kind: "review-summary", id: 7, body: "edited" }).reviewSummaries[0].body, "edited");
 });
 
 test("long timelines fold their middle, and the button count matches what is hidden", () => {

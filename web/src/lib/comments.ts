@@ -1,4 +1,4 @@
-import type { DraftComment, FocusArea, PullReviewComment, Target, Thread } from "../types";
+import type { DraftComment, FocusArea, OpenResponse, PullReviewComment, Target, Thread } from "../types";
 
 import { groupReplyThreads } from "../../../src/review-threads";
 import { parsePatchRows } from "./diff";
@@ -54,6 +54,21 @@ export function foldTimeline<T>(comments: readonly T[], expanded: boolean): { he
   const hidden = comments.length - 4;
   if (expanded || hidden < 2) return { head: [...comments], hidden: 0, tail: [] };
   return { head: comments.slice(0, 1), hidden, tail: comments.slice(-3) };
+}
+
+/** A GitHub comment edit that GitHub accepted; `kind` names the list in the PR review data holding it. */
+export type CommentEdit = { kind: "issue" | "review" | "review-summary"; id: number; body: string };
+
+type PrComments = Pick<OpenResponse, "comments" | "issueComments" | "reviewSummaries">;
+
+/** The PR review data with an accepted edit applied, so every view of that comment shows the posted body. */
+export function applyCommentEdit<T extends PrComments>(review: T, edit: CommentEdit): T {
+  const withBody = <C extends { id: number; body: string }>(comments: C[]): C[] => comments.map((comment) => comment.id === edit.id ? { ...comment, body: edit.body } : comment);
+  switch (edit.kind) {
+    case "review": return { ...review, comments: withBody(review.comments) };
+    case "issue": return { ...review, issueComments: withBody(review.issueComments) };
+    case "review-summary": return { ...review, reviewSummaries: withBody(review.reviewSummaries) };
+  }
 }
 
 /** One card per GitHub thread (reply chain), never merging separate threads that share a line. */

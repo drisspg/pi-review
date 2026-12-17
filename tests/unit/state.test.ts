@@ -360,6 +360,22 @@ test("guide progress from two tabs marking different stops keeps both marks", as
   assert.deepEqual((await store.listGuideReviews("pr"))[0]?.stepStates, updated.stepStates);
 });
 
+test("a legacy full-snapshot progress write cannot undo a newer mark from another tab", async () => {
+  const { runtime } = fakeRuntime();
+  const store = createStateStore(runtime, paths);
+  const at = (minute: number) => `2026-01-01T00:0${minute}:00.000Z`;
+  const guide = await store.saveGuideReview({ prKey: "pr", headSha: "head", answer: "guide", stepStates: { a: { reviewed: true, updatedAt: at(0) } } });
+  // A current tab un-marks stop a.
+  await store.updateGuideReviewProgress({ prKey: "pr", id: guide.id, stepStates: { a: { reviewed: false, updatedAt: at(1) } } });
+  // An older tab, loaded before that, marks b and sends its whole snapshot, still holding a as reviewed.
+  const legacySnapshot = { a: { reviewed: true, updatedAt: at(0) }, b: { reviewed: true, updatedAt: at(2) } };
+  const updated = await store.updateGuideReviewProgress({ prKey: "pr", id: guide.id, stepStates: legacySnapshot });
+  assert.deepEqual(updated.stepStates, { a: { reviewed: false, updatedAt: at(1) }, b: { reviewed: true, updatedAt: at(2) } });
+  // The legacy whole-record progress save merges the same way.
+  const resaved = await store.saveGuideReview({ ...guide, stepStates: { ...legacySnapshot, c: { reviewed: true, updatedAt: at(3) } } });
+  assert.deepEqual(resaved.stepStates, { ...updated.stepStates, c: { reviewed: true, updatedAt: at(3) } });
+});
+
 test("draft append checks current HEAD after queued PR and human draft mutations", async () => {
   const { runtime } = fakeRuntime();
   const store = createStateStore(runtime, paths);

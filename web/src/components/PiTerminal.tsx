@@ -73,7 +73,8 @@ function useGpuRenderer(terminal: Terminal, surface: HTMLElement): void {
 
 /**
  * Render a real interactive Pi TUI connected to a server-owned pseudoterminal.
- * Each change of a nonzero `focusRequest` moves keyboard focus into the terminal.
+ * Each change of a nonzero `focusRequest` moves keyboard focus into a connected terminal; a terminal
+ * still connecting takes focus once it is ready, since input typed before then cannot reach Pi.
  */
 export function PiTerminal({ prKey, headSha, session = "main", context, target, compact = false, focusRequest = 0, onDraftReview }: { prKey: string; headSha: string; session?: string; context?: string; target?: PiTerminalTarget; compact?: boolean; focusRequest?: number; onDraftReview?: (draftReview: DraftReview) => void }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -84,7 +85,8 @@ export function PiTerminal({ prKey, headSha, session = "main", context, target, 
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => { onDraftReviewRef.current = onDraftReview; }, [onDraftReview]);
-  useEffect(() => { if (focusRequest > 0) terminalRef.current?.focus(); }, [focusRequest]);
+  // Before `ready`, the ready handler focuses the terminal.
+  useEffect(() => { if (focusRequest > 0 && status === "connected") terminalRef.current?.focus(); }, [focusRequest]);
   useEffect(() => {
     if (containerRef.current == null) return;
     const container: HTMLDivElement = containerRef.current;
@@ -144,6 +146,11 @@ export function PiTerminal({ prKey, headSha, session = "main", context, target, 
 
     const resizeObserver = new ResizeObserver(fit);
     resizeObserver.observe(container);
+    // Output is watched only while the terminal is on screen: not in a hidden side-panel tab, and not
+    // an inline terminal scrolled out of the viewport.
+    let onScreen = false;
+    const visibilityObserver = new IntersectionObserver((entries) => { onScreen = entries.at(-1)?.isIntersecting ?? onScreen; });
+    visibilityObserver.observe(container);
     const themeObserver = new MutationObserver(() => {
       terminal.options.theme = applyTheme();
     });
@@ -178,12 +185,11 @@ export function PiTerminal({ prKey, headSha, session = "main", context, target, 
         });
       } else if (message.type === "output") {
         const chars = message.data.length;
-        // Watching Pi work in a terminal is review time, even without touching the keyboard;
-        // output into a hidden terminal (a background side-panel tab) is not being watched.
+        // Watching Pi work in a terminal is review time, even without touching the keyboard.
         const now = Date.now();
         if (now - watch.since > WATCH_WINDOW_MS) watch = { since: now, chars: 0 };
         watch.chars += chars;
-        if (watch.chars >= WATCHED_OUTPUT_CHARS && container.clientWidth > 0) noteActivity();
+        if (watch.chars >= WATCHED_OUTPUT_CHARS && onScreen) noteActivity();
         terminal.write(message.data, () => acknowledgeOutput(chars));
       } else if (message.type === "draftReview") {
         onDraftReviewRef.current?.(message.draftReview);
@@ -207,6 +213,7 @@ export function PiTerminal({ prKey, headSha, session = "main", context, target, 
       inputDisposable.dispose();
       themeObserver.disconnect();
       resizeObserver.disconnect();
+      visibilityObserver.disconnect();
       if (socketRef.current === socket) socketRef.current = null;
       if (terminalRef.current === terminal) terminalRef.current = null;
       socket.close();

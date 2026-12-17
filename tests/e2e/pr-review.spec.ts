@@ -100,8 +100,9 @@ async function mockAnalysis(page: Page, kind: AnalysisKind, answer: string | (()
   });
 }
 
-async function mockNativeTerminal(page: Page): Promise<() => Promise<string[]>> {
-  await page.evaluate(() => {
+/** With `autoReady: false`, the terminal stays connecting until `connectNativeTerminal`. */
+async function mockNativeTerminal(page: Page, { autoReady = true } = {}): Promise<() => Promise<string[]>> {
+  await page.evaluate((autoReady) => {
     const terminalMessages: string[] = [];
     Object.assign(window, { __terminalMessages: terminalMessages });
     class MockTerminalWebSocket extends EventTarget {
@@ -114,13 +115,14 @@ async function mockNativeTerminal(page: Page): Promise<() => Promise<string[]>> 
         super();
         const counted = window as unknown as { __terminalConnections?: number };
         counted.__terminalConnections = (counted.__terminalConnections ?? 0) + 1;
-        Object.assign(window, { __terminalSocket: this });
-        window.setTimeout(() => {
+        const connect = () => {
           this.readyState = MockTerminalWebSocket.OPEN;
           this.dispatchEvent(new Event("open"));
           this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "ready", pid: 42 }) }));
           window.setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "output", data: "\u001b[32mNative Pi ready\u001b[0m\r\n" }) })), 50);
-        }, 50);
+        };
+        Object.assign(window, { __terminalSocket: this, __connectTerminal: connect });
+        if (autoReady) window.setTimeout(connect, 50);
       }
       send(message: string) { terminalMessages.push(message); }
       close() {
@@ -129,8 +131,12 @@ async function mockNativeTerminal(page: Page): Promise<() => Promise<string[]>> 
       }
     }
     Object.defineProperty(window, "WebSocket", { configurable: true, value: MockTerminalWebSocket });
-  });
+  }, autoReady);
   return () => page.evaluate(() => (window as unknown as { __terminalMessages: string[] }).__terminalMessages);
+}
+
+async function connectNativeTerminal(page: Page) {
+  await page.evaluate(() => (window as unknown as { __connectTerminal: () => void }).__connectTerminal());
 }
 
 async function emitNativeTerminalMessage(page: Page, message: Record<string, unknown>) {
@@ -1402,10 +1408,18 @@ test("renders existing GitHub comments as markdown", async ({ page }) => {
 });
 
 test("edits an existing GitHub comment", async ({ page }) => {
-  let editPayload: unknown = null;
+  let editPayload: { kind: "issue" | "review" | "review-summary"; commentId: number; body: string } | null = null;
   await page.route("**/api/comment/edit", async (route) => {
     editPayload = route.request().postDataJSON();
     await route.fulfill({ contentType: "application/json", body: JSON.stringify({ result: { ok: true } }) });
+  });
+  // Like GitHub, the refreshed PR carries the saved body.
+  await page.route("**/api/pr/activity", async (route) => {
+    const data = await (await route.fetch()).json();
+    const edit = editPayload;
+    if (edit == null) return route.fulfill({ json: data });
+    const list = edit.kind === "review" ? "comments" : edit.kind === "issue" ? "issueComments" : "reviewSummaries";
+    await route.fulfill({ json: { ...data, [list]: data[list].map((comment: { id: number }) => comment.id === edit.commentId ? { ...comment, body: edit.body } : comment) } });
   });
 
   await openSideTab(page, "Comments");
@@ -1532,6 +1546,123 @@ test("a kept-mounted Comments card follows an inline edit and prefills the refre
   await expect(sideCard.locator(".markdown")).toHaveText("Edited inline");
   await sideCard.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(sideCard.getByRole("textbox", { name: "Edit comment" })).toHaveValue("Edited inline");
+});
+
+/** Serve comment edits like GitHub: the next PR snapshot carries the saved body. */
+async function acceptCommentEdits(page: Page, bodies: Map<number, string>) {
+  await page.route("**/api/comment/edit", async (route) => {
+    const { commentId, body } = route.request().postDataJSON() as { commentId: number; body: string };
+    bodies.set(commentId, body);
+    await route.fulfill({ json: { result: { ok: true } } });
+  });
+}
+
+test("a saved inline edit reaches the Comments card before the PR refresh returns", async ({ page }) => {
+  const bodies = await loadSameLineThreads(page);
+  await acceptCommentEdits(page, bodies);
+  const refresh = Promise.withResolvers<void>();
+  await page.route("**/api/pr/activity", async (route) => { await refresh.promise; await route.fallback(); });
+  await openSideTab(page, "Comments");
+  const sideCard = page.locator(".side .github-thread").filter({ has: page.locator(`a[href="${prUrl}#discussion_r1"]`) });
+  const inline = page.locator(".inline-thread.existing").first();
+  try {
+    await inline.getByRole("button", { name: "Edit", exact: true }).click();
+    await inline.getByRole("textbox", { name: "Edit comment" }).fill("Edited inline");
+    await inline.getByRole("button", { name: "Save" }).click();
+    await expect(inline.locator(".markdown")).toHaveText("Edited inline");
+    await expect(sideCard.locator(".markdown")).toHaveText("Edited inline");
+    await sideCard.getByRole("button", { name: "Edit", exact: true }).click();
+    await expect(sideCard.getByRole("textbox", { name: "Edit comment" })).toHaveValue("Edited inline");
+  } finally {
+    const refreshed = page.waitForResponse("**/api/pr/activity");
+    refresh.resolve();
+    await refreshed;
+  }
+});
+
+test("editing a comment back to its old body in Comments updates the inline card too", async ({ page }) => {
+  const bodies = await loadSameLineThreads(page);
+  await acceptCommentEdits(page, bodies);
+  await openSideTab(page, "Comments");
+  const sideCard = page.locator(".side .github-thread").filter({ has: page.locator(`a[href="${prUrl}#discussion_r1"]`) });
+  const inline = page.locator(".inline-thread.existing").first();
+  await inline.getByRole("button", { name: "Edit", exact: true }).click();
+  await inline.getByRole("textbox", { name: "Edit comment" }).fill("Changed");
+  await inline.getByRole("button", { name: "Save" }).click();
+  await expect(sideCard.locator(".markdown")).toHaveText("Changed");
+  await sideCard.getByRole("button", { name: "Edit", exact: true }).click();
+  await sideCard.getByRole("textbox", { name: "Edit comment" }).fill("Discussion 1");
+  await sideCard.getByRole("button", { name: "Save" }).click();
+  await expect(sideCard.locator(".markdown")).toHaveText("Discussion 1");
+  await expect(inline.locator(".markdown")).toHaveText("Discussion 1");
+  await inline.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(inline.getByRole("textbox", { name: "Edit comment" })).toHaveValue("Discussion 1");
+});
+
+test("a reply that fails after its thread folds and reopens shows the error and keeps the draft", async ({ page }) => {
+  await loadSameLineThreads(page);
+  const gate = Promise.withResolvers<void>();
+  await page.route("**/api/comment/reply", async (route) => {
+    await gate.promise;
+    await route.fulfill({ status: 500, json: { error: "reply rejected" } });
+  });
+  const thread = page.locator(".inline-thread.existing").first();
+  await thread.getByRole("button", { name: "Reply…" }).click();
+  const editor = thread.getByRole("textbox", { name: "Reply to thread" });
+  await editor.fill("Keep me");
+  await thread.getByRole("button", { name: "Reply", exact: true }).click();
+  try {
+    await thread.getByLabel("Collapse thread").click();
+    await thread.getByLabel("Expand thread").click();
+  } finally { gate.resolve(); }
+  await expect(thread.locator(".thread-reply").getByRole("alert")).toContainText("Reply failed: reply rejected");
+  await expect(editor).toHaveValue("Keep me");
+  await expect(thread.getByRole("button", { name: "Retry" })).toBeEnabled();
+});
+
+test("text cannot be typed into a reopened reply while its post is pending, so none is lost", async ({ page }) => {
+  await loadSameLineThreads(page);
+  const replies: Array<{ body: string }> = [];
+  const gate = Promise.withResolvers<void>();
+  await page.route("**/api/comment/reply", async (route) => {
+    replies.push(route.request().postDataJSON());
+    await gate.promise;
+    await route.fulfill({ json: { result: { ok: true } } });
+  });
+  const thread = page.locator(".inline-thread.existing").first();
+  await thread.getByRole("button", { name: "Reply…" }).click();
+  const editor = thread.getByRole("textbox", { name: "Reply to thread" });
+  await editor.fill("Posted text");
+  await thread.getByRole("button", { name: "Reply", exact: true }).click();
+  try {
+    await thread.getByLabel("Collapse thread").click();
+    await thread.getByLabel("Expand thread").click();
+    await editor.click();
+    await page.keyboard.type(" and more");
+    await expect(editor).toHaveValue("Posted text");
+  } finally { gate.resolve(); }
+  await expect(thread.getByRole("button", { name: "Reply…" })).toBeVisible();
+  expect(replies.map((reply) => reply.body)).toEqual(["Posted text"]);
+});
+
+test("View diff from a focused Pi panel on a phone restores the diff and focuses the finding", async ({ page }) => {
+  await mockNativeTerminal(page);
+  const row = (await openFileWithAddedRows(page, 1)).first();
+  const path = await row.getAttribute("data-path");
+  const line = await row.getAttribute("data-line");
+  const title = "Phone jump target";
+  await mockAnalysis(page, "focus-review", `## Focus areas\n### ${path}:${line} — ${title}\nWhy this line matters.`);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openSideTab(page, "Pi");
+  await page.getByRole("button", { name: /^(Focus scan|Refresh focus scan)$/ }).click();
+  await page.getByRole("button", { name: "Focus review panel" }).click();
+  await page.getByRole("list", { name: "Focus findings" }).getByRole("button", { name: `View diff: ${title}` }).click();
+  const layout = page.locator(".review-layout");
+  await expect(layout).not.toHaveClass(/side-focused/);
+  await expect(page.locator(".side")).toHaveCount(0);
+  const inline = page.locator(".focus-area-inline").filter({ hasText: title });
+  await expect(inline).toBeFocused();
+  await expect(inline).toBeInViewport();
 });
 
 test("jumping from Comments on a phone dismisses the panel overlay and focuses the thread", async ({ page }) => {
@@ -1809,6 +1940,48 @@ test("Focus terminal focuses a connected terminal, and restoring the panel from 
   await openSideTab(page, "Pi");
   await expect(session.getByRole("button", { name: "Focus terminal" })).toBeVisible();
   await expect(page.locator(".ai-review")).not.toHaveClass(/terminal-focused/);
+});
+
+test("Focus terminal waits for a connecting terminal to be ready before taking keystrokes", async ({ page }) => {
+  const terminalMessages = await mockNativeTerminal(page, { autoReady: false });
+  await openSideTab(page, "Pi");
+  const input = page.getByRole("textbox", { name: "Terminal input" });
+  await expect(input).toHaveCount(1);
+  await page.locator(".pi-terminal-session").getByRole("button", { name: "Focus terminal" }).click();
+  await expect(input).not.toBeFocused();
+  await connectNativeTerminal(page);
+  await expect(input).toBeFocused();
+  await page.keyboard.type("x");
+  await expect.poll(async () => (await terminalMessages()).some((message) => message.includes('"type":"input"') && message.includes('"data":"x"'))).toBe(true);
+});
+
+test("terminal output counts as watched review time only while the terminal is on screen", async ({ page }) => {
+  await page.clock.install();
+  await loadSameLineThreads(page);
+  await mockNativeTerminal(page);
+  const heartbeats: number[] = [];
+  await page.route("**/api/activity/heartbeat", async (route) => {
+    heartbeats.push((route.request().postDataJSON() as { ms: number }).ms);
+    await route.fulfill({ json: { ok: true } });
+  });
+  const thread = page.locator(".inline-thread.existing").first();
+  await thread.getByRole("button", { name: "Ask Pi about this thread" }).click();
+  const terminal = thread.locator(".pi-native-terminal-surface");
+  await expect(thread.locator(".xterm-rows")).toContainText("Native Pi ready");
+  /** Let the reviewer go idle (5 minutes without activity), then stream a burst of Pi output and watch the next minute. */
+  async function heartbeatsAfterIdleBurst(): Promise<number[]> {
+    await page.clock.runFor(6 * 60_000);
+    heartbeats.length = 0;
+    await emitNativeTerminalMessage(page, { type: "output", data: "x".repeat(2048) });
+    await page.clock.runFor(60_000);
+    return [...heartbeats];
+  }
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(terminal).not.toBeInViewport();
+  expect(await heartbeatsAfterIdleBurst()).toEqual([]);
+  await terminal.scrollIntoViewIfNeeded();
+  await expect(terminal).toBeInViewport();
+  expect((await heartbeatsAfterIdleBurst()).length).toBeGreaterThan(0);
 });
 
 test("Escape that closes a menu or leaves the Comments filter keeps the focused panel", async ({ page }) => {

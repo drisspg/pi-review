@@ -1,10 +1,14 @@
 import { createContext, useCallback, useContext, useState, useSyncExternalStore, type ReactNode } from "react";
 
-// Folding a file or thread unmounts its editors, not its unfinished comments or their in-flight
-// writes. Keep both in memory for this PR; typing should only rerender editors for the affected comment.
+import { errorMessage } from "../api";
+
+// Folding a file or thread unmounts its editors, not its unfinished comments, their in-flight writes,
+// or how those writes ended. Keep all three in memory for this PR; typing should only rerender editors
+// for the affected comment.
 function createCommentStore() {
   const bodies = new Map<string, string>();
   const submitting = new Set<string>();
+  const errors = new Map<string, string>();
   const changes = new EventTarget();
   return {
     get: (key: string) => bodies.get(key),
@@ -19,6 +23,13 @@ function createCommentStore() {
       if (value === submitting.has(key)) return;
       if (value) submitting.add(key);
       else submitting.delete(key);
+      changes.dispatchEvent(new Event(key));
+    },
+    getError: (key: string) => errors.get(key) ?? null,
+    setError(key: string, error: string | null) {
+      if (error === (errors.get(key) ?? null)) return;
+      if (error === null) errors.delete(key);
+      else errors.set(key, error);
       changes.dispatchEvent(new Event(key));
     },
     subscribe(key: string, listener: () => void) {
@@ -48,20 +59,25 @@ export function useUnfinishedComment(key: string): [string | undefined, (value: 
 }
 
 /**
- * Whether a write for `key` is in flight, and a runner that starts `write` only when none is.
- * Shared by every view of the comment, so remounting or a second view cannot submit it twice.
+ * Whether a write for `key` is in flight, the error its last write threw, and a runner that starts
+ * `write` only when none is in flight. Shared by every view of the comment, so remounting or a second
+ * view can neither submit it twice nor miss how the write ended.
  */
-export function useCommentSubmission(key: string): [boolean, (write: () => Promise<void>) => Promise<void>] {
+export function useCommentSubmission(key: string): { submitting: boolean; error: string | null; submit: (write: () => Promise<void>) => Promise<void>; clearError: () => void } {
   const { store, subscribe } = useCommentStore(key);
   const submitting = useSyncExternalStore(subscribe, () => store.isSubmitting(key));
+  const error = useSyncExternalStore(subscribe, () => store.getError(key));
   async function submit(write: () => Promise<void>): Promise<void> {
     if (store.isSubmitting(key)) return;
     store.setSubmitting(key, true);
+    store.setError(key, null);
     try {
       await write();
+    } catch (err) {
+      store.setError(key, errorMessage(err));
     } finally {
       store.setSubmitting(key, false);
     }
   }
-  return [submitting, submit];
+  return { submitting, error, submit, clearError: () => store.setError(key, null) };
 }

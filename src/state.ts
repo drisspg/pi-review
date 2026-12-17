@@ -127,6 +127,21 @@ function capRecordsPerPr<T extends { prKey: string }>(records: T[], maxPerPr: nu
   });
 }
 
+/**
+ * Apply incoming guide step marks over stored ones, step by step; the newer `updatedAt` wins. Current
+ * clients send only the step they changed, but older clients send their whole snapshot, whose stale
+ * entries must not undo a mark another tab changed since.
+ */
+function mergeStepStates(stored: GuideReviewRecord["stepStates"], incoming: GuideReviewRecord["stepStates"]): GuideReviewRecord["stepStates"] {
+  if (incoming == null) return stored;
+  const merged = { ...stored };
+  for (const [stepId, state] of Object.entries(incoming)) {
+    const current = merged[stepId];
+    if (current == null || !(current.updatedAt > state.updatedAt)) merged[stepId] = state;
+  }
+  return merged;
+}
+
 function truncateText(text: string, maxChars: number): string {
   return text.length <= maxChars ? text : `${text.slice(0, maxChars)}\n… truncated ${text.length - maxChars} chars …`;
 }
@@ -453,7 +468,7 @@ export function createStateStore(runtime: StateStoreRuntime = defaultRuntime, pa
       const next: GuideReviewRecord = {
         ...review,
         ...previous,
-        stepStates: review.stepStates ?? previous?.stepStates,
+        stepStates: mergeStepStates(previous?.stepStates, review.stepStates),
         id: review.id ?? runtime.uuid(),
         createdAt: previous?.createdAt ?? review.createdAt ?? now,
         updatedAt: now,
@@ -466,14 +481,15 @@ export function createStateStore(runtime: StateStoreRuntime = defaultRuntime, pa
 
   /**
    * Patch progress by artifact identity without changing its generation or provenance. Steps merge into
-   * the stored progress inside the serialized mutation, so tabs marking different stops keep each other's marks.
+   * the stored progress inside the serialized mutation (see mergeStepStates), so tabs marking different
+   * stops keep each other's marks.
    */
   async function updateGuideReviewProgress(input: Parameters<StateStore["updateGuideReviewProgress"]>[0]): Promise<GuideReviewRecord> {
     return mutateState(async (state) => {
       const index = state.guideReviews.findIndex((stored) => stored.prKey === input.prKey && stored.id === input.id);
       if (index === -1) throw new Error("Saved analysis not found");
       const stored = state.guideReviews[index];
-      const next = { ...stored, stepStates: { ...stored.stepStates, ...input.stepStates }, updatedAt: runtime.now() };
+      const next = { ...stored, stepStates: mergeStepStates(stored.stepStates, input.stepStates), updatedAt: runtime.now() };
       state.guideReviews[index] = next;
       await writeState(state);
       return next;
