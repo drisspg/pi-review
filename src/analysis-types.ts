@@ -80,6 +80,9 @@ export function sameReviewPair(a: AnalysisResult["record"] | undefined, b: Analy
   return a?.provenance?.reviewPairId != null && a.provenance.reviewPairId === b?.provenance?.reviewPairId && a.prKey === b.prKey && a.headSha === b.headSha;
 }
 
+/** The error of a run the reviewer stopped (`/api/analysis/stop`); not a failure. */
+export const ANALYSIS_STOPPED = "Stopped by the reviewer.";
+
 export type AnalysisRun = {
   id: string;
   prKey: string;

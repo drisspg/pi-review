@@ -3238,3 +3238,26 @@ test("opening a PR warms the default Text tab's explanation in the background (T
 test("a reviewer who chose Visual gets the Visual page warmed too, still with the explanation", { tag: "@auto-reviews" }, async () => {
   await expect.poll(() => autoStartedKinds.toSorted()).toEqual(["code-walk", "explain", "guide-review", "main-review"]);
 });
+
+test("the emergency stop cancels a running review and says nothing was saved", async ({ page }) => {
+  const now = new Date().toISOString();
+  const pass = (side: "General" | "Focus", index: number) => ({ side, index, purpose: `${side === "General" ? "main" : "focus"}-review-pass-${index}`, model: "mock", status: "running", startedAt: now });
+  const progress = { stages: [{ stage: "discovery", startedAt: now }, { stage: "verify" }, { stage: "verdict" }], passes: [pass("General", 1), pass("General", 2), pass("Focus", 1)] };
+  let stopped: Record<string, unknown> | undefined;
+  await page.route("**/api/analysis/start", (route) => {
+    const { prKey, headSha, kind } = route.request().postDataJSON();
+    return route.fulfill({ json: { run: { id: "estop", prKey, headSha, kind, status: "running", startedAt: now, progress } } });
+  });
+  await page.route("**/api/analysis/status", (route) => route.fulfill({ json: { run: { id: "estop", prKey: openedPr!.key, headSha: openedPr!.headSha, kind: "main-review", startedAt: now, progress, ...(stopped ? { status: "cancelled", error: "Stopped by the reviewer." } : { status: "running" }) } } }));
+  await page.route("**/api/analysis/stop", (route) => { stopped = route.request().postDataJSON(); return route.fulfill({ json: { stopped: 2 } }); });
+  await openSideTab(page, "Pi");
+  const panel = page.locator(".ai-review");
+  await panel.getByRole("button", { name: /Full review|Refresh findings/ }).click();
+  await expect(panel.locator(".review-pipeline-estop")).toContainText("Emergency stop · 3 agents");
+  await panel.getByRole("button", { name: /Emergency stop/ }).click();
+  await expect.poll(() => stopped).toEqual({ prKey: openedPr!.key, headSha: openedPr!.headSha, kind: "main-review" });
+  await expect(panel.getByText("Review stopped.")).toBeVisible();
+  await expect(panel.getByRole("alert").filter({ hasText: "Review analysis failed." })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: /Emergency stop/ })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: /Full review|Refresh findings/ })).toBeEnabled();
+});

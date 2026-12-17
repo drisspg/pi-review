@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Code, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
-import { ANALYSIS_KINDS, ANALYSIS_VERSION, EXPLAIN_VERSION, OVERVIEW_VERSION, REVIEW_PAIR_VERSION, reviewPassPurpose, sameReviewPair, savedReviewProgress, type AnalysisKind, type AnalysisProvenance, type AnalysisResult, type AnalysisRun, type ReviewPassProgress, type ReviewProgress, type ReviewStage } from "./analysis-types.js";
+import { ANALYSIS_KINDS, ANALYSIS_STOPPED, ANALYSIS_VERSION, EXPLAIN_VERSION, OVERVIEW_VERSION, REVIEW_PAIR_VERSION, reviewPassPurpose, sameReviewPair, savedReviewProgress, type AnalysisKind, type AnalysisProvenance, type AnalysisResult, type AnalysisRun, type ReviewPassProgress, type ReviewProgress, type ReviewStage } from "./analysis-types.js";
 import { focusAreaLocation, focusReviewIsInconclusive, parseFocusAreas, publishedFocusSection, splitFocusFinding, type FocusArea } from "./focus.js";
 import { parseGuideChapters } from "./guide.js";
 import { extractOverviewHtml } from "./overview-html.js";
@@ -31,7 +31,7 @@ export type AnalysisApiDeps = Pick<SavedAnalysisApiDeps, "saveGuideReview" | "sa
   distillReviews?: () => boolean;
   /** Independent discovery passes per side (default one each) and the optional deadline for them. */
   reviewFanout?: () => { general: number; focus: number; deadlineMs?: number } | undefined;
-  /** Stop a session's pending prompts; used for discovery passes past the deadline. */
+  /** Stop a session's pending prompts; used for discovery passes past the deadline and for `stop`. */
   abortPi?: (prKey: string, purpose: string) => Promise<void>;
   /** The model a session purpose is configured to use, for reporting passes that never finished. */
   plannedModel?: (purpose: string) => string | undefined;
@@ -45,9 +45,13 @@ export type AnalysisApi = {
   start: (payload: Record<string, unknown>) => Promise<{ run: AnalysisRun }>;
   status: (payload: Record<string, unknown>) => Promise<{ run: AnalysisRun }>;
   invalidate: (prKey: string) => void;
+  /** The emergency stop: cancel a running analysis (both halves of a paired review) and abort every Pi session it prompted. */
+  stop: (payload: Record<string, unknown>) => Promise<{ stopped: number }>;
 };
 
 class InvalidAnalysisError extends Error {}
+/** A review the reviewer stopped for this revision, met again by an unforced start that would run Pi. */
+class StoppedAnalysisError extends Error {}
 
 /** After aborting discovery passes at the deadline, how long to let them settle before moving on. */
 const DISCOVERY_ABORT_GRACE_MS = 30_000;
@@ -211,6 +215,12 @@ function validateLocations(context: ReviewDraftToolContext, areas: ReturnType<ty
 export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
   const runs = new Map<string, AnalysisRun>();
   const active = new Map<string, AnalysisRun>();
+  /** Session purposes each running analysis has prompted, so a stop can abort all of them. */
+  const sessionsByRun = new Map<string, Set<string>>();
+  /** Paired reviews that reached their save; a stop no longer applies to them. */
+  const committed = new Set<string>();
+  /** PR revisions whose review the reviewer stopped: an unforced start (a PR open) does not restart it. */
+  const stoppedReviews = new Set<string>();
 
   function invalidate(prKey: string): void {
     for (const [key, run] of active) {
@@ -265,6 +275,7 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
     const { prompt } = built;
     const purpose = sessionPurpose ?? built.purpose;
     assertCurrent(run, context);
+    sessionsByRun.get(run.id)?.add(purpose);
     const answer = await deps.askPi(run.prKey, prompt, purpose, mode === "main-review" || mode === "focus-review" || mode === "review-distill");
     assertCurrent(run, context);
     return { answer: checkedAnswer(answer), purpose };
@@ -379,7 +390,7 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
     let deadline: NodeJS.Timeout | undefined;
     const expired = await Promise.race([all.then(() => false), new Promise<boolean>(resolve => { deadline = setTimeout(() => resolve(true), deadlineMs); })]);
     clearTimeout(deadline);
-    const unfinished = expired ? passes.filter(pass => !pass.settled) : [];
+    const unfinished = expired && isCurrent(main, context) ? passes.filter(pass => !pass.settled) : [];
     for (const pass of unfinished) pass.progress.status = "timed out";
     const aborted = new Set(unfinished.map(pass => pass.purpose));
     // A stale review must not abort prompts a newer revision has queued on the same sessions.
@@ -432,7 +443,8 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
       ).finally(() => {
         pass.ms = Date.now() - startedAt;
         pass.settled = true;
-        if (concluded) return;
+        // Neither the end of discovery nor a stop may be rewritten by a pass that settles afterwards.
+        if (concluded || !isCurrent(main, context)) return;
         // Provisional until discovery concludes: an answer during the abort grace still counts.
         pass.progress.status = pass.answer != null ? "complete" : pass.progress.status === "timed out" ? "timed out" : "failed";
         pass.progress.finishedAt = new Date().toISOString();
@@ -481,10 +493,10 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
   }
 
   /** End whatever stage is open; a review that stopped there marks it failed and any pass still running with it. */
-  function closeStages(progress: ReviewProgress | undefined, failed = false) {
+  function closeStages(progress: ReviewProgress | undefined, failed = false, reason = "The review stopped before this pass finished.") {
     const now = new Date().toISOString();
     for (const entry of progress?.stages ?? []) if (entry.startedAt && !entry.finishedAt) Object.assign(entry, { finishedAt: now, ...(failed ? { failed: true } : {}) });
-    if (failed) for (const pass of progress?.passes ?? []) if (pass.status === "running") Object.assign(pass, { status: "failed", finishedAt: now, error: "The review stopped before this pass finished." });
+    if (failed) for (const pass of progress?.passes ?? []) if (pass.status === "running") Object.assign(pass, { status: "failed", finishedAt: now, error: reason });
   }
 
   /** Close the current stage and open the next (none: the pipeline is done); `purpose` is the session whose activity it shows. */
@@ -504,6 +516,8 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
       main.result = resultFor(main.kind, review, context);
       focus.result = resultFor(focus.kind, scan, context);
     } else {
+      // A saved pair is still reused above; the stop only keeps a PR open from running Pi again.
+      if (!force && stoppedReviews.has(JSON.stringify([main.prKey, main.headSha]))) throw new StoppedAnalysisError(ANALYSIS_STOPPED);
       const prTitle = prs.find(pr => pr.key === main.prKey)?.title ?? main.prKey;
       main.progress = focus.progress = { stages: [...(["discovery", "verification", "synthesis"] as const), ...(deps.distillReviews?.() ? ["distill" as const] : [])].map(stage => ({ stage })), passes: [] };
       enterStage(main, focus, "discovery");
@@ -519,6 +533,9 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
       assertCurrent(main, context);
       const { verdict, focusAnswer, areas, distilledBy } = await distill(main, focus, context, final.answer, verified.value.focusAnswer, verified.value.areas);
       enterStage(main, focus, undefined);
+      // Saving is the commit point: a stop before it saves nothing, and one after it is too late to apply.
+      assertCurrent(main, context);
+      committed.add(main.id).add(focus.id);
       const provenance = { reviewPairId: main.id, version: REVIEW_PAIR_VERSION, ...(distilledBy ? { distilledBy } : {}) };
       const saved = await deps.saveReviewPair({
         review: { prKey: main.prKey, headSha: main.headSha, answer: verdict, messages: [{ role: "pi", kind: "general-review", title: "General review", text: verdict }], provenance: { ...provenance, ...maintainer, runId: main.id, progress: savedReviewProgress(main.progress!) } },
@@ -566,6 +583,7 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
   function newRun(prKey: string, headSha: string, kind: AnalysisKind): AnalysisRun {
     const run: AnalysisRun = { id: randomUUID(), prKey, headSha, kind, status: "running", startedAt: new Date().toISOString() };
     runs.set(run.id, run);
+    sessionsByRun.set(run.id, new Set());
     active.set(JSON.stringify([prKey, headSha, kind]), run);
     return run;
   }
@@ -578,7 +596,7 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
       for (const item of participants) if (isCurrent(item, context)) item.status = "complete";
     } catch (error) {
       for (const item of participants) if (isCurrent(item, context)) {
-        item.status = error instanceof InvalidAnalysisError ? "invalid" : "failed";
+        item.status = error instanceof InvalidAnalysisError ? "invalid" : error instanceof StoppedAnalysisError ? "cancelled" : "failed";
         item.error = error instanceof Error ? error.message : String(error);
       }
     } finally {
@@ -591,6 +609,8 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
         if (item.status !== "complete") closeStages(item.progress, true);
         const key = JSON.stringify([item.prKey, item.headSha, item.kind]);
         if (active.get(key) === item) active.delete(key);
+        sessionsByRun.delete(item.id);
+        committed.delete(item.id);
         deps.record?.("analysis:complete", { id: item.id, prKey: item.prKey, headSha: item.headSha, kind: item.kind, status: item.status, provenance: item.result?.record.provenance, startedAt: item.startedAt, finishedAt: item.finishedAt });
       }
     }
@@ -604,6 +624,7 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
     if (context == null || context.headSha !== headSha) throw new Error("Open the current PR revision before starting analysis.");
     const existing = active.get(JSON.stringify([prKey, headSha, kind]));
     if (existing) return { run: existing };
+    if ((kind === "main-review" || kind === "focus-review") && payload.force === true) stoppedReviews.delete(JSON.stringify([prKey, headSha]));
     for (const [id, run] of runs) {
       if (runs.size < 199) break;
       if (run.status !== "running") runs.delete(id);
@@ -627,5 +648,35 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
     return { run: { ...run, ...(progress ? { progress } : {}), activity: current && run.reviewStage ? { ...current, label: `${run.reviewStage} · ${current.label}` } : current } };
   }
 
-  return { start, status, invalidate };
+  /**
+   * The emergency stop for a paired review. Cancel first, so the pair asks nothing more and saves
+   * nothing (a pair already saving is left to finish), and close its pipeline at once; then abort
+   * every prompt pending on its sessions at this moment: queued ones reject and running ones stop,
+   * while prompts asked later, such as a restarted review's, are unaffected. Sticky for the revision:
+   * a PR open (unforced start) shows it stopped instead of restarting it until a forced start.
+   */
+  async function stop(payload: Record<string, unknown>): Promise<{ stopped: number }> {
+    const { prKey, headSha, kind } = payload;
+    if (typeof prKey !== "string" || typeof headSha !== "string" || (kind !== "main-review" && kind !== "focus-review")) throw new Error("Expected prKey, headSha, and a review kind");
+    const stopped = (["main-review", "focus-review"] as const)
+      .map(item => active.get(JSON.stringify([prKey, headSha, item])))
+      .filter((run): run is AnalysisRun => run != null && !committed.has(run.id));
+    const purposes = new Set<string>();
+    const now = new Date().toISOString();
+    for (const run of stopped) {
+      run.status = "cancelled";
+      run.error = ANALYSIS_STOPPED;
+      run.finishedAt = now;
+      active.delete(JSON.stringify([run.prKey, run.headSha, run.kind]));
+      for (const purpose of sessionsByRun.get(run.id) ?? []) purposes.add(purpose);
+    }
+    // Both halves share one progress object.
+    for (const progress of new Set(stopped.map(run => run.progress))) closeStages(progress, true, ANALYSIS_STOPPED);
+    if (stopped.length) stoppedReviews.add(JSON.stringify([prKey, headSha]));
+    await Promise.allSettled([...purposes].map(purpose => deps.abortPi?.(prKey, purpose)));
+    if (stopped.length) deps.record?.("analysis:stop", { prKey, headSha, sessions: purposes.size });
+    return { stopped: stopped.length };
+  }
+
+  return { start, status, invalidate, stop };
 }

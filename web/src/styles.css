@@ -6144,6 +6144,49 @@ a.stack-chip:hover {
 
 .review-pipeline-deadline { color: var(--attention); }
 
+/* The emergency stop: a red mushroom cap on a hazard-striped collar. */
+.review-pipeline-estop {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.estop-button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: var(--space-1);
+  border: 0;
+  border-radius: 50%;
+  background: repeating-linear-gradient(45deg, var(--attention) 0 5px, color-mix(in srgb, var(--attention) 20%, black) 5px 10px);
+  cursor: pointer;
+  flex: none;
+}
+
+.estop-cap {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--danger) 60%, white), var(--danger) 55%, color-mix(in srgb, var(--danger) 70%, black));
+  box-shadow: 0 3px 0 color-mix(in srgb, var(--danger) 50%, black), var(--shadow-raised);
+  color: white; /* on the red cap in every theme */
+  font-size: calc(var(--text-xs) * 0.75);
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  transition: box-shadow var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+}
+
+.estop-button:hover .estop-cap { box-shadow: 0 3px 0 color-mix(in srgb, var(--danger) 50%, black), 0 0 0 3px color-mix(in srgb, var(--danger) 30%, transparent); }
+.estop-button:active .estop-cap,
+.estop-button:disabled .estop-cap { transform: translateY(2px); box-shadow: 0 1px 0 color-mix(in srgb, var(--danger) 50%, black); }
+.estop-button:disabled { cursor: progress; opacity: 0.7; }
+.estop-error { color: var(--danger); }
+
 .review-pipeline-sides { display: grid; gap: var(--space-1); }
 
 .review-pipeline-side {

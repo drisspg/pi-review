@@ -23,9 +23,10 @@ function useNow(live: boolean): number {
 /**
  * A paired review's pipeline: the stage stepper (discovery count and deadline), one chip per
  * discovery pass with its model, state, time and latest tool call, and each pass's transcript on
- * click. Live while running; afterwards a one-line summary that expands to the same view.
+ * click. Live while running; afterwards a one-line summary that expands to the same view. `stop`,
+ * while running, backs the emergency stop that cancels the review and aborts all of its agents.
  */
-export function ReviewPipeline({ prKey, progress, running }: { prKey: string; progress: ReviewProgress; running: boolean }) {
+export function ReviewPipeline({ prKey, progress, running, stop }: { prKey: string; progress: ReviewProgress; running: boolean; stop?: () => Promise<void> }) {
   const now = useNow(running);
   const [open, setOpen] = useState<ReviewPassProgress | null>(null);
   const counts = discoveryCounts(progress);
@@ -44,6 +45,7 @@ export function ReviewPipeline({ prKey, progress, running }: { prKey: string; pr
         {entry.stage === "discovery" && remaining != null && <span className="review-pipeline-meta review-pipeline-deadline" title="Unfinished passes are aborted at the deadline">{remaining > 0 ? `${compactDuration(remaining)} left` : "deadline reached"}</span>}
       </li>;
     })}</ol>
+    {running && stop && <EmergencyStop agents={progress.passes.filter(pass => pass.status === "running").length} stop={stop} />}
     {progress.passes.length > 0 && <div className="review-pipeline-sides">{sides.map(row => <div key={row.side} className="review-pipeline-side">
       <span className="kicker">{row.side}</span>
       <div className="review-pipeline-passes">{row.passes.map(pass => {
@@ -64,6 +66,22 @@ export function ReviewPipeline({ prKey, progress, running }: { prKey: string; pr
     <summary><span className="disclosure-chevron" aria-hidden="true">›</span><span className="kicker">How this review ran</span><span className="muted">{pipelineSummary(progress, compactDuration)}</span></summary>
     {view}
   </details>;
+}
+
+/** A big red button: one press cancels the review and aborts every agent it started; nothing is saved. */
+function EmergencyStop({ agents, stop }: { agents: number; stop: () => Promise<void> }) {
+  const [state, setState] = useState<{ stopping: boolean; error?: string }>({ stopping: false });
+  const bees = agents > 0 ? `${agents} agent${agents === 1 ? "" : "s"}` : "the agent";
+  const press = () => {
+    setState({ stopping: true });
+    stop().catch(err => setState({ stopping: false, error: errorMessage(err) }));
+  };
+  return <div className="review-pipeline-estop">
+    <button type="button" className="estop-button" onClick={press} disabled={state.stopping} aria-label="Emergency stop: cancel this review and stop all of its agents" title={`Cancel this review and stop ${bees}. Nothing is saved.`}>
+      <span className="estop-cap" aria-hidden="true">STOP</span>
+    </button>
+    {state.stopping ? <span role="status">Stopping the worker bees…</span> : state.error ? <span className="estop-error" role="alert">Stop failed: {state.error}</span> : <span>Emergency stop · {bees} 🐝</span>}
+  </div>;
 }
 
 function PassTranscript({ prKey, pass, laterStage, close }: { prKey: string; pass: ReviewPassProgress; laterStage: ReviewProgress["stages"][number] | undefined; close: () => void }) {

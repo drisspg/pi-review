@@ -85,6 +85,7 @@ export function createServerRoute(deps: ServerRouteDeps): ServerRoute {
     "/api/activity/sync": () => deps.activityApi.sync({ force: true }),
     "/api/analysis/start": (payload) => deps.analysisApi.start(payload),
     "/api/analysis/status": (payload) => deps.analysisApi.status(payload),
+    "/api/analysis/stop": (payload) => deps.analysisApi.stop(payload),
     "/api/focus-scan/progress": (payload) => deps.savedAnalysisApi.updateFocusScanProgress(payload),
     "/api/guide-review/progress": (payload) => deps.savedAnalysisApi.updateGuideReviewProgress(payload),
     "/api/ai-review/general": (payload) => deps.savedAnalysisApi.readGeneralReview(payload),

@@ -171,6 +171,7 @@ function baseDeps(overrides: Partial<ServerRouteDeps> = {}): ServerRouteDeps {
       async start(payload) { return { run: { id: "run", prKey: String(payload.prKey), headSha: String(payload.headSha), kind: "main-review", status: "running", startedAt: "now" } }; },
       async status() { return { run: { id: "run", prKey: "pr", headSha: "head", kind: "main-review", status: "running", startedAt: "now" } }; },
       invalidate() {},
+      async stop() { return { stopped: 0 }; },
     },
     piApi: {
       async ask(payload) {

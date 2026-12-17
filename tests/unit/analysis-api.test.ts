@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createAnalysisApi, type AnalysisApiDeps } from "../../src/analysis-api.js";
-import { EXPLAIN_VERSION, OVERVIEW_VERSION, REVIEW_PAIR_VERSION, type AnalysisRun } from "../../src/analysis-types.js";
+import { ANALYSIS_STOPPED, EXPLAIN_VERSION, OVERVIEW_VERSION, REVIEW_PAIR_VERSION, type AnalysisRun } from "../../src/analysis-types.js";
 import { validateReviewDraftTarget, type ReviewDraftToolContext } from "../../src/review-draft-tool.js";
+import type { AiReviewRecord, FocusScanRecord } from "../../src/types.js";
 
 const context: ReviewDraftToolContext = { headSha: "head", files: [{ filename: "Makefile", status: "modified", additions: 2, deletions: 0, changes: 2, patch: "@@ -1 +1,3 @@\n target:\n+\techo build\n+\techo done" }] };
 
@@ -905,4 +906,107 @@ test("a side with no finished pass fails the review without publishing", async (
   // The failure view shows where it stopped, with nothing left counting up.
   assert.deepEqual(run.progress?.stages.map(s => [s.stage, Boolean(s.finishedAt), s.failed ?? false]), [["discovery", true, true], ["verification", false, false], ["synthesis", false, false]]);
   assert.deepEqual(run.progress?.passes.map(p => `${p.side}${p.index}:${p.status}:${Boolean(p.finishedAt)}`), ["General1:complete:true", "General2:complete:true", "Focus1:timed out:true", "Focus2:failed:true"]);
+});
+
+test("the emergency stop cancels both halves of a running review, aborts every pass session, and saves nothing", async () => {
+  const f = fanoutFixture({ general: 2, focus: 2, deadlineMs: 60_000 });
+  for (const purpose of ["main-review", "main-review-pass-2", "focus-review", "focus-review-pass-2"]) f.behave.set(purpose, "hang");
+  const api = createAnalysisApi(f.deps);
+  const { run } = await api.start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  while (f.purposes.length < 4) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(await api.stop({ prKey: "pr", headSha: "head", kind: "focus-review" }), { stopped: 2 });
+  await settledWithin(run);
+  assert.equal(run.status, "cancelled");
+  assert.equal(run.error, ANALYSIS_STOPPED);
+  assert.deepEqual(f.aborted.sort(), ["focus-review", "focus-review-pass-2", "main-review", "main-review-pass-2"]);
+  assert.equal(f.saved.length, 0);
+  assert.ok(run.progress?.passes.every(pass => pass.status !== "running"));
+  // A second stop is a no-op. The stop sticks for this revision: a PR open (unforced) shows it stopped
+  // without asking Pi anything, and only a forced start runs the review again.
+  assert.deepEqual(await api.stop({ prKey: "pr", headSha: "head", kind: "main-review" }), { stopped: 0 });
+  const asked = f.purposes.length;
+  const reopened = await settledWithin((await api.start({ prKey: "pr", headSha: "head", kind: "focus-review" })).run);
+  assert.deepEqual([reopened.status, reopened.error], ["cancelled", ANALYSIS_STOPPED]);
+  assert.equal(f.purposes.length, asked);
+  f.behave.clear();
+  const forced = (await api.start({ prKey: "pr", headSha: "head", kind: "main-review", force: true })).run;
+  assert.equal((await settledWithin(forced)).status, "complete", forced.error);
+  assert.equal(f.saved.length, 1);
+  await assert.rejects(api.stop({ prKey: "pr", headSha: "head", kind: "explain" }), /review kind/);
+});
+
+test("a stop closes the pipeline at once, even when a pass ignores its abort", async () => {
+  const f = fanoutFixture({ general: 2, focus: 1 });
+  f.behave.set("main-review-pass-2", "ignore-abort");
+  f.behave.set("main-review", "hang");
+  f.behave.set("focus-review", "hang");
+  const api = createAnalysisApi(f.deps);
+  const { run } = await api.start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  while (f.purposes.length < 3) await new Promise(resolve => setImmediate(resolve));
+  await api.stop({ prKey: "pr", headSha: "head", kind: "main-review" });
+  // The pass that ignored its abort is still pending, but the pipeline the browser sees is final.
+  const { run: seen } = await api.status({ runId: run.id });
+  assert.equal(seen.status, "cancelled");
+  assert.ok(seen.progress?.passes.every(pass => pass.status === "failed" && pass.error === ANALYSIS_STOPPED));
+  assert.ok(seen.progress?.stages.every(stage => !stage.startedAt || stage.finishedAt));
+  f.late.get("main-review-pass-2")?.("late report");
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(f.saved.length, 0);
+  // The late answer does not reopen the stopped pipeline.
+  assert.ok(run.progress?.passes.every(pass => pass.status === "failed" && pass.error === ANALYSIS_STOPPED));
+});
+
+test("after a stop, a PR open still shows the revision's saved review instead of the stop", async () => {
+  const f = fanoutFixture({ general: 1, focus: 1 });
+  const pair: { review?: AiReviewRecord; scan?: FocusScanRecord } = {};
+  const save = f.deps.saveReviewPair;
+  f.deps.saveReviewPair = async next => Object.assign(pair, await save(next));
+  f.deps.listAiReviews = async () => pair.review ? [pair.review] : [];
+  f.deps.listFocusScans = async () => pair.scan ? [pair.scan] : [];
+  const api = createAnalysisApi(f.deps);
+  const first = (await api.start({ prKey: "pr", headSha: "head", kind: "main-review" })).run;
+  assert.equal((await settledWithin(first)).status, "complete", first.error);
+  f.behave.set("main-review", "hang");
+  const refresh = (await api.start({ prKey: "pr", headSha: "head", kind: "main-review", force: true })).run;
+  while (!f.purposes.includes("main-review") || f.purposes.length < 4) await new Promise(resolve => setImmediate(resolve));
+  await api.stop({ prKey: "pr", headSha: "head", kind: "main-review" });
+  assert.equal((await settledWithin(refresh)).status, "cancelled");
+  const reopened = await settledWithin((await api.start({ prKey: "pr", headSha: "head", kind: "main-review" })).run);
+  assert.equal(reopened.status, "complete", reopened.error);
+  assert.equal(reopened.result?.record.id, "review");
+});
+
+test("a stop that arrives while the pair is saving is too late: the saved review completes", async () => {
+  const f = fanoutFixture({ general: 1, focus: 1 });
+  let api!: ReturnType<typeof createAnalysisApi>;
+  const save = f.deps.saveReviewPair;
+  let stoppedDuringSave: { stopped: number } | undefined;
+  f.deps.saveReviewPair = async pair => {
+    stoppedDuringSave = await api.stop({ prKey: "pr", headSha: "head", kind: "main-review" });
+    return save(pair);
+  };
+  api = createAnalysisApi(f.deps);
+  const { run } = await api.start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  await settledWithin(run);
+  assert.deepEqual(stoppedDuringSave, { stopped: 0 });
+  assert.equal(run.status, "complete", run.error);
+  // Nothing was stopped, so a reopen still reuses the saved review rather than reporting a stop.
+  const reopened = (await api.start({ prKey: "pr", headSha: "head", kind: "main-review" })).run;
+  assert.notEqual(reopened.error, ANALYSIS_STOPPED);
+});
+
+test("the emergency stop leaves other analyses of the PR running", async () => {
+  const f = fixture();
+  let release!: (answer: string) => void;
+  f.deps.askPi = (_pr, _prompt, purpose) => purpose === "explain" ? new Promise(resolve => { release = resolve; }) : new Promise(() => {});
+  const aborted: string[] = [];
+  f.deps.abortPi = async (_pr, purpose) => { aborted.push(purpose); };
+  const api = createAnalysisApi(f.deps);
+  const { run: review } = await api.start({ prKey: "pr", headSha: "head", kind: "main-review" });
+  const { run: explain } = await api.start({ prKey: "pr", headSha: "head", kind: "explain" });
+  while (release == null) await new Promise(resolve => setImmediate(resolve));
+  await api.stop({ prKey: "pr", headSha: "head", kind: "main-review" });
+  assert.equal(review.status, "cancelled");
+  assert.ok(!aborted.includes("explain"));
+  assert.equal(explain.status, "running");
 });
