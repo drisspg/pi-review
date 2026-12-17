@@ -778,8 +778,8 @@ function App() {
     let opened = false;
     try {
       const data = await api<OpenResponse>(options.resetCheckout ? "/api/pr/refresh" : "/api/pr/open", { method: "POST", body: JSON.stringify({ input: nextInput }), signal: controller.signal });
-      cacheReview(data);
       if (requestId !== openRequestIdRef.current) return false;
+      cacheReview(data);
       showReview(data);
       opened = true;
       if (options.syncLocation !== false) navigateHash(reviewHash(data.pr.url));
@@ -855,6 +855,7 @@ function App() {
       return true;
     },
     onBusy: setRefreshingActivity,
+    stronger: (pending, requested) => pending || requested,
   }), []);
   const applyActivityRef = useRef((_data: OpenResponse) => {});
   applyActivityRef.current = (data) => {
@@ -929,9 +930,8 @@ function App() {
     const fileReview = review.fileReviews.find((state) => state.path === file.filename);
     if (fileReview == null) return;
     await api("/api/file/viewed", { method: "POST", body: JSON.stringify({ ...fileReview, viewed }) });
-    const nextReview = { ...review, fileReviews: review.fileReviews.map((state) => state.path === file.filename ? { ...state, viewed } : state) };
-    cacheReview(nextReview);
-    setReview(nextReview);
+    // From the latest cached snapshot, so a comment edit recorded meanwhile isn't undone.
+    updateCachedReview(review.pr.key, (current) => ({ ...current, fileReviews: current.fileReviews.map((state) => state.path === file.filename ? { ...state, viewed } : state) }));
   }
 
   async function saveFocusScan(_answer: string, viewedIds: Record<string, boolean>, collapsedIds: Record<string, boolean>, id = focusScanId): Promise<string | null> {
