@@ -215,7 +215,6 @@ export function PytorchQueuesPanel({ openPr }: { openPr: (url: string) => Promis
           <span className="inbox-row-flags">
             {pr.stage.highPriority && <span className="inbox-flag danger">high priority</span>}
             {(pr.checks === "FAILURE" || pr.checks === "ERROR") && <span className="inbox-flag danger">CI failing</span>}
-            {pr.stage.stage === "changes-requested" && <span className="inbox-flag attention">changes requested</span>}
           </span>
         </div>
         <div className="inbox-row-meta">

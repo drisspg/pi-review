@@ -7,7 +7,12 @@ import type { PytorchIssueSnapshot, PytorchPullSnapshot } from "../../src/types.
 const NOW = "2026-09-10T12:00:00Z";
 
 function pull(overrides: Partial<PytorchPullSnapshot>): PytorchPullSnapshot {
-  return { number: 1, title: "t", url: "https://github.com/pytorch/pytorch/pull/1", author: "alice", createdAt: "2026-09-01T00:00:00Z", updatedAt: NOW, state: "OPEN", isDraft: false, additions: 1, deletions: 0, changedFiles: 1, labels: ["ready for review"], reviewers: ["viewer"], reviewDecision: null, checks: "SUCCESS", ...overrides };
+  return { number: 1, title: "t", url: "https://github.com/pytorch/pytorch/pull/1", author: "alice", createdAt: "2026-09-01T00:00:00Z", updatedAt: NOW, state: "OPEN", isDraft: false, additions: 1, deletions: 0, changedFiles: 1, labels: ["ready for review"], reviewers: ["viewer"], changesRequestedBy: [], reviewDecision: null, checks: "SUCCESS", ...overrides };
+}
+
+function withoutChangesRequestedBy(pr: PytorchPullSnapshot): Omit<PytorchPullSnapshot, "changesRequestedBy"> {
+  const { changesRequestedBy: _omitted, ...rest } = pr;
+  return rest;
 }
 
 function issue(overrides: Partial<PytorchIssueSnapshot>): PytorchIssueSnapshot {
@@ -25,7 +30,7 @@ function harness(overrides: Partial<PytorchWorkflowDeps> = {}, initial: PytorchS
     fetchViewerLogin: async () => "viewer",
     searchPullRequests: async (query) => {
       queries.push(query);
-      return { total: 3, items: [pull({ number: 4, reviewDecision: "CHANGES_REQUESTED", updatedAt: "2026-09-07T00:00:00Z" }), pull({ number: 5, updatedAt: "2026-09-09T00:00:00Z" }), pull({ number: 6, updatedAt: "2026-09-08T00:00:00Z" })] };
+      return { total: 3, items: [pull({ number: 4, updatedAt: "2026-09-07T00:00:00Z" }), pull({ number: 5, updatedAt: "2026-09-09T00:00:00Z" }), pull({ number: 6, updatedAt: "2026-09-08T00:00:00Z" })] };
     },
     searchIssues: async (query) => {
       queries.push(query);
@@ -102,7 +107,6 @@ test("first load awaits one search for the review queue and one per module; revi
   const response = await api.queues();
   assert.equal(h.queries.length, 2);
   assert.deepEqual(response.review.items.map((pr) => pr.number), [5, 6, 4]);
-  assert.equal(response.review.items[2].stage.stage, "changes-requested");
   const triage = response.triage[0];
   assert.equal(triage.module, "module: autograd");
   assert.deepEqual(triage.items.map((item) => [item.number, item.ageDays, item.overdue]), [[11, 2, false], [10, 21, true]]);
@@ -202,6 +206,24 @@ test("PRs GitHub search still lists after they closed or merged are dropped from
   assert.equal(response.review.total, 1);
 });
 
+test("a PR the viewer requested changes on leaves the review queue until the author re-requests them", async () => {
+  const h = harness();
+  h.deps.searchPullRequests = async () => ({ total: 4, items: [
+    pull({ number: 1 }),
+    // Viewer requested changes; still listed through a team request: waiting on the author.
+    pull({ number: 2, reviewers: ["team:autograd"], changesRequestedBy: ["viewer"], reviewDecision: "CHANGES_REQUESTED" }),
+    // Viewer requested changes, then the author re-requested the viewer: needs the viewer again.
+    pull({ number: 3, reviewers: ["viewer"], changesRequestedBy: ["viewer"], reviewDecision: "CHANGES_REQUESTED" }),
+    // Someone else requested changes; the viewer still owes a review.
+    pull({ number: 4, reviewers: ["viewer"], changesRequestedBy: ["bob"], reviewDecision: "CHANGES_REQUESTED" }),
+  ] });
+  const response = await createPytorchWorkflowApi(h.deps).queues();
+  assert.deepEqual(response.review.items.map((pr) => pr.number).sort(), [1, 3, 4]);
+  assert.equal(response.review.total, 3);  const again = response.review.items.find((pr) => pr.number === 3)!.stage;
+  assert.equal(again.actor, "reviewers", "a re-requested PR is the viewer's turn, not the author's");
+  assert.equal(again.label, "Review again");
+});
+
 test("hiding kicks a PR out locally until it sees new activity, without touching GitHub", async () => {
   const h = harness();
   const api = createPytorchWorkflowApi(h.deps);
@@ -224,7 +246,7 @@ test("a store written before pre-review was retired still loads without its pre-
   const legacy = {
     version: 1,
     modules: [],
-    snapshot: { login: "viewer", fetchedAt: NOW, modules: [], preReview: { total: 1, items: [{ ...pull({ number: 2, labels: ["triaged"] }), id: "PR_2", body: "", viewerThumbsUp: true, linkedIssues: [] }] }, review: { total: 1, items: [{ ...pull({ number: 5 }), id: "PR_5", body: "secret description", viewerThumbsUp: false, linkedIssues: [] }] }, triage: [], warnings: [] },
+    snapshot: { login: "viewer", fetchedAt: NOW, modules: [], preReview: { total: 1, items: [{ ...pull({ number: 2, labels: ["triaged"] }), id: "PR_2", body: "", viewerThumbsUp: true, linkedIssues: [] }] }, review: { total: 1, items: [{ ...withoutChangesRequestedBy(pull({ number: 5 })), id: "PR_5", body: "secret description", viewerThumbsUp: false, linkedIssues: [] }] }, triage: [], warnings: [] },
     assessments: { 2: { number: 2, recommendation: "accept", why: "ok", preconditions: null, notes: [], comment: null, source: "AI", assessedAt: NOW, prUpdatedAt: NOW } },
     chats: { 2: [{ role: "user", text: "hi", at: NOW }] },
     hidden: { 6: NOW },
@@ -239,6 +261,7 @@ test("a store written before pre-review was retired still loads without its pre-
   await api.hidePr({ number: 5 });
   assert.equal("preReview" in (h.stored()?.snapshot ?? {}), false);
   assert.equal("body" in (h.stored()?.snapshot?.review.items[0] ?? {}), false);
+  assert.deepEqual(h.stored()?.snapshot?.review.items[0].changesRequestedBy, [], "an item stored before changesRequestedBy loads as none");
   assert.deepEqual(Object.keys(h.stored() ?? {}).sort(), ["hidden", "modules", "snapshot", "version"]);
   assert.deepEqual(Object.keys(h.stored()?.hidden ?? {}).sort(), ["5", "6"]);
 });

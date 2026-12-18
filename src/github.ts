@@ -92,7 +92,7 @@ type GraphqlResponse<T> = { data?: T; errors?: Array<{ message?: string }> };
 type NotificationRest = { id?: string; reason?: string; unread?: boolean; updated_at?: string; subject?: { title?: string; url?: string | null; latest_comment_url?: string | null; type?: string }; repository?: { full_name?: string } };
 type SnapshotGraphql = { number?: number; url?: string; state?: string; merged?: boolean; isDraft?: boolean; reviewDecision?: PullRequestReviewDecision; updatedAt?: string; author?: { login?: string } | null; commits?: { nodes?: Array<{ commit?: { statusCheckRollup?: { state?: string } | null } }> } };
 type LabelsGraphql = { labels?: { nodes?: Array<{ name?: string }> } };
-type WorkflowPullGraphql = SnapshotGraphql & LabelsGraphql & { title?: string; createdAt?: string; additions?: number; deletions?: number; changedFiles?: number; reviewRequests?: { nodes?: Array<{ requestedReviewer?: { login?: string; slug?: string } | null }> } };
+type WorkflowPullGraphql = SnapshotGraphql & LabelsGraphql & { title?: string; createdAt?: string; additions?: number; deletions?: number; changedFiles?: number; reviewRequests?: { nodes?: Array<{ requestedReviewer?: { login?: string; slug?: string } | null }> }; latestOpinionatedReviews?: { nodes?: Array<{ author?: { login?: string } | null; state?: string }> } };
 type WorkflowIssueGraphql = LabelsGraphql & { number?: number; title?: string; url?: string; createdAt?: string; updatedAt?: string; author?: { login?: string } | null; assignees?: { nodes?: Array<{ login?: string }> }; comments?: { totalCount?: number } };
 type ViewerPullGraphql = SnapshotGraphql & LabelsGraphql & { title?: string; mergeable?: string; closedAt?: string | null; mergedAt?: string | null; headRefOid?: string; repository?: { nameWithOwner?: string }; reviewRequests?: { nodes?: Array<{ requestedReviewer?: { login?: string; name?: string } | null }> }; commits?: { nodes?: Array<{ commit?: { statusCheckRollup?: { state?: string; contexts?: { nodes?: Array<{ name?: string; context?: string; conclusion?: string | null; status?: string; state?: string }> } } | null } }> } };
 type LatestCommentRest = { user?: { login?: string; type?: string } | null; body?: string | null; html_url?: string };
@@ -264,6 +264,7 @@ function toWorkflowPull(node: WorkflowPullGraphql): PytorchPullSnapshot | null {
     changedFiles: node.changedFiles ?? 0,
     labels: labelNames(node),
     reviewers: (node.reviewRequests?.nodes ?? []).map((request) => request.requestedReviewer?.login ?? (request.requestedReviewer?.slug == null ? undefined : `team:${request.requestedReviewer.slug}`)).filter((name): name is string => typeof name === "string"),
+    changesRequestedBy: (node.latestOpinionatedReviews?.nodes ?? []).filter((review) => review.state === "CHANGES_REQUESTED").map((review) => review.author?.login).filter((name): name is string => typeof name === "string"),
     reviewDecision: node.reviewDecision ?? null,
     checks: checkRollupState(node),
   };
@@ -322,7 +323,7 @@ async function mapWithConcurrency<T>(inputs: string[], limit: number, work: (inp
 const SNAPSHOT_FIELDS = "number url state isDraft reviewDecision updatedAt author { login } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
 const ISSUE_FIELDS = "number url state updatedAt author { login }";
 const SNAPSHOT_BATCH = 40;
-const WORKFLOW_PULL_FIELDS = "number title url createdAt updatedAt state merged isDraft additions deletions changedFiles reviewDecision author { login } labels(first: 40) { nodes { name } } reviewRequests(first: 15) { nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
+const WORKFLOW_PULL_FIELDS = "number title url createdAt updatedAt state merged isDraft additions deletions changedFiles reviewDecision author { login } labels(first: 40) { nodes { name } } reviewRequests(first: 15) { nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } } latestOpinionatedReviews(first: 30) { nodes { author { login } state } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
 const WORKFLOW_ISSUE_FIELDS = "number title url createdAt updatedAt author { login } labels(first: 30) { nodes { name } } assignees(first: 5) { nodes { login } } comments { totalCount }";
 const WORKFLOW_SEARCH_LIMIT = 50;
 /** Heavy PR selections make 50-node searches time out on GitHub's side (HTTP 502 / "Something went wrong"); page smaller and retry smaller. */

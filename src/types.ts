@@ -369,6 +369,8 @@ export type PytorchPullSnapshot = {
   changedFiles: number;
   labels: string[];
   reviewers: string[];
+  /** Users whose latest decisive review requests changes. */
+  changesRequestedBy: string[];
   reviewDecision: PullRequestReviewDecision;
   checks: CheckRollupState;
 };

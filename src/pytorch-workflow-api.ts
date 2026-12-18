@@ -77,14 +77,24 @@ export function toQueuePr(pr: PytorchPullSnapshot, localKeys: Set<string>): Pyto
   return { ...pr, stage: classifyPullRequestStage(pr), localPrKey: localKeys.has(localPrKey(pr.number)) ? localPrKey(pr.number) : null };
 }
 
+/** A changes-requested PR left in the review queue (see `visibleQueue`) is the viewer's turn, not the author's. */
+function toReviewQueuePr(pr: PytorchPullSnapshot, localKeys: Set<string>): PytorchQueuePr {
+  const queued = toQueuePr(pr, localKeys);
+  if (queued.stage.stage !== "changes-requested") return queued;
+  return { ...queued, stage: { ...queued.stage, stage: "ready-for-review", label: "Review again", actor: "reviewers", next: "Changes were requested; your review is requested again." } };
+}
+
 /**
  * GitHub's search index lags behind state changes, so an `is:open` search can still return a
- * PR closed seconds ago; trust each node's own state. Hidden PRs stay out until they see activity
- * after being hidden.
+ * PR closed seconds ago; trust each node's own state. A PR the viewer requested changes on waits
+ * on its author, so it leaves until the author re-requests the viewer directly (reviewing clears
+ * the viewer's own request, so a direct request means a re-request); a team request alone does
+ * not bring it back. Hidden PRs stay out until they see activity after being hidden.
  */
-export function visibleQueue(result: PytorchSearchResult<PytorchPullSnapshot>, hidden: Record<string, string>): PytorchSearchResult<PytorchPullSnapshot> {
+export function visibleQueue(result: PytorchSearchResult<PytorchPullSnapshot>, hidden: Record<string, string>, login: string | null): PytorchSearchResult<PytorchPullSnapshot> {
   const items = result.items.filter((pr) => {
     if (pr.state !== "OPEN") return false;
+    if (login != null && pr.changesRequestedBy.includes(login) && !pr.reviewers.includes(login)) return false;
     const hiddenAt = hidden[pr.number];
     return hiddenAt == null || pr.updatedAt > hiddenAt;
   });
@@ -188,7 +198,8 @@ const PULL_FIELDS = ["number", "title", "url", "author", "createdAt", "updatedAt
 function knownSnapshot(snapshot: PytorchStore["snapshot"]): PytorchStore["snapshot"] {
   if (snapshot == null) return null;
   const { login, fetchedAt, modules, review, triage, warnings } = snapshot;
-  const items = review.items.map((pr) => Object.fromEntries(PULL_FIELDS.map((field) => [field, pr[field]])) as PytorchPullSnapshot);
+  // Stores older than `changesRequestedBy` lack it; treat as none until the next refresh.
+  const items = review.items.map((pr) => ({ ...Object.fromEntries(PULL_FIELDS.map((field) => [field, pr[field]])), changesRequestedBy: pr.changesRequestedBy ?? [] }) as PytorchPullSnapshot);
   return { login, fetchedAt, modules, review: { total: review.total, items }, triage, warnings };
 }
 
@@ -284,13 +295,13 @@ export function createPytorchWorkflowApi(deps: PytorchWorkflowDeps): PytorchWork
     })]);
     const localKeys = new Set(localPrs.map((pr) => pr.key));
     const queries = pytorchQueueQueries(modules);
-    const review = visibleQueue(snapshot?.review ?? { total: 0, items: [] }, current().hidden ?? {});
+    const review = visibleQueue(snapshot?.review ?? { total: 0, items: [] }, current().hidden ?? {}, snapshot?.login ?? null);
     return {
       login: snapshot?.login ?? null,
       fetchedAt: snapshot?.fetchedAt ?? null,
       refreshing: inFlight != null,
       modules,
-      review: { total: review.total, items: byRecentlyUpdated(review.items.map((pr) => toQueuePr(pr, localKeys))), githubUrl: githubSearchUrl(queries.review) },
+      review: { total: review.total, items: byRecentlyUpdated(review.items.map((pr) => toReviewQueuePr(pr, localKeys))), githubUrl: githubSearchUrl(queries.review) },
       triage: queries.triage.map(({ module, query }) => {
         const entry = snapshot?.triage.find((candidate) => candidate.module === module);
         // Newest first: the one-week SLA is about fresh issues, and long-triaged backlogs would otherwise bury them.

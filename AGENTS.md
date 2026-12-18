@@ -44,7 +44,8 @@ src/                    Node server (TypeScript, ESM, run via tsx)
                         `classifyPullRequestStage` (labels + draft + review state → stage, next
                         actor; `in progress`/`ready for review` are bot-managed, never written here),
                         queue queries copied verbatim from the guide (review, per-module issue
-                        triage), and validated triage label writes (won't-fix requires a reason).
+                        triage; the review queue also drops PRs you requested changes on until the
+                        author re-requests you directly), and validated triage label writes (won't-fix requires a reason).
                         Queues are 1 + modules sequential searches, cached 5 min in `<state>.pytorch.json`
                         with the tracked module list; viewer PRs in the inbox carry `pytorchStage`.
                         Inbox routing (`routeInboxItems`): pytorch/pytorch PR review requests leave
