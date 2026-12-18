@@ -342,7 +342,7 @@ export type ViewerPullRequest = {
 };
 
 /** Lifecycle stage of a pytorch/pytorch PR under the label-driven issue/PR workflow (CONTRIBUTING.md#pr-lifecycle). */
-export type PytorchStage = "draft" | "awaiting-triage" | "missing-issue" | "pre-review" | "in-progress" | "ready-for-review" | "accepted" | "merged" | "closed";
+export type PytorchStage = "draft" | "awaiting-triage" | "missing-issue" | "triaged" | "in-progress" | "ready-for-review" | "changes-requested" | "accepted" | "merged" | "closed";
 export type PytorchActor = "author" | "reviewers" | "bot" | "none";
 export type PytorchStageInfo = {
   stage: PytorchStage;
@@ -350,22 +350,16 @@ export type PytorchStageInfo = {
   /** Who the workflow expects to act next. */
   actor: PytorchActor;
   next: string;
-  /** Reviewer requested changes but the PR still carries `ready for review` (TEMPORARY: re-add `in progress` by hand). */
-  needsSendBack: boolean;
   stale: boolean;
   highPriority: boolean;
 };
 
-export type PytorchLinkedIssue = { number: number; title: string; url: string; labels: string[]; actionable: boolean };
-
 /** One PR as returned by a workflow queue search or a single-PR status lookup. */
 export type PytorchPullSnapshot = {
-  id: string;
   number: number;
   title: string;
   url: string;
   author: string | null;
-  body: string;
   createdAt: string;
   updatedAt: string;
   state: "OPEN" | "MERGED" | "CLOSED";
@@ -377,65 +371,9 @@ export type PytorchPullSnapshot = {
   reviewers: string[];
   reviewDecision: PullRequestReviewDecision;
   checks: CheckRollupState;
-  /** The viewer reacted 👍 to the PR description, which is how pre-review is accepted. */
-  viewerThumbsUp: boolean;
-  linkedIssues: PytorchLinkedIssue[];
 };
 
-/** `mentionedIssues`: issue numbers referenced in the description that GitHub did not parse as closing references (e.g. `Fixes: <url>`). */
-export type PytorchQueuePr = Omit<PytorchPullSnapshot, "body" | "id"> & { bodyExcerpt: string; mentionedIssues: number[]; stage: PytorchStageInfo; localPrKey: string | null; assessment: PytorchAssessmentView | null; chatTurns: number };
-
-export type PytorchPreReviewRecommendation = "accept" | "draft" | "close";
-/** A saved AI pre-review suggestion; advisory only, the maintainer still takes the action. */
-export type PytorchPreReviewAssessment = {
-  number: number;
-  recommendation: PytorchPreReviewRecommendation;
-  why: string;
-  preconditions: string | null;
-  notes: string[];
-  /** Suggested author-facing comment for draft/close outcomes. */
-  comment: string | null;
-  /** Who produced it, e.g. "Astra (high)" or "Pi". */
-  source: string;
-  assessedAt: string;
-  /** The PR's updatedAt when assessed; a newer PR update marks the assessment outdated. */
-  prUpdatedAt: string | null;
-};
-export type PytorchAssessmentView = PytorchPreReviewAssessment & { outdated: boolean };
-
-export type PytorchEvidenceComment = { author: string | null; at: string; body: string; state?: string };
-/** Read-only facts gathered for an unattended pre-review; the assessor model gets these instead of tools. */
-export type PytorchPreReviewEvidence = {
-  number: number;
-  title: string;
-  url: string;
-  author: string | null;
-  /** GitHub collaborator permission of the author (admin/maintain/write/triage/read/none), when readable. */
-  authorPermission: string | null;
-  body: string;
-  labels: string[];
-  createdAt: string;
-  updatedAt: string;
-  additions: number;
-  deletions: number;
-  changedFiles: number;
-  /** From the PR files API; `patch` is GitHub's per-file unified diff (absent for binary/huge files). */
-  files: Array<{ path: string; additions: number; deletions: number; patch?: string }>;
-  reviews: PytorchEvidenceComment[];
-  comments: PytorchEvidenceComment[];
-  linkedIssues: Array<{ number: number; title: string; state: string; labels: string[]; body: string; comments: PytorchEvidenceComment[] }>;
-};
-
-/** Background pre-review assessor state, surfaced on the queues response. */
-export type PytorchAssessorStatus = {
-  enabled: boolean;
-  source: string;
-  current: { number: number; startedAt: string } | null;
-  /** Owed pre-reviews still without a fresh suggestion. */
-  pending: number;
-  completed: number;
-  lastError: { number: number; message: string; at: string } | null;
-};
+export type PytorchQueuePr = PytorchPullSnapshot & { stage: PytorchStageInfo; localPrKey: string | null };
 
 export type PytorchIssueSnapshot = { number: number; title: string; url: string; author: string | null; createdAt: string; updatedAt: string; labels: string[]; assignees: string[]; comments: number };
 export type PytorchQueueIssue = PytorchIssueSnapshot & { ageDays: number; overdue: boolean; highPriority: boolean };
@@ -448,12 +386,10 @@ export type PytorchQueuesResponse = {
   fetchedAt: string | null;
   refreshing: boolean;
   modules: string[];
-  preReview: PytorchSearchResult<PytorchQueuePr> & { githubUrl: string };
   review: PytorchSearchResult<PytorchQueuePr> & { githubUrl: string };
   triage: Array<PytorchSearchResult<PytorchQueueIssue> & { module: string; githubUrl: string }>;
   /** Live pytorch/pytorch issue notifications from the inbox snapshot (not part of the cached queue snapshot). */
   issueNotifications: InboxItem[];
-  assessor: PytorchAssessorStatus | null;
   warnings: string[];
 };
 
@@ -498,7 +434,7 @@ export type InboxResponse = {
   tiers: Record<InboxTier, number>;
   /** pytorch/pytorch issue notifications, shown in the PyTorch panel's own Issues section. */
   pytorchIssues: InboxItem[];
-  /** pytorch/pytorch PR review requests hidden here because the Pre-review/Review queues own them. */
+  /** pytorch/pytorch PR review requests hidden here because the Review queue owns them. */
   pytorchFlowCount: number;
   myPrs: ViewerPullRequest[];
   recentlyClosedPrs: ViewerPullRequest[];

@@ -22,7 +22,7 @@ export function formatDuration(ms: number): string {
   return hours === 0 ? `${minutes}m` : `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
-type Bucket = { label: string; title: string; activeMs: number; estimatedMs: number; reviews: number; preReviews: number; triage: number };
+type Bucket = { label: string; title: string; activeMs: number; estimatedMs: number; reviews: number; triage: number };
 
 /** Bars of one metric per bucket (day or week); `max` normalizes heights within the chart. */
 function TrendChart({ title, buckets, value, format, legend }: { title: string; buckets: Bucket[]; value: (bucket: Bucket) => { main: number; extra?: number }; format: (n: number) => string; legend?: boolean }) {
@@ -32,7 +32,7 @@ function TrendChart({ title, buckets, value, format, legend }: { title: string; 
     <h3 className="kicker">{title} <span className="activity-chart-total">{format(total)} total</span></h3>
     <div className="activity-bars">{buckets.map((bucket) => {
       const v = value(bucket);
-      return <div key={bucket.label} className="activity-day" title={`${bucket.title}: ${format(v.main)}${v.extra ? ` + ~${format(v.extra)} estimated` : ""} · ${bucket.reviews} reviews · ${bucket.preReviews} pre-reviews · ${bucket.triage} triaged`}>
+      return <div key={bucket.label} className="activity-day" title={`${bucket.title}: ${format(v.main)}${v.extra ? ` + ~${format(v.extra)} estimated` : ""} · ${bucket.reviews} reviews · ${bucket.triage} triaged`}>
         <div className="activity-bar-stack">
           {v.extra != null && <span className="activity-bar estimated" style={{ height: `${(v.extra / max) * 100}%` }} />}
           <span className="activity-bar measured" style={{ height: `${(v.main / max) * 100}%` }} />
@@ -73,10 +73,9 @@ export function ActivityBadge({ onOpen }: { onOpen: () => void }) {
   const week = useSummary("7d", tick).data;
   if (today == null || week == null) return null;
   const reviews = (summary: ActivitySummary) => summary.totals.reviews.APPROVE + summary.totals.reviews.REQUEST_CHANGES + summary.totals.reviews.COMMENT;
-  const decisions = (summary: ActivitySummary) => summary.totals.preReview.accept + summary.totals.preReview.draft + summary.totals.preReview.close;
   return <button type="button" className="activity-badge" onClick={onOpen} title="Open review activity">
     <ClockIcon size={14} />
-    <span><strong>Today</strong> {formatDuration(today.totals.activeMs)} focused · {reviews(today)} reviews · {decisions(today)} pre-reviews</span>
+    <span><strong>Today</strong> {formatDuration(today.totals.activeMs)} focused · {reviews(today)} reviews</span>
     <span className="muted" title="* includes estimated time from before precise tracking started">This week {formatDuration(week.totals.activeMs + week.totals.estimatedMs)}{week.totals.estimatedMs > 0 ? "*" : ""} · {reviews(week)} reviews</span>
   </button>;
 }
@@ -118,8 +117,7 @@ export function ActivityModal({ close, openPr }: { close: () => void; openPr: (u
           <div className="activity-card"><span className="kicker">Focused time</span><strong>{formatDuration(totals.activeMs)}</strong><span className="muted">reviewing {formatDuration(totals.reviewMs)} · queues/inbox {formatDuration(totals.homeMs)}</span>{totals.piSessionMs > 0 && <span className="muted">incl. {formatDuration(totals.piSessionMs)} in PR Pi sessions</span>}{totals.estimatedMs > 0 && <span className="activity-estimate">+ ~{formatDuration(totals.estimatedMs)} estimated before tracking</span>}</div>
           <div className="activity-card"><span className="kicker" title="One per PR per day, strongest verdict">Reviews submitted</span><strong>{reviewCount}</strong><span className="muted">{totals.reviews.APPROVE} approved · {totals.reviews.REQUEST_CHANGES} changes requested · {totals.reviews.COMMENT} commented</span><span className="muted">{totals.reviewsVia.piReview} via Pi Review · {totals.reviewsVia.githubOnly} on GitHub only</span>{totals.reviews.ARCHIVED > 0 && <span className="muted">{totals.reviews.ARCHIVED} archived locally</span>}</div>
           <div className="activity-card"><span className="kicker">Review comments</span><strong>{totals.reviewComments}</strong><span className="muted">{reviewCount > 0 ? `${(totals.reviewComments / reviewCount).toFixed(1)} per review` : "—"}</span></div>
-          <div className="activity-card"><span className="kicker">Pre-review decisions</span><strong>{totals.preReview.accept + totals.preReview.draft + totals.preReview.close}</strong><span className="muted">{totals.preReview.accept} accepted · {totals.preReview.draft} to draft · {totals.preReview.close} closed</span></div>
-          <div className="activity-card"><span className="kicker">Issues triaged</span><strong>{totals.triage}</strong><span className="muted">{totals.sendBack > 0 ? `${totals.sendBack} sent back to in progress` : "full-triage labels applied"}</span></div>
+          <div className="activity-card"><span className="kicker">Issues triaged</span><strong>{totals.triage}</strong><span className="muted">full-triage labels applied</span></div>
           <div className="activity-card"><span className="kicker">PRs touched</span><strong>{totals.prsTouched}</strong><span className="muted">{totals.avgMsPerReviewedPr == null ? "avg time per reviewed PR: not enough data yet" : `${formatDuration(totals.avgMsPerReviewedPr)} avg per reviewed PR`}</span></div>
         </div>
         {buckets.length > 0 && <>
@@ -134,7 +132,7 @@ export function ActivityModal({ close, openPr }: { close: () => void; openPr: (u
               <td><a href={pr.url ?? undefined} onClick={(event) => { if (pr.url == null || !pr.url.includes("/pull/") || event.metaKey || event.ctrlKey) return; event.preventDefault(); close(); openPr(pr.url); }}>{pr.title}</a><span className="activity-pr-key">{pr.prKey.replace(/^github\.com\//, "")}</span></td>
               <td className="activity-num">{pr.ms > 0 ? formatDuration(pr.ms) : "—"}</td>
               <td>{pr.reviews.map((kind, index) => <span key={index} className={`activity-chip review-${kind.toLowerCase()}`}>{kind === "REQUEST_CHANGES" ? "changes" : kind.toLowerCase()}</span>)}{pr.comments > 0 && <span className="muted"> {pr.comments}💬</span>}</td>
-              <td>{pr.actions.map((action, index) => <span key={index} className="activity-chip">{action.replace("pre-review:", "pre-review ").replace("triage:", "")}</span>)}</td>
+              <td>{pr.actions.map((action, index) => <span key={index} className="activity-chip">{action.replace("triage:", "")}</span>)}</td>
               <td className="activity-num">{relativeTime(pr.lastAt)}</td>
             </tr>)}</tbody>
           </table>}

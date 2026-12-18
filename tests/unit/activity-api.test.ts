@@ -59,7 +59,8 @@ test("summary joins measured time, workflow actions, and submitted reviews per d
   h.setNow("2026-09-10T10:30:00Z");
   await h.api.heartbeat({ surface: "review", ms: 90_000, prKey: PR });
   await h.api.heartbeat({ surface: "review", ms: 30_000, prKey: PR });
-  await h.api.recordAction({ action: "pre-review:accept", prKey: "github.com/pytorch/pytorch#200", title: "Add op", url: "https://github.com/pytorch/pytorch/pull/200" });
+  // Ledgers from before pre-review was retired still hold its actions; they are ignored.
+  await h.api.recordAction({ action: "pre-review:accept" as never, prKey: "github.com/pytorch/pytorch#200", title: "Add op", url: "https://github.com/pytorch/pytorch/pull/200" });
   await h.api.recordAction({ action: "triage:actionable", prKey: "github.com/pytorch/pytorch#300", title: "Bug", url: null });
   h.setNow("2026-09-10T12:00:00Z");
 
@@ -68,14 +69,15 @@ test("summary joins measured time, workflow actions, and submitted reviews per d
   assert.deepEqual([week.totals.activeMs, week.totals.reviewMs, week.totals.homeMs], [180_000, 120_000, 60_000]);
   assert.deepEqual(week.totals.reviews, { APPROVE: 0, REQUEST_CHANGES: 1, COMMENT: 0, ARCHIVED: 1 });
   assert.equal(week.totals.reviewComments, 2);
-  assert.deepEqual([week.totals.preReview.accept, week.totals.triage], [1, 1]);
+  assert.equal(week.totals.triage, 1);
   assert.equal(week.totals.avgMsPerReviewedPr, 120_000, "archived-only and untimed PRs do not count");
   assert.equal(week.days.length, 7, "every day in range is present, including empty ones");
-  assert.deepEqual(week.days[0], { date: "2026-09-04", activeMs: 0, estimatedMs: 0, reviews: 0, preReviews: 0, triage: 0 });
-  assert.deepEqual(week.days.slice(-2).map((day) => [day.date, day.activeMs, day.reviews, day.preReviews, day.triage]), [["2026-09-09", 60_000, 0, 0, 0], ["2026-09-10", 120_000, 1, 1, 1]], "archived reviews are counted separately, not in the submitted-review trend");
+  assert.deepEqual(week.days[0], { date: "2026-09-04", activeMs: 0, estimatedMs: 0, reviews: 0, triage: 0 });
+  assert.deepEqual(week.days.slice(-2).map((day) => [day.date, day.activeMs, day.reviews, day.triage]), [["2026-09-09", 60_000, 0, 0], ["2026-09-10", 120_000, 1, 1]], "archived reviews are counted separately, not in the submitted-review trend");
   const top = week.prs.find((entry) => entry.prKey === PR);
   assert.deepEqual([top?.title, top?.ms, top?.reviews, top?.comments], ["Fix SDPA", 120_000, ["REQUEST_CHANGES"], 2]);
-  assert.equal(week.prs.find((entry) => entry.prKey.endsWith("#200"))?.title, "Add op");
+  assert.equal(week.prs.find((entry) => entry.prKey.endsWith("#300"))?.title, "Bug");
+  assert.equal(week.prs.find((entry) => entry.prKey.endsWith("#200")), undefined, "retired pre-review actions do not surface");
 
   const today = await h.api.summary("today");
   assert.equal(today.totals.activeMs, 120_000);
@@ -221,7 +223,7 @@ test("the report shows totals, monthly and weekly tables, top PRs, and its metho
   const report = renderActivityReport(await h.api.summary("year"));
   assert.match(report, /\*\*Reviews:\*\* 1 \(1 approved/);
   assert.match(report, /0 through Pi Review, 1 directly on GitHub/);
-  assert.match(report, /\| 2026-09 \| 1 \| 0 \| 0 \| 0\.0h \| — \|/);
+  assert.match(report, /\| 2026-09 \| 1 \| 0 \| 0\.0h \| — \|/);
   assert.match(report, /\| wk of 2026-09-07 \| 1 \|/);
   assert.match(report, /\[Fix SDPA\]\(https:\/\/github\.com\/pytorch\/pytorch\/pull\/100\) — 2 min/);
   assert.match(report, /lower bound/);

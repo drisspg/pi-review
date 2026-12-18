@@ -4,7 +4,7 @@ import { reviewVisualInstructions } from "./review-visual.js";
 import { reviewStandards } from "./pi-review-workspace.js";
 import { AI_DRAFT_FORMAT_GUIDELINE } from "./review-draft-actions.js";
 
-type ReviewPromptMode = "code-walk" | "explain" | "guide-review" | "main-review" | "focus-review" | "review-verify" | "review-synthesis" | "review-distill" | "test-pr" | "ai-chat" | "inline-chat" | "focus-chat" | "review-feedback" | "github-draft-handoff" | "pytorch-pre-review";
+type ReviewPromptMode = "code-walk" | "explain" | "guide-review" | "main-review" | "focus-review" | "review-verify" | "review-synthesis" | "review-distill" | "test-pr" | "ai-chat" | "inline-chat" | "focus-chat" | "review-feedback" | "github-draft-handoff";
 
 type PromptFile = {
   additions?: number;
@@ -445,60 +445,6 @@ ${changedFiles}`,
   };
 }
 
-function pytorchPreReviewPrompt(payload: Record<string, unknown>): ReviewPromptResponse {
-  const prKey = requiredString(payload, "prKey");
-  const prTitle = optionalString(payload, "prTitle", "(untitled)");
-  const author = optionalString(payload, "author", "(unknown author)");
-  const body = optionalString(payload, "body", "(no description)");
-  const labels = Array.isArray(payload.labels) ? payload.labels.filter((label): label is string => typeof label === "string") : [];
-  const linkedIssues = optionalRecords(payload, "linkedIssues").map((issue) => {
-    const issueLabels = Array.isArray(issue.labels) ? issue.labels.filter((label): label is string => typeof label === "string") : [];
-    return `- #${String(issue.number)} ${String(issue.title ?? "")} [${issueLabels.join(", ") || "no labels"}]`;
-  });
-  const files = Array.isArray(payload.files) ? promptFiles(payload) : [];
-  const evidence = typeof payload.evidence === "string" && payload.evidence.trim().length > 0 ? payload.evidence.trim() : null;
-  return {
-    purpose: "pytorch-pre-review",
-    prompt: `Pre-review PyTorch PR ${prKey} under the PyTorch maintainer guide.
-
-Pre-review is a quick check of the PR's direction, not a code review: a maintainer should decide in under a minute whether it is worth the author's time to finish the PR. Rejecting is fine when the description is too unclear to assess quickly. Longer design discussion belongs on the issue, not the PR. PRs from authors without write access need a linked \`actionable\` issue or a named sponsoring maintainer.
-
-Answer these four questions, each in one line, citing the description or diff:
-1. Is the description clear, concise, and reflective of the change?
-2. Does it solve an important problem?
-3. Is the approach clear and in line with the linked issue discussion and the description?
-4. Is it modular and simple enough to review, or does it need a design discussion first?
-
-Judge direction, not polish:
-- Descriptions often lag the code. A stale or slightly inaccurate detail (version numbers, flag names, opt-in vs default) is a note for the full review, not a reason to stop the PR; still Accept when the direction is sound.
-- Do weigh signals that the PR's direction no longer holds: the linked issue is already fixed or closed, a maintainer already rejected the approach or scope, or a competing fix is preferred.
-
-Then give exactly one recommendation on its own line, one of:
-- "Recommendation: Accept" (direction is sound; it can proceed to automated review)
-- "Recommendation: Back to draft" (the description is too unclear to judge the direction, and a short clarification would fix that)
-- "Recommendation: Close" (needs a design discussion on the issue, or lacks the justification for a quick decision)
-
-After the four answers, end with exactly this block:
-Recommendation: Accept | Back to draft | Close
-Why (one line): <single sentence>
-Pre-conditions: <which of linked actionable issue / author write access / named sponsor holds, or none>
-Notes:
-- <at most 3 short bullets of evidence; description inaccuracies go here as full-review notes>
-
-If you do not recommend Accept, finish with a short, polite comment to the author in a \`\`\`comment fenced block that explains the reason and the next step. Stay high level: read the diff only for the shape of the change (which areas, how big, what approach), never line by line, and do not draft review comments. ${evidence == null ? "Judge from the description and file list above." : "You have no tools: rely only on the evidence below, which was gathered read-only from GitHub, and say so when something cannot be determined from it."}
-
-PR: ${prKey}
-Title: ${prTitle}
-Author: ${author}
-Labels: ${labels.join(", ") || "none"}
-Linked issues:
-${linkedIssues.length > 0 ? linkedIssues.join("\n") : "none linked"}
-${files.length > 0 ? `\nChanged files:\n${files.map((file) => `- ${file.filename} (+${file.additions ?? 0}/-${file.deletions ?? 0})`).join("\n")}\n` : ""}
-Description:
-${body}${evidence == null ? "" : `\n\n# Evidence (read-only GitHub snapshot)\n\n${evidence}`}`,
-  };
-}
-
 const reviewDraftToolInstructions = `In Pi Review, the checkout is a read-only review workspace: never modify repository files. Deliver proposed changes as private editable drafts: use suggest_change for exact replacement code the PR author can accept with Apply suggestion, or the draft_review_comment tool for explanatory feedback and fenced diffs that cannot be applied directly. Pass only replacement code to suggest_change, preserving indentation; it creates the GitHub \`\`\`suggestion block automatically. Requests to add, leave, post, write, or put a comment on the PR or current line also mean draft_review_comment. Call the appropriate tool once for each concrete comment or suggestion. To revise or remove an existing draft, call draft_review_comment with action \"edit\" or \"delete\" and its id (action \"list\" shows ids) instead of creating a replacement. Draft only comments supported by the current diff, use exact changed-file paths and reviewable diff lines, and write concise comment text in the user's voice. ${AI_DRAFT_FORMAT_GUIDELINE} Do not create drafts for ordinary questions or publish anything to GitHub.`;
 
 function aiChatPrompt(payload: Record<string, unknown>): ReviewPromptResponse {
@@ -719,8 +665,6 @@ export function createReviewPromptApi(deps: ReviewPromptApiDeps): ReviewPromptAp
         return reviewFeedbackPrompt(payload);
       case "github-draft-handoff":
         return githubDraftHandoffPrompt(payload);
-      case "pytorch-pre-review":
-        return pytorchPreReviewPrompt(payload);
       default:
         throw new Error(`Unknown prompt mode ${mode}`);
     }

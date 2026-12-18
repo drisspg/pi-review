@@ -147,7 +147,6 @@ function baseDeps(overrides: Partial<ServerRouteDeps> = {}): ServerRouteDeps {
     stackApi: { async stack() { return { stack: null }; } },
     discussionApi: { async read() { return { text: "", threadCount: 0 }; } },
     checkoutPruneApi: { async preview() { return { candidates: [] }; }, async prune() { return { deleted: [], kept: [], preserved: 0 }; } },
-    preReviewChat: { async ask(payload) { return { number: Number(payload.number), answer: "a", thread: [] }; }, async thread(payload) { return { number: Number(payload.number), thread: [] }; }, async clear(payload) { return { number: Number(payload.number), thread: [] }; }, stop() {} },
     activityApi: createActivityApi({ readLedger: async () => "", appendLedger: async () => {}, readUsageLog: async () => "", listReviewMemoryRecords: async () => [], listRecentPullRequests: async () => [], readGithubReviews: async () => null, writeGithubReviews: async () => {}, now: () => "2026-09-03T12:00:00Z" }),
     pytorchWorkflowApi: createPytorchWorkflowApi({
       fetchViewerLogin: async () => "viewer",
@@ -155,11 +154,8 @@ function baseDeps(overrides: Partial<ServerRouteDeps> = {}): ServerRouteDeps {
       searchIssues: async () => ({ total: 0, items: [] }),
       fetchPullRequest: async () => { throw new Error("unused"); },
       listModuleLabels: async () => ["module: autograd"],
-      addReaction: async () => {},
       addLabels: async () => {},
       addComment: async () => {},
-      closeIssue: async () => {},
-      convertToDraft: async () => {},
       listRecentPullRequests: async () => [],
       listIssueNotifications: async () => [],
       readStore: async () => null,
@@ -376,13 +372,18 @@ test("server route wires PyTorch workflow queues, module labels, and validated a
 
   const queues = await routeRequest(route, "GET", "/api/pytorch/queues");
   assert.equal(queues.statusCode, 200);
-  assert.match((jsonBody(queues) as { preReview: { githubUrl: string } }).preReview.githubUrl, /^https:\/\/github\.com\/pytorch\/pytorch\/pulls\?q=/);
+  assert.match((jsonBody(queues) as { review: { githubUrl: string } }).review.githubUrl, /^https:\/\/github\.com\/pytorch\/pytorch\/pulls\?q=/);
 
   const labels = await routeRequest(route, "GET", "/api/pytorch/module-labels");
   assert.deepEqual(jsonBody(labels), { labels: ["module: autograd"] });
 
   const triage = await routeRequest(route, "POST", "/api/pytorch/issue/triage", { number: 7, label: "actionable" });
   assert.deepEqual(jsonBody(triage), { number: 7, label: "actionable" });
+
+  // Maintainers never add `in progress` by hand, and pre-review left the PR lifecycle.
+  for (const path of ["/api/pytorch/pre-review/accept", "/api/pytorch/pr/send-back", "/api/pytorch/chat"]) {
+    assert.equal((await routeRequest(route, "POST", path, { number: 7 })).statusCode, 404, path);
+  }
 });
 
 test("server route gets local draft reviews", async () => {
