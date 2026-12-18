@@ -13,7 +13,8 @@ import { createAskStreamApi } from "./ask-stream-api.js";
 import { createBlameApi } from "./blame-api.js";
 import { createCommentApi, defaultCommentApiDeps } from "./comment-api.js";
 import { ownServerCheckoutCache } from "./checkout-cache.js";
-import { checkoutCacheRoot } from "./storage-paths.js";
+import { checkoutCacheRoot, reviewSessionRoot } from "./storage-paths.js";
+import { createGithubReader, createInboxAgentApi, INBOX_AGENT_KEY, inboxAgentSystemPrompt } from "./inbox-agent.js";
 import { createDraftReviewApi } from "./draft-review-api.js";
 import { createFileApi, defaultFileApiDeps } from "./file-api.js";
 import { createGitHubDraftReviewApi, defaultGitHubDraftReviewApiDeps } from "./github-draft-review-api.js";
@@ -69,6 +70,12 @@ const execFileAsync = promisify(execFile);
 const port = Number.parseInt(process.env.PI_PR_REVIEW_PORT ?? "", 10) || DEFAULT_PORT;
 const compiledTerminalExtension = fileURLToPath(new URL("./pi-review-terminal-extension.js", import.meta.url));
 const sourceTerminalExtension = fileURLToPath(new URL("./pi-review-terminal-extension.ts", import.meta.url));
+const compiledInboxExtension = fileURLToPath(new URL("./pi-review-inbox-extension.js", import.meta.url));
+const sourceInboxExtension = fileURLToPath(new URL("./pi-review-inbox-extension.ts", import.meta.url));
+/** Jarvis (the start page's notification assistant) works in its own scratch directory, not a checkout. */
+const inboxAgentCwd = resolve(reviewSessionRoot(), "inbox-agent");
+/** No bash, edit or write: Jarvis reaches GitHub only through its extension's read-only, budgeted tools. */
+const INBOX_AGENT_TOOLS = ["read_inbox", "inbox_mark_done", "github_read", "read", "grep", "find", "ls"];
 
 // Test servers set PI_REVIEW_PR_CACHE_MS so 50+ opens of the same pinned PR hit GitHub once; 0/unset disables caching.
 const prCacheMs = Number.parseInt(process.env.PI_REVIEW_PR_CACHE_MS ?? "", 10) || 0;
@@ -101,6 +108,7 @@ const analysisApi = createAnalysisApi({
 const piTerminalManager = createPiTerminalManager({
   apiUrl: `http://127.0.0.1:${port}`,
   cwdForPr: piSessionCwd,
+  profileFor: (key) => key === INBOX_AGENT_KEY ? { cwd: inboxAgentCwd, extensionPath: existsSync(compiledInboxExtension) ? compiledInboxExtension : sourceInboxExtension, systemPrompt: inboxAgentSystemPrompt(), args: ["--tools", INBOX_AGENT_TOOLS.join(","), "--no-mcp"] } : undefined,
   headShaForPr: (key) => piSessionReviewContext(key)?.headSha ?? null,
   extensionPath: existsSync(compiledTerminalExtension) ? compiledTerminalExtension : sourceTerminalExtension,
   logger,
@@ -219,6 +227,16 @@ const pytorchWorkflowApi = createPytorchWorkflowApi({
     await writeFile(tempPath, JSON.stringify(store), "utf8");
     await rename(tempPath, pytorchStorePath);
   },
+});
+const inboxAgentApi = createInboxAgentApi({
+  inbox: () => inboxApi.inbox(),
+  pytorchQueues: () => pytorchWorkflowApi.queues(),
+  now: () => new Date().toISOString(),
+});
+const githubReader = createGithubReader({
+  gh: async (args) => (await execFileAsync("gh", args, { maxBuffer: 20 * 1024 * 1024, timeout: 60_000 })).stdout,
+  pausedUntil: async () => (await inboxApi.inbox()).pausedUntil,
+  now: () => Date.now(),
 });
 const PRE_REVIEW_MODEL_TIMEOUT_MS = 10 * 60 * 1000;
 /** Replaces the coding-agent system prompt so personal agent rules (status lines etc.) do not leak into the answer format. */
@@ -404,6 +422,8 @@ const route = createServerRoute({
   gpuWorkspaceExecResponse,
   gpuWorkspaceStatusResponse,
   inboxApi,
+  inboxAgentApi,
+  githubReader,
   logger,
   piApi,
   piTerminalApi,

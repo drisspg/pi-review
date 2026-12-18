@@ -111,8 +111,10 @@ async function mockNativeTerminal(page: Page, { autoReady = true } = {}): Promis
       static CLOSING = 2;
       static CLOSED = 3;
       readyState = MockTerminalWebSocket.CONNECTING;
-      constructor() {
+      constructor(url?: string) {
         super();
+        const urls = window as unknown as { __terminalUrls?: string[] };
+        (urls.__terminalUrls ??= []).push(String(url));
         const counted = window as unknown as { __terminalConnections?: number };
         counted.__terminalConnections = (counted.__terminalConnections ?? 0) + 1;
         const connect = () => {
@@ -3260,4 +3262,30 @@ test("the emergency stop cancels a running review and says nothing was saved", a
   await expect(panel.getByRole("alert").filter({ hasText: "Review analysis failed." })).toHaveCount(0);
   await expect(panel.getByRole("button", { name: /Emergency stop/ })).toHaveCount(0);
   await expect(panel.getByRole("button", { name: /Full review|Refresh findings/ })).toBeEnabled();
+});
+
+test("Jarvis on the start page opens an inbox Pi terminal on request and remembers it", async ({ page }) => {
+  let deleted: unknown;
+  await page.route("**/api/pi/terminal/delete", (route) => { deleted = route.request().postDataJSON(); return route.fulfill({ json: { ok: true } }); });
+  await page.getByRole("link", { name: "Home" }).click();
+  const jarvis = page.getByRole("region", { name: "Jarvis" });
+  await expect(jarvis).toBeVisible();
+  await mockNativeTerminal(page);
+  // Nothing starts until asked.
+  expect(await page.evaluate(() => (window as unknown as { __terminalUrls?: string[] }).__terminalUrls ?? [])).toEqual([]);
+  await jarvis.getByRole("button", { name: "Ask Jarvis" }).click();
+  await expect(jarvis.locator(".pi-native-terminal")).toBeVisible();
+  const url = new URL((await page.evaluate(() => (window as unknown as { __terminalUrls: string[] }).__terminalUrls))[0]);
+  expect([url.pathname, url.searchParams.get("prKey"), url.searchParams.get("session")]).toEqual(["/api/pi/terminal", "pi-review:inbox", "jarvis"]);
+  await jarvis.getByRole("button", { name: "Maximize Jarvis" }).click();
+  await expect(jarvis.locator(".jarvis-terminal .inline-pi")).toHaveClass(/pi-maximized/);
+  await jarvis.getByRole("button", { name: "Maximize Jarvis" }).click();
+  await jarvis.getByRole("button", { name: "New conversation" }).click();
+  await expect.poll(() => deleted).toEqual({ prKey: "pi-review:inbox", session: "jarvis" });
+  // The fresh conversation reconnects to the same key and session.
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __terminalUrls: string[] }).__terminalUrls.length)).toBe(2);
+  expect(await page.evaluate(() => localStorage.getItem("pi-review-jarvis-open"))).toBe("1");
+  await jarvis.getByRole("button", { name: "Hide" }).click();
+  await expect(jarvis.locator(".pi-native-terminal")).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem("pi-review-jarvis-open"))).toBe("0");
 });

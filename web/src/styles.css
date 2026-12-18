@@ -8428,3 +8428,19 @@ summary:has(.disclosure-chevron)::-webkit-details-marker {
 /* Inline threads live inside the mono diff: keep their chrome in the UI font and one button size. */
 .inline-thread button, .inline-thread button span { font-family: var(--font-system); }
 .inline-thread .actions .ui-button { min-height: var(--control-h-sm); font-size: var(--text-sm); }
+
+/* Jarvis: the start page's notification assistant, a taller card terminal under the section head. */
+.jarvis {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.jarvis-terminal {
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.jarvis-terminal .inline-pi:not(.pi-maximized) > .pi-native-terminal.compact {
+  height: clamp(360px, 60vh, 640px);
+}

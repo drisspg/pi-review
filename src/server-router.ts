@@ -1,4 +1,5 @@
 import type { ActivityApi } from "./activity-api.js";
+import type { GithubReader, InboxAgentApi } from "./inbox-agent.js";
 import type { AnalysisApi } from "./analysis-api.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
@@ -49,6 +50,8 @@ export type ServerRouteDeps = {
   gpuWorkspaceExecResponse: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
   gpuWorkspaceStatusResponse: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
   inboxApi: InboxApi;
+  inboxAgentApi: InboxAgentApi;
+  githubReader: GithubReader;
   logger: ServerLogger;
   piApi: PiApi;
   piTerminalApi: PiTerminalApi;
@@ -102,6 +105,8 @@ export function createServerRoute(deps: ServerRouteDeps): ServerRoute {
     "/api/focus-scan/save": (payload) => deps.savedAnalysisApi.saveFocusScan(payload),
     "/api/gpu/workspaces/status": (payload) => deps.gpuWorkspaceStatusResponse(payload),
     "/api/inbox/done": (payload) => deps.inboxApi.done(payload),
+    "/api/inbox/digest": (payload) => deps.inboxAgentApi.digest(payload),
+    "/api/inbox/github-read": (payload) => deps.githubReader.read(payload),
     "/api/inbox/mute": (payload) => deps.inboxApi.mute(payload),
     "/api/guide-review/save": (payload) => deps.savedAnalysisApi.saveGuideReview(payload),
     "/api/overview/save": (payload) => deps.savedAnalysisApi.saveOverview(payload),

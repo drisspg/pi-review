@@ -17,6 +17,10 @@ Everything runs on your machine through your own `gh` login and Pi launcher.
 
 **Home page**
 - Inbox: GitHub notifications ranked into tiers, plus a board of your own PRs.
+- Jarvis: a Pi terminal on the home page to ask about your notifications, review queue and PRs
+  (what needs you first, what is interesting, what can wait). It reads the ranked inbox and reaches GitHub only
+  through a read-only, budgeted reader (no shell); its one write is marking notifications done, which it is told
+  to do only when you ask. It has no tool that comments, labels or reviews.
 - PyTorch queues: pre-review, review, and issue triage per the
   [maintainer guide](https://github.com/pytorch/pytorch/blob/main/docs/source/community/maintainer_guide.md).
   A background agent suggests accept/draft/close for each owed pre-review; you can chat with it

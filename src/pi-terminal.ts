@@ -152,8 +152,16 @@ type TerminalSession = {
 
 type TerminalSize = { cols: number; rows: number };
 
+/**
+ * A terminal that is not about a pull request (e.g. the inbox assistant): its own working directory,
+ * extension and system prompt, and none of the PR review workspace environment or guidance.
+ */
+export type PiTerminalProfile = { cwd: string; extensionPath?: string; systemPrompt: string; args?: string[] };
+
 export type PiTerminalManagerDeps = {
   cwdForPr: (prKey: string) => string | null;
+  /** A non-PR terminal for this key, if it names one; otherwise the key is a PR (`cwdForPr`). */
+  profileFor?: (prKey: string) => PiTerminalProfile | undefined;
   headShaForPr?: (prKey: string) => string | null;
   logger?: {
     error: (scope: string, message: string, data?: Record<string, unknown>) => void;
@@ -324,15 +332,21 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
     await stopSessions([Promise.resolve(candidate[1])], "Terminal stopped to enforce the session limit");
   }
 
+  function cwdFor(prKey: string): string | null {
+    return deps.profileFor?.(prKey)?.cwd ?? deps.cwdForPr(prKey);
+  }
+
   async function createSession(request: PiTerminalRequest, generation: number): Promise<TerminalSession> {
-    const cwd = deps.cwdForPr(request.prKey);
+    const profile = deps.profileFor?.(request.prKey);
+    const cwd = cwdFor(request.prKey);
     if (cwd == null) throw new Error("Open this pull request before starting its terminal.");
     const key = `${request.prKey}\0${request.session}`;
     const sessionDir = resolve(terminalSessionsDirFor(sessionRoot, request.prKey), safe(request.session));
     await mkdir(sessionDir, { recursive: true });
+    if (profile) await mkdir(cwd, { recursive: true });
     const env: NodeJS.ProcessEnv = {
       ...process.env,
-      ...reviewWorkspaceEnvironment({ prKey: request.prKey, root: cwd, headSha: request.headSha, scope: request.session, target: request.target }),
+      ...(profile ? {} : reviewWorkspaceEnvironment({ prKey: request.prKey, root: cwd, headSha: request.headSha, scope: request.session, target: request.target })),
       TERM: "xterm-256color",
       COLORTERM: "truecolor",
       // The view is xterm.js, whose image addon draws iTerm2 inline images; without this Pi picks a
@@ -352,12 +366,14 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
     const args = ["--session-dir", sessionDir, "--continue", "--name", `Pi Review · ${request.session}`, "--approve", ...piModelArgs(cwd)];
     const thinkingLevel = readPiReviewLocalConfig().thinkingLevel;
     if (thinkingLevel) args.push("--thinking", thinkingLevel);
-    if (deps.extensionPath != null) args.push("--extension", deps.extensionPath);
-    args.push("--append-system-prompt", [ghstackWorkspaceInstructions(request.prKey), request.context].filter(Boolean).join("\n\n"));
+    const extensionPath = profile ? profile.extensionPath : deps.extensionPath;
+    if (extensionPath != null) args.push("--extension", extensionPath);
+    if (profile?.args) args.push(...profile.args);
+    args.push("--append-system-prompt", [profile ? profile.systemPrompt : ghstackWorkspaceInstructions(request.prKey), request.context].filter(Boolean).join("\n\n"));
     const launch = piLaunch(args, { ...env, ...(deps.piCommand == null ? {} : { PI_REVIEW_PI_COMMAND: deps.piCommand }) });
     const options = { cwd, cols: DEFAULT_COLS, rows: DEFAULT_ROWS, env: launch.env, name: "xterm-256color" };
     const spawn = deps.spawn ?? (await import("node-pty")).spawn;
-    if ((generations.get(request.prKey) ?? 0) !== generation || deps.cwdForPr(request.prKey) !== cwd || deletions.has(key)) throw new Error("Pull request terminal invalidated.");
+    if ((generations.get(request.prKey) ?? 0) !== generation || cwdFor(request.prKey) !== cwd || deletions.has(key)) throw new Error("Pull request terminal invalidated.");
     const processHandle = spawn(launch.command, launch.args, options);
     const signalProcessGroup = deps.signalProcessGroup ?? (deps.spawn == null && process.platform !== "win32" ? (pgid: number, signal: NodeJS.Signals | 0) => { process.kill(-pgid, signal); } : undefined);
     const pgid = processHandle.pid;
@@ -422,7 +438,7 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
     if (deletions.has(key)) throw new Error("Pull request terminal is being deleted.");
     const generation = generations.get(request.prKey) ?? 0;
     const headSha = deps.headShaForPr?.(request.prKey);
-    if (deps.cwdForPr(request.prKey) == null) throw new Error("Open this pull request before starting its terminal.");
+    if (cwdFor(request.prKey) == null) throw new Error("Open this pull request before starting its terminal.");
     if (headSha != null && request.headSha != null && headSha !== request.headSha) throw new Error("Pull request terminal revision is stale.");
     request = { ...request, headSha: headSha ?? request.headSha };
     const failed = [...terminationFailures.values()].filter(({ session }) => session.key.startsWith(`${request.prKey}\0`));

@@ -132,6 +132,8 @@ function baseDeps(overrides: Partial<ServerRouteDeps> = {}): ServerRouteDeps {
     async gpuWorkspaceStatusResponse() {
       return { workspace: null };
     },
+    inboxAgentApi: { async digest() { return { text: "digest" }; } },
+    githubReader: { async read() { return { text: "gh" }; } },
     inboxApi: {
       async done(payload) {
         return { done: payload.threadIds as string[] };

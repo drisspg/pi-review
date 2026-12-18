@@ -30,6 +30,16 @@ src/                    Node server (TypeScript, ESM, run via tsx)
                         backlog drained by 10s continuation cycles; a rate-limit error pauses all
                         inbox GitHub traffic for 10 min (`pausedUntil`). Never add a burst here.
                         `POST /api/inbox/done|mute` write through to GitHub
+  inbox-agent.ts        Jarvis, the start page's notification assistant: a Pi terminal under key
+                        `pi-review:inbox` with its own profile (scratch cwd under the session root,
+                        pi-review-inbox-extension.ts, system prompt) via the terminal manager's
+                        `profileFor`, so it gets no PR workspace env/guidance, and a `--tools` allowlist with no
+                        bash/edit/write and `--no-mcp`. Tools: read_inbox (`POST /api/inbox/digest`, pure
+                        `formatInboxDigest` over the served inbox snapshot + PyTorch queues; no traffic beyond the
+                        inbox's own budgeted refresh), github_read (`/api/inbox/github-read`: allowlisted read-only
+                        `gh` argv, 30 calls / 10 min shared, refused while the inbox is rate-limit paused) and
+                        inbox_mark_done (≤25 threads; the prompt allows it only when asked). Keep it that way:
+                        never give Jarvis a shell or a GitHub write. Opened only on request (remembered in localStorage)
   pytorch-workflow-api.ts  PyTorch label-driven PR/issue workflow (maintainer guide): pure
                         `classifyPullRequestStage` (labels + draft + review state → stage, next
                         actor), queue queries copied verbatim from the guide (pre-review, review,

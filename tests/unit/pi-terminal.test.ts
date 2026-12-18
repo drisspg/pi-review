@@ -616,3 +616,33 @@ test("PR disposal waits for PTY exit before permitting checkout replacement", as
   assert.equal(disposed, true);
   await manager.dispose();
 });
+
+test("a profiled key runs its own terminal: own cwd, extension and prompt, no PR workspace", async (t) => {
+  t.mock.method(SettingsManager, "create", () => SettingsManager.inMemory({ defaultProvider: "openai", defaultModel: "gpt-6-astra" }));
+  const spawns: Array<{ args: string[]; cwd: string; env: NodeJS.ProcessEnv }> = [];
+  const manager = createPiTerminalManager({
+    apiUrl: "http://127.0.0.1:43133",
+    cwdForPr: () => null,
+    profileFor: (key) => key === "pi-review:inbox" ? { cwd: "/tmp/pi-review-inbox-agent-test", extensionPath: "/tmp/inbox-extension.ts", systemPrompt: "You are Jarvis.", args: ["--tools", "read_inbox", "--no-mcp"] } : undefined,
+    extensionPath: "/tmp/pi-review-extension.ts",
+    sessionRoot: "/tmp/pi-review-terminal-test",
+    spawn: (_command, args, options) => {
+      spawns.push({ args, cwd: options.cwd, env: options.env });
+      return new FakeProcess() as never;
+    },
+  });
+  const peer = new FakePeer();
+  await manager.attach(peer, { prKey: "pi-review:inbox", session: "jarvis" });
+  assert.deepEqual(peer.messages, [{ type: "ready", pid: 42 }]);
+  assert.equal(spawns[0].cwd, "/tmp/pi-review-inbox-agent-test");
+  assert.equal(spawns[0].args[spawns[0].args.indexOf("--extension") + 1], "/tmp/inbox-extension.ts");
+  assert.equal(spawns[0].args.at(-1), "You are Jarvis.");
+  assert.deepEqual(spawns[0].args.slice(spawns[0].args.indexOf("--tools"), spawns[0].args.indexOf("--tools") + 3), ["--tools", "read_inbox", "--no-mcp"]);
+  assert.equal(spawns[0].env.PI_REVIEW_WORKSPACE_CONTEXT, undefined);
+  assert.equal(spawns[0].env.PI_REVIEW_API_URL, "http://127.0.0.1:43133");
+  // Without a profile the key is still a PR, and an unopened PR has no terminal.
+  const other = new FakePeer();
+  await manager.attach(other, { prKey: "github.com/org/repo#2", session: "main" });
+  assert.equal(spawns.length, 1);
+  await manager.dispose();
+});

@@ -30,6 +30,7 @@ import { writeClipboard } from "./lib/dom";
 import { focusReviewHasNoFindings, focusReviewIsInconclusive, parseFocusAreas, splitFocusFinding } from "./lib/focus";
 import { AnalysisError, runAnalysis, sameReviewPair } from "./lib/analysis";
 import { ANALYSIS_STOPPED, type AnalysisKind, type AnalysisResult, type AnalysisRun } from "../../src/analysis-types";
+import { INBOX_AGENT_KEY } from "../../src/inbox-agent-key";
 import { isOverviewHtml } from "../../src/overview-html";
 
 import { nextUnreviewedStop, parseGuideChapters, type GuideChapter } from "./lib/guide";
@@ -125,7 +126,7 @@ function MaximizeButton({ maximized, label, toggle }: { maximized: boolean; labe
  * carries a title, the card's terminal actions, and a maximize toggle; `notice` stays with them,
  * so an error is visible while maximized.
  */
-function InlinePiTerminal({ session, context, target, title, actions, notice, maximizable = true }: { session: string; context: string; target?: PiTerminalTarget; title?: string; actions?: React.ReactNode; notice?: React.ReactNode; maximizable?: boolean }) {
+function InlinePiTerminal({ session, context, target, title, actions, notice, maximizable = true, maximizeLabel = "Maximize Pi terminal" }: { session: string; context: string; target?: PiTerminalTarget; title?: string; actions?: React.ReactNode; notice?: React.ReactNode; maximizable?: boolean; maximizeLabel?: string }) {
   const review = useContext(PiTerminalPrContext);
   const { slotRef, maximized, slotStyle, toggle } = useMaximizeInPlace(maximizable);
   if (review == null) return <Flash variant="danger">Open the pull request before starting its terminal.</Flash>;
@@ -137,13 +138,63 @@ function InlinePiTerminal({ session, context, target, title, actions, notice, ma
         <span className="inline-pi-title" title={title}>{title}</span>
         <div className="actions">
           {actions}
-          <MaximizeButton maximized={maximized} label="Maximize Pi terminal" toggle={toggle} />
+          <MaximizeButton maximized={maximized} label={maximizeLabel} toggle={toggle} />
         </div>
       </div>
       {notice}
       {terminal}
     </div>
   </div>;
+}
+
+const JARVIS_OPEN_KEY = "pi-review-jarvis-open";
+const JARVIS_SESSION = "jarvis";
+/** Jarvis is not about a PR: its terminal key names the inbox profile, and it drafts no review comments. */
+const JARVIS_TERMINAL = { prKey: INBOX_AGENT_KEY, headSha: "", onDraftReview: () => undefined };
+
+/**
+ * Jarvis: a Pi terminal on the start page for the GitHub notifications, queues and PR board (its
+ * read_inbox tool reads the inbox snapshot; `gh` goes deeper). Opening it is explicit and remembered;
+ * hiding keeps the session (reopening resumes it), and "New conversation" ends it.
+ */
+function JarvisPanel() {
+  const [open, setOpenState] = useState(() => localStorage.getItem(JARVIS_OPEN_KEY) === "1");
+  const [ending, setEnding] = useState(false);
+  const [generation, setGeneration] = useState(0);
+  const [endError, setEndError] = useState<string | null>(null);
+  const setOpen = (next: boolean) => {
+    localStorage.setItem(JARVIS_OPEN_KEY, next ? "1" : "0");
+    setOpenState(next);
+  };
+  async function restart() {
+    setEnding(true);
+    setEndError(null);
+    try {
+      await api("/api/pi/terminal/delete", { method: "POST", body: JSON.stringify({ prKey: INBOX_AGENT_KEY, session: JARVIS_SESSION }) });
+      setGeneration((value) => value + 1);
+    } catch (err) {
+      setEndError(errorMessage(err));
+    } finally {
+      setEnding(false);
+    }
+  }
+  return <section className="jarvis" aria-label="Jarvis">
+    <header className="inbox-head">
+      <h2><span aria-hidden="true">🤖</span> Jarvis</h2>
+      <span className="inbox-summary">Ask about your notifications: what needs you first, what's interesting, what can wait.</span>
+      <div className="inbox-head-actions">
+        <Button variant={open ? "muted" : "default"} className={open ? undefined : "pi-primary"} aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Hide" : "Ask Jarvis"}</Button>
+      </div>
+    </header>
+    {open && <PiTerminalPrContext.Provider value={JARVIS_TERMINAL}>
+      <div className="jarvis-terminal">
+        <InlinePiTerminal key={generation} session={JARVIS_SESSION} context="" maximizeLabel="Maximize Jarvis"
+          title={'Try: "what should I do first today?" · "anything about flex attention?" · "clear the bot noise"'}
+          actions={<Button variant="muted" className="small-muted-button" onClick={() => void restart()} disabled={ending} title="End this conversation and start a fresh one">{ending ? "Ending…" : "New conversation"}</Button>}
+          notice={endError != null && <Flash variant="danger" className="inline-pi-notice" role="alert">Could not end the conversation: {endError}</Flash>} />
+      </div>
+    </PiTerminalPrContext.Provider>}
+  </section>;
 }
 
 /** A Pi terminal on a GitHub review thread: it reads the thread itself (read_discussion), so the context only names it.
@@ -1462,6 +1513,7 @@ function StartPage({ prs, openPr, openActivity, onPruned, deleteCheckouts, delet
       </form>
       <ActivityBadge onOpen={openActivity} />
     </section>
+    <JarvisPanel />
     <PytorchQueuesPanel openPr={openPr} />
     <InboxPanel openPr={openPr} />
     {prs.length === 0 ? <section className="panel start-empty"><GitPullRequestIcon size={24} /><p className="muted">No previous reviews yet. Paste a PR above to get started.</p></section> : <section className={`checkouts${collapsed ? " collapsed" : ""}`} aria-label="Checked-out pull requests">
