@@ -42,20 +42,14 @@ src/                    Node server (TypeScript, ESM, run via tsx)
                         never give Jarvis a shell or a GitHub write. Opened only on request (remembered in localStorage)
   pytorch-workflow-api.ts  PyTorch label-driven PR/issue workflow (maintainer guide): pure
                         `classifyPullRequestStage` (labels + draft + review state → stage, next
-                        actor), queue queries copied verbatim from the guide (pre-review, review,
-                        per-module issue triage), and validated writes (pre-review accept = 👍 + `in progress` label, deliberately not waiting on
-                        every assigned reviewer,
-                        decline = reason comment + draft/close, triage labels with won't-fix
-                        requiring a reason, re-add `in progress` after Request changes). Queues are
-                        2 + modules sequential searches, cached 5 min in `<state>.pytorch.json`
+                        actor; `in progress`/`ready for review` are bot-managed, never written here),
+                        queue queries copied verbatim from the guide (review, per-module issue
+                        triage), and validated triage label writes (won't-fix requires a reason).
+                        Queues are 1 + modules sequential searches, cached 5 min in `<state>.pytorch.json`
                         with the tracked module list; viewer PRs in the inbox carry `pytorchStage`.
                         Inbox routing (`routeInboxItems`): pytorch/pytorch PR review requests leave
-                        the inbox (the queues own them), pytorch/pytorch issue notifications move to
+                        the inbox (the Review queue owns them), pytorch/pytorch issue notifications move to
                         the panel's Issues tab, mentions/your-PR activity stay in normal tiers.
-                        Saved pre-review suggestions (`parsePreReviewAssessment`) are advisory only
-  pre-review-chat.ts    Inline, checkout-free chat per queued PyTorch PR (ask about the saved
-                        suggestion or a quick high-level review): tool-less model over the same
-                        read-only evidence + saved verdict + thread; threads persist in the pytorch store
   stack-api.ts          Stacked PRs: pure `parseStack` (sp/stack-pr "Stacked PRs:" and ghstack blocks, both
                         top-first with __->__ current) + one batched member query (landed incl. merge-bot
                         label, review decision, viewer review vs head); feeds the header StackStrip and
@@ -69,10 +63,6 @@ src/                    Node server (TypeScript, ESM, run via tsx)
                         merges reviewMemory with the viewer's GitHub review contributions (daily sync,
                         1-year backfill) as one review per PR per day, adds weekly trend, and labels
                         pre-ledger time as estimated
-  pre-review-assessor.ts  One background agent: walks owed pre-reviews (queue order), gathers
-                        read-only evidence, runs headless Pi with `--no-tools` + its own system
-                        prompt, saves suggestions. Disabled by PI_REVIEW_DISABLE_AUTO_REVIEWS=1 or
-                        PI_REVIEW_PRE_REVIEW_ASSESSOR=0; never posts to GitHub
   discussion-api.ts     The PR's GitHub discussion as agent text (`read_discussion` terminal tool,
                         `/api/pr/discussion`, fresh `fetchDiscussion`, never the TTL cache): one review
                         thread by any comment id, or unresolved threads + conversation/review bodies.
@@ -135,7 +125,7 @@ web/src/                React frontend (Vite)
                         sandbox="allow-scripts" frame, CSP blocking all network; its bridge themes it
                         and forwards chip clicks/`j` only on user activation; the new tab frames it in
                         the same sandbox, since a blob URL has the app's origin), PytorchWorkflow (start-page
-                        PyTorch queues + PR-header stage strip with Pi pre-review), Inbox (start-page triage list +
+                        PyTorch queues + PR-header stage strip), Inbox (start-page triage list +
                         "Your PRs" board grouped per collapsible repo, newest first, Open / Closed
                         (last 14 days) tabs; j/k ← → m g keyboard triage; opening a PR row marks its thread
                         done))

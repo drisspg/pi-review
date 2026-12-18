@@ -13,7 +13,7 @@ import type { GithubReview } from "./activity-api.js";
 import type { PrunePrState } from "./checkout-prune-api.js";
 import type { StackMemberState } from "./stack-api.js";
 import type { InboxSubjectRef } from "./inbox-api.js";
-import type { CheckRollupState, CommitChecks, GitHubDraftComment, GitHubNotification, InboxLatestActivity, GitHubDraftCommentInput, GitHubPendingReview, GitHubPendingReviewLookup, InboxSubjectKind, InboxSubjectSnapshot, PullFile, PullIssueComment, PullRequest, PullRequestDiscussion, PullRequestRef, PullRequestReviewData, PullRequestReviewDecision, PullRequestReviewSummary, PullReviewComment, PytorchEvidenceComment, PytorchIssueSnapshot, PytorchPreReviewEvidence, PytorchPullSnapshot, PytorchSearchResult, StoredPullRequest, ViewerPullRequest, ViewerPullRequestScope } from "./types.js";
+import type { CheckRollupState, CommitChecks, GitHubDraftComment, GitHubNotification, InboxLatestActivity, GitHubDraftCommentInput, GitHubPendingReview, GitHubPendingReviewLookup, InboxSubjectKind, InboxSubjectSnapshot, PullFile, PullIssueComment, PullRequest, PullRequestDiscussion, PullRequestRef, PullRequestReviewData, PullRequestReviewDecision, PullRequestReviewSummary, PullReviewComment, PytorchIssueSnapshot, PytorchPullSnapshot, PytorchSearchResult, StoredPullRequest, ViewerPullRequest, ViewerPullRequestScope } from "./types.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -55,11 +55,7 @@ export type GitHubClient = {
   searchWorkflowIssues: (query: string) => Promise<PytorchSearchResult<PytorchIssueSnapshot>>;
   fetchWorkflowPullRequest: (ref: PullRequestRef) => Promise<PytorchPullSnapshot>;
   listModuleLabels: (repo: string) => Promise<string[]>;
-  addReaction: (ref: PullRequestRef, content: "+1") => Promise<void>;
   addLabels: (ref: PullRequestRef, labels: string[]) => Promise<void>;
-  closeIssue: (ref: PullRequestRef) => Promise<void>;
-  convertPullRequestToDraft: (ref: PullRequestRef) => Promise<void>;
-  fetchPreReviewEvidence: (ref: PullRequestRef) => Promise<PytorchPreReviewEvidence>;
   fetchViewerReviewContributions: (fromIso: string, toIso: string) => Promise<GithubReview[]>;
   fetchPullRequestStates: (refs: PullRequestRef[]) => Promise<Map<string, PrunePrState>>;
   commitExists: (repo: string, sha: string) => Promise<boolean>;
@@ -96,7 +92,7 @@ type GraphqlResponse<T> = { data?: T; errors?: Array<{ message?: string }> };
 type NotificationRest = { id?: string; reason?: string; unread?: boolean; updated_at?: string; subject?: { title?: string; url?: string | null; latest_comment_url?: string | null; type?: string }; repository?: { full_name?: string } };
 type SnapshotGraphql = { number?: number; url?: string; state?: string; merged?: boolean; isDraft?: boolean; reviewDecision?: PullRequestReviewDecision; updatedAt?: string; author?: { login?: string } | null; commits?: { nodes?: Array<{ commit?: { statusCheckRollup?: { state?: string } | null } }> } };
 type LabelsGraphql = { labels?: { nodes?: Array<{ name?: string }> } };
-type WorkflowPullGraphql = SnapshotGraphql & LabelsGraphql & { id?: string; title?: string; body?: string; createdAt?: string; additions?: number; deletions?: number; changedFiles?: number; reactionGroups?: Array<{ content?: string; viewerHasReacted?: boolean }>; closingIssuesReferences?: { nodes?: Array<LabelsGraphql & { number?: number; title?: string; url?: string }> }; reviewRequests?: { nodes?: Array<{ requestedReviewer?: { login?: string; slug?: string } | null }> } };
+type WorkflowPullGraphql = SnapshotGraphql & LabelsGraphql & { title?: string; createdAt?: string; additions?: number; deletions?: number; changedFiles?: number; reviewRequests?: { nodes?: Array<{ requestedReviewer?: { login?: string; slug?: string } | null }> } };
 type WorkflowIssueGraphql = LabelsGraphql & { number?: number; title?: string; url?: string; createdAt?: string; updatedAt?: string; author?: { login?: string } | null; assignees?: { nodes?: Array<{ login?: string }> }; comments?: { totalCount?: number } };
 type ViewerPullGraphql = SnapshotGraphql & LabelsGraphql & { title?: string; mergeable?: string; closedAt?: string | null; mergedAt?: string | null; headRefOid?: string; repository?: { nameWithOwner?: string }; reviewRequests?: { nodes?: Array<{ requestedReviewer?: { login?: string; name?: string } | null }> }; commits?: { nodes?: Array<{ commit?: { statusCheckRollup?: { state?: string; contexts?: { nodes?: Array<{ name?: string; context?: string; conclusion?: string | null; status?: string; state?: string }> } } | null } }> } };
 type LatestCommentRest = { user?: { login?: string; type?: string } | null; body?: string | null; html_url?: string };
@@ -253,14 +249,12 @@ function labelNames(node: LabelsGraphql): string[] {
 }
 
 function toWorkflowPull(node: WorkflowPullGraphql): PytorchPullSnapshot | null {
-  if (typeof node.number !== "number" || typeof node.id !== "string") return null;
+  if (typeof node.number !== "number") return null;
   return {
-    id: node.id,
     number: node.number,
     title: node.title ?? "(untitled)",
     url: node.url ?? "",
     author: node.author?.login ?? null,
-    body: node.body ?? "",
     createdAt: node.createdAt ?? "",
     updatedAt: node.updatedAt ?? "",
     state: snapshotState(node) ?? "OPEN",
@@ -272,12 +266,6 @@ function toWorkflowPull(node: WorkflowPullGraphql): PytorchPullSnapshot | null {
     reviewers: (node.reviewRequests?.nodes ?? []).map((request) => request.requestedReviewer?.login ?? (request.requestedReviewer?.slug == null ? undefined : `team:${request.requestedReviewer.slug}`)).filter((name): name is string => typeof name === "string"),
     reviewDecision: node.reviewDecision ?? null,
     checks: checkRollupState(node),
-    viewerThumbsUp: node.reactionGroups?.some((group) => group.content === "THUMBS_UP" && group.viewerHasReacted === true) === true,
-    linkedIssues: (node.closingIssuesReferences?.nodes ?? []).flatMap((issue) => {
-      if (typeof issue.number !== "number") return [];
-      const labels = labelNames(issue);
-      return [{ number: issue.number, title: issue.title ?? "", url: issue.url ?? "", labels, actionable: labels.includes("actionable") }];
-    }),
   };
 }
 
@@ -334,7 +322,7 @@ async function mapWithConcurrency<T>(inputs: string[], limit: number, work: (inp
 const SNAPSHOT_FIELDS = "number url state isDraft reviewDecision updatedAt author { login } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
 const ISSUE_FIELDS = "number url state updatedAt author { login }";
 const SNAPSHOT_BATCH = 40;
-const WORKFLOW_PULL_FIELDS = "id number title url body createdAt updatedAt state merged isDraft additions deletions changedFiles reviewDecision author { login } labels(first: 40) { nodes { name } } reactionGroups { content viewerHasReacted } closingIssuesReferences(first: 5) { nodes { number title url labels(first: 30) { nodes { name } } } } reviewRequests(first: 15) { nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
+const WORKFLOW_PULL_FIELDS = "number title url createdAt updatedAt state merged isDraft additions deletions changedFiles reviewDecision author { login } labels(first: 40) { nodes { name } } reviewRequests(first: 15) { nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
 const WORKFLOW_ISSUE_FIELDS = "number title url createdAt updatedAt author { login } labels(first: 30) { nodes { name } } assignees(first: 5) { nodes { login } } comments { totalCount }";
 const WORKFLOW_SEARCH_LIMIT = 50;
 /** Heavy PR selections make 50-node searches time out on GitHub's side (HTTP 502 / "Something went wrong"); page smaller and retry smaller. */
@@ -824,58 +812,8 @@ export function createGitHubClient(runtime: GitHubRuntime = defaultRuntime): Git
     return `/repos/${ref.owner}/${ref.repo}/issues/${ref.number}`;
   }
 
-  async function addReaction(ref: PullRequestRef, content: "+1"): Promise<void> {
-    await ghApiPost(ref, `${issuePath(ref)}/reactions`, { content }, "add reaction");
-  }
-
   async function addLabels(ref: PullRequestRef, labels: string[]): Promise<void> {
     await ghApiPost(ref, `${issuePath(ref)}/labels`, { labels }, "add labels");
-  }
-
-  async function closeIssue(ref: PullRequestRef): Promise<void> {
-    await ghApiPatch(ref, issuePath(ref), { state: "closed" }, "close issue");
-  }
-
-  /** One GraphQL read plus one permission read; never writes. Bodies are trimmed so prompts stay bounded. */
-  async function fetchPreReviewEvidence(ref: PullRequestRef): Promise<PytorchPreReviewEvidence> {
-    type CommentNode = { author?: { login?: string } | null; createdAt?: string; submittedAt?: string; body?: string; state?: string };
-    type IssueNode = { number?: number; title?: string; state?: string; body?: string; labels?: { nodes?: Array<{ name?: string }> }; comments?: { nodes?: CommentNode[] } };
-    type EvidencePr = { title?: string; url?: string; body?: string; createdAt?: string; updatedAt?: string; additions?: number; deletions?: number; changedFiles?: number; author?: { login?: string } | null; labels?: { nodes?: Array<{ name?: string }> }; reviews?: { nodes?: CommentNode[] }; comments?: { nodes?: CommentNode[] }; closingIssuesReferences?: { nodes?: IssueNode[] } };
-    const query = `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { title url body createdAt updatedAt additions deletions changedFiles author { login } labels(first: 40) { nodes { name } } reviews(last: 15) { nodes { author { login } state submittedAt body } } comments(last: 20) { nodes { author { login } createdAt body } } closingIssuesReferences(first: 3) { nodes { number title state body labels(first: 20) { nodes { name } } comments(last: 6) { nodes { author { login } createdAt body } } } } } } }`;
-    const data = await ghGraphql<{ repository?: { pullRequest?: EvidencePr | null } }>(query, { owner: ref.owner, repo: ref.repo, number: ref.number }, "pre-review evidence", { allowPartial: true, retryOnServerError: true });
-    const pr = data.repository?.pullRequest;
-    if (pr == null) throw new Error(`GitHub pull request ${ref.owner}/${ref.repo}#${ref.number} was not found`);
-    const trim = (text: string | undefined, max: number) => {
-      const clean = (text ?? "").replace(/<!--[\s\S]*?-->/g, "").trim();
-      return clean.length > max ? `${clean.slice(0, max - 1)}\u2026` : clean;
-    };
-    const comment = (node: CommentNode, max: number): PytorchEvidenceComment => ({ author: node.author?.login ?? null, at: node.submittedAt ?? node.createdAt ?? "", body: trim(node.body, max), ...(node.state == null ? {} : { state: node.state }) });
-    const author = pr.author?.login ?? null;
-    // Diff text comes from the files API; no checkout is involved in pre-review. One page (100 files)
-    // on purpose: this is bounded prompt evidence for a triage verdict, not the review diff.
-    const files = await ghApi<PullFile[]>(`${apiBase(ref)}/files?per_page=100`);
-    let authorPermission: string | null = null;
-    if (author != null) {
-      authorPermission = await ghApi<{ permission?: string }>(`/repos/${ref.owner}/${ref.repo}/collaborators/${encodeURIComponent(author)}/permission`).then((result) => result.permission ?? null).catch(() => null);
-    }
-    return {
-      number: ref.number,
-      title: pr.title ?? "(untitled)",
-      url: pr.url ?? "",
-      author,
-      authorPermission,
-      body: trim(pr.body, 6000),
-      labels: labelNames(pr),
-      createdAt: pr.createdAt ?? "",
-      updatedAt: pr.updatedAt ?? "",
-      additions: pr.additions ?? 0,
-      deletions: pr.deletions ?? 0,
-      changedFiles: pr.changedFiles ?? 0,
-      files: files.map((file) => ({ path: file.filename, additions: file.additions, deletions: file.deletions, ...(file.patch == null ? {} : { patch: file.patch }) })),
-      reviews: (pr.reviews?.nodes ?? []).map((node) => comment(node, 700)),
-      comments: (pr.comments?.nodes ?? []).map((node) => comment(node, 700)),
-      linkedIssues: (pr.closingIssuesReferences?.nodes ?? []).flatMap((issue) => typeof issue.number === "number" ? [{ number: issue.number, title: issue.title ?? "", state: issue.state ?? "", labels: labelNames(issue), body: trim(issue.body, 2500), comments: (issue.comments?.nodes ?? []).map((node) => comment(node, 600)) }] : []),
-    };
   }
 
   /** The viewer's submitted PR reviews from any client; GitHub caps the window at one year. */
@@ -961,12 +899,7 @@ export function createGitHubClient(runtime: GitHubRuntime = defaultRuntime): Git
     return (await ghApi<{ body?: string | null }>(apiBase(ref))).body ?? null;
   }
 
-  async function convertPullRequestToDraft(ref: PullRequestRef): Promise<void> {
-    const { id } = await fetchWorkflowPullRequest(ref);
-    await ghGraphql(`mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { isDraft } } }`, { id }, "convert PR to draft");
-  }
-
-  return { fetchPullRequestReviewData, fetchDiscussion, compareCommits, fetchCommitChecks, fetchFileText, fetchPendingPullRequestReview, createPendingPullRequestReview, addPendingPullRequestReviewThread, submitPullRequestReview, replyToReviewComment, addIssueComment, editReviewComment, editIssueComment, editReviewSummary, setReviewThreadResolved, fetchViewerLogin, fetchNotifications, fetchSubjectSnapshots, fetchViewerPullRequests, fetchLatestActivity, markNotificationDone, unsubscribeNotification, searchWorkflowPullRequests, searchWorkflowIssues, fetchWorkflowPullRequest, listModuleLabels, addReaction, addLabels, closeIssue, convertPullRequestToDraft, fetchPreReviewEvidence, fetchViewerReviewContributions, fetchPullRequestStates, commitExists, fetchStackMembers, fetchPullRequestBody };
+  return { fetchPullRequestReviewData, fetchDiscussion, compareCommits, fetchCommitChecks, fetchFileText, fetchPendingPullRequestReview, createPendingPullRequestReview, addPendingPullRequestReviewThread, submitPullRequestReview, replyToReviewComment, addIssueComment, editReviewComment, editIssueComment, editReviewSummary, setReviewThreadResolved, fetchViewerLogin, fetchNotifications, fetchSubjectSnapshots, fetchViewerPullRequests, fetchLatestActivity, markNotificationDone, unsubscribeNotification, searchWorkflowPullRequests, searchWorkflowIssues, fetchWorkflowPullRequest, listModuleLabels, addLabels, fetchViewerReviewContributions, fetchPullRequestStates, commitExists, fetchStackMembers, fetchPullRequestBody };
 }
 
 const defaultClient = createGitHubClient();

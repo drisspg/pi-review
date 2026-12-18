@@ -6,7 +6,7 @@ import type { ReviewMemoryRecord, StoredPullRequest } from "./types.js";
  *
  * Measured data is an append-only JSONL ledger of (a) client heartbeats that only count time
  * while the tab is visible, focused, and recently interacted with, and (b) workflow actions the
- * server performed (pre-review decisions, triage labels, send-backs). Reviews merge Pi Review's
+ * server performed (triage labels). Reviews merge Pi Review's
  * own history (reviewMemory) with the viewer's GitHub review contributions, synced daily and
  * backfilled up to a year, so reviews submitted directly on GitHub count too. A "review" is one
  * PR on one local day with its strongest verdict, because GitHub records every thread reply as a
@@ -19,7 +19,7 @@ import type { ReviewMemoryRecord, StoredPullRequest } from "./types.js";
  * counting, or in two PRs' sessions at once, is not counted twice.
  */
 export type ActivitySurface = "review" | "home";
-export type ActivityAction = "pre-review:accept" | "pre-review:draft" | "pre-review:close" | "send-back" | `triage:${string}`;
+export type ActivityAction = `triage:${string}`;
 export type ActivityRange = "today" | "7d" | "30d" | "year" | "all";
 export type ReviewVerdict = "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
 
@@ -31,7 +31,7 @@ type TimeEvent = { kind: "time"; at: string; ms: number; surface: ActivitySurfac
 type ActionEvent = { kind: "action"; at: string; action: ActivityAction; prKey: string; title: string | null; url: string | null };
 type LedgerEvent = TimeEvent | ActionEvent;
 
-export type ActivityDay = { date: string; activeMs: number; estimatedMs: number; reviews: number; preReviews: number; triage: number };
+export type ActivityDay = { date: string; activeMs: number; estimatedMs: number; reviews: number; triage: number };
 /** Monday-start calendar week; `weekStart` is that Monday's local date. */
 export type ActivityWeek = Omit<ActivityDay, "date"> & { weekStart: string };
 export type ActivityPr = { prKey: string; title: string; url: string | null; ms: number; reviews: Array<ReviewVerdict | "ARCHIVED">; comments: number; actions: ActivityAction[]; lastAt: string };
@@ -52,9 +52,7 @@ export type ActivitySummary = {
     /** Where submitted reviews (PR-days) happened: through Pi Review, or only on GitHub. */
     reviewsVia: { piReview: number; githubOnly: number };
     reviewComments: number;
-    preReview: { accept: number; draft: number; close: number };
     triage: number;
-    sendBack: number;
     prsTouched: number;
     /** Mean measured time on PRs that received a submitted review in range; null until there is data. */
     avgMsPerReviewedPr: number | null;
@@ -117,11 +115,10 @@ export function weeksFromDays(days: ActivityDay[]): ActivityWeek[] {
   const weeks = new Map<string, ActivityWeek>();
   for (const day of days) {
     const weekStart = weekStartOf(day.date);
-    const week = weeks.get(weekStart) ?? { weekStart, activeMs: 0, estimatedMs: 0, reviews: 0, preReviews: 0, triage: 0 };
+    const week = weeks.get(weekStart) ?? { weekStart, activeMs: 0, estimatedMs: 0, reviews: 0, triage: 0 };
     week.activeMs += day.activeMs;
     week.estimatedMs += day.estimatedMs;
     week.reviews += day.reviews;
-    week.preReviews += day.preReviews;
     week.triage += day.triage;
     weeks.set(weekStart, week);
   }
@@ -142,16 +139,15 @@ export function renderActivityReport(summary: ActivitySummary): string {
   const months = new Map<string, ActivityWeek>();
   for (const day of summary.days) {
     const key = day.date.slice(0, 7);
-    const month = months.get(key) ?? { weekStart: key, activeMs: 0, estimatedMs: 0, reviews: 0, preReviews: 0, triage: 0 };
+    const month = months.get(key) ?? { weekStart: key, activeMs: 0, estimatedMs: 0, reviews: 0, triage: 0 };
     month.activeMs += day.activeMs;
     month.estimatedMs += day.estimatedMs;
     month.reviews += day.reviews;
-    month.preReviews += day.preReviews;
     month.triage += day.triage;
     months.set(key, month);
   }
-  const row = (label: string, entry: Omit<ActivityWeek, "weekStart">) => `| ${label} | ${entry.reviews} | ${entry.preReviews} | ${entry.triage} | ${hours(entry.activeMs)} | ${entry.estimatedMs > 0 ? `~${hours(entry.estimatedMs)}` : "—"} |`;
-  const header = "| Period | Reviews | Pre-reviews | Triaged | Focused (measured) | Estimated |\n|---|---:|---:|---:|---:|---:|";
+  const row = (label: string, entry: Omit<ActivityWeek, "weekStart">) => `| ${label} | ${entry.reviews} | ${entry.triage} | ${hours(entry.activeMs)} | ${entry.estimatedMs > 0 ? `~${hours(entry.estimatedMs)}` : "—"} |`;
+  const header = "| Period | Reviews | Triaged | Focused (measured) | Estimated |\n|---|---:|---:|---:|---:|";
   const topPrs = [...summary.prs].filter((pr) => pr.ms > 0).sort((a, b) => b.ms - a.ms).slice(0, 15);
   return `# Review activity ${summary.generatedAt.slice(0, 4)}
 
@@ -160,7 +156,6 @@ _Generated ${summary.generatedAt.slice(0, 16).replace("T", " ")} UTC by Pi Revie
 ## Year to date
 - **Reviews:** ${verdictCount(totals)} (${totals.reviews.APPROVE} approved · ${totals.reviews.REQUEST_CHANGES} changes requested · ${totals.reviews.COMMENT} commented) — ${totals.reviewsVia.piReview} through Pi Review, ${totals.reviewsVia.githubOnly} directly on GitHub
 - **Review comments drafted in Pi Review:** ${totals.reviewComments}
-- **Pre-review decisions:** ${totals.preReview.accept + totals.preReview.draft + totals.preReview.close} (${totals.preReview.accept} accepted · ${totals.preReview.draft} to draft · ${totals.preReview.close} closed)
 - **Issues triaged:** ${totals.triage}
 - **Focused time in Pi Review:** ${hours(totals.activeMs)} measured${totals.estimatedMs > 0 ? ` + ~${hours(totals.estimatedMs)} estimated before precise tracking` : ""}
 - **PRs touched:** ${totals.prsTouched}${totals.avgMsPerReviewedPr == null ? "" : ` · ${Math.round(totals.avgMsPerReviewedPr / 60_000)} min focused per reviewed PR`}
@@ -238,7 +233,9 @@ const PR_KEY = /^github\.com\/[\w.-]+\/[\w.-]+#\d+$/;
 const ESTIMATE_GAP_MS = 10 * 60 * 1000;
 const ESTIMATE_SESSION_CREDIT_MS = 3 * 60 * 1000;
 /** Usage-log events that mean a person was actively doing something (polling and agent traffic excluded). */
-const INTERACTIVE_SERVER_EVENTS = new Set(["/api/pr/open", "/api/draft-review/save", "/api/file/viewed", "/api/ask", "/api/ask/stream", "/api/pi/prompt", "/api/review/submit", "/api/review/archive", "/api/comment/reply", "/api/comment/resolve", "/api/comment/edit", "/api/inbox/done", "/api/inbox/mute", "/api/guide-review/progress", "/api/focus-scan/progress", "/api/pytorch/pre-review/accept", "/api/pytorch/pre-review/decline", "/api/pytorch/issue/triage", "/api/pytorch/pr/send-back"]);
+const INTERACTIVE_SERVER_EVENTS = new Set(["/api/pr/open", "/api/draft-review/save", "/api/file/viewed", "/api/ask", "/api/ask/stream", "/api/pi/prompt", "/api/review/submit", "/api/review/archive", "/api/comment/reply", "/api/comment/resolve", "/api/comment/edit", "/api/inbox/done", "/api/inbox/mute", "/api/guide-review/progress", "/api/focus-scan/progress", "/api/pytorch/issue/triage",
+  // Retired routes still in older usage logs; kept so past time estimates do not change.
+  "/api/pytorch/pre-review/accept", "/api/pytorch/pre-review/decline", "/api/pytorch/pr/send-back"]);
 
 function localDay(iso: string): string {
   const date = new Date(iso);
@@ -343,7 +340,7 @@ export function createActivityApi(deps: ActivityApiDeps): ActivityApi {
         const date = dayOf(at);
         let entry = days.get(date);
         if (entry == null) {
-          entry = { date, activeMs: 0, estimatedMs: 0, reviews: 0, preReviews: 0, triage: 0 };
+          entry = { date, activeMs: 0, estimatedMs: 0, reviews: 0, triage: 0 };
           days.set(date, entry);
         }
         return entry;
@@ -359,7 +356,7 @@ export function createActivityApi(deps: ActivityApiDeps): ActivityApi {
         if (at > entry.lastAt) entry.lastAt = at;
         return entry;
       };
-      const totals: ActivitySummary["totals"] = { activeMs: 0, reviewMs: 0, homeMs: 0, piSessionMs: 0, estimatedMs: 0, reviews: { APPROVE: 0, REQUEST_CHANGES: 0, COMMENT: 0, ARCHIVED: 0 }, reviewsVia: { piReview: 0, githubOnly: 0 }, reviewComments: 0, preReview: { accept: 0, draft: 0, close: 0 }, triage: 0, sendBack: 0, prsTouched: 0, avgMsPerReviewedPr: null };
+      const totals: ActivitySummary["totals"] = { activeMs: 0, reviewMs: 0, homeMs: 0, piSessionMs: 0, estimatedMs: 0, reviews: { APPROVE: 0, REQUEST_CHANGES: 0, COMMENT: 0, ARCHIVED: 0 }, reviewsVia: { piReview: 0, githubOnly: 0 }, reviewComments: 0, triage: 0, prsTouched: 0, avgMsPerReviewedPr: null };
 
       for (const event of ledger) {
         if (event.kind !== "time" || !inRange(event.at)) continue;
@@ -400,15 +397,11 @@ export function createActivityApi(deps: ActivityApiDeps): ActivityApi {
       }
 
       for (const event of ledger) {
-        if (!inRange(event.at) || event.kind === "time") continue;
+        // Older ledgers also hold retired pre-review and send-back actions; only triage counts.
+        if (!inRange(event.at) || event.kind === "time" || !event.action.startsWith("triage:")) continue;
         pr(event.prKey, event.at, event.title, event.url).actions.push(event.action);
-        if (event.action.startsWith("pre-review:")) {
-          totals.preReview[event.action.slice("pre-review:".length) as "accept" | "draft" | "close"] += 1;
-          day(event.at).preReviews += 1;
-        } else if (event.action.startsWith("triage:")) {
-          totals.triage += 1;
-          day(event.at).triage += 1;
-        } else if (event.action === "send-back") totals.sendBack += 1;
+        totals.triage += 1;
+        day(event.at).triage += 1;
       }
 
       // Merge Pi Review submissions and GitHub contributions into PR-days with the strongest verdict.

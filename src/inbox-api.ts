@@ -284,7 +284,7 @@ function emptySnapshot(now: string): InboxSnapshot {
 
 /**
  * pytorch/pytorch runs a label-driven review workflow: review requests there are owned by the
- * Pre-review/Review queues (whose searches decide whether it is actually the viewer's turn), and
+ * Review queue (whose search decides whether it is actually the viewer's turn), and
  * its issues get a dedicated section. Mentions, assignments and activity on PRs stay in the
  * general tiers like any other repo.
  */

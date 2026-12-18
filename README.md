@@ -21,11 +21,10 @@ Everything runs on your machine through your own `gh` login and Pi launcher.
   (what needs you first, what is interesting, what can wait). It reads the ranked inbox and reaches GitHub only
   through a read-only, budgeted reader (no shell); its one write is marking notifications done, which it is told
   to do only when you ask. It has no tool that comments, labels or reviews.
-- PyTorch queues: pre-review, review, and issue triage per the
+- PyTorch queues: review and issue triage per the
   [maintainer guide](https://github.com/pytorch/pytorch/blob/main/docs/source/community/maintainer_guide.md).
-  A background agent suggests accept/draft/close for each owed pre-review; you can chat with it
-  inline. Nothing is posted until you click.
-- Review activity: focused time, reviews (synced from GitHub), and pre-review decisions, with a
+  Nothing is posted until you click.
+- Review activity: focused time, reviews (synced from GitHub), and issues triaged, with a
   weekly trend and a year-to-date Markdown report.
 - Local checkouts, with **Prune landed…** to delete checkouts whose PRs merged or landed.
 
@@ -75,7 +74,6 @@ Useful environment variables:
 | `PI_REVIEW_STATE_PATH` | Use a separate state file (and cache/ledger next to it), e.g. for a dev instance |
 | `PI_REVIEW_CACHE_DIR` | Checkout cache location |
 | `PI_REVIEW_DISABLE_AUTO_REVIEWS=1` | No automatic Pi runs (required for tests and probes) |
-| `PI_REVIEW_PRE_REVIEW_ASSESSOR=0` | Turn off the background pre-review agent |
 | `PI_REVIEW_ACTIVITY_SYNC=0` / `=1` | Disable / force the daily GitHub review sync |
 
 ## Where data lives

@@ -18,7 +18,6 @@ import type { PiApi } from "./pi-api.js";
 import type { PiTerminalApi } from "./pi-terminal-api.js";
 import type { PiTerminalDraftApi } from "./pi-terminal-draft-api.js";
 import type { PrApi } from "./pr-api.js";
-import type { PreReviewChat } from "./pre-review-chat.js";
 import type { PytorchWorkflowApi } from "./pytorch-workflow-api.js";
 import type { ReviewArchiveApi } from "./review-archive-api.js";
 import type { ReviewMemoryApi } from "./review-memory-api.js";
@@ -58,7 +57,6 @@ export type ServerRouteDeps = {
   piTerminalDraftApi: PiTerminalDraftApi;
   prApi: PrApi;
   pytorchWorkflowApi: PytorchWorkflowApi;
-  preReviewChat: PreReviewChat;
   reviewArchiveApi: ReviewArchiveApi;
   reviewMemoryApi: ReviewMemoryApi;
   reviewPromptApi: ReviewPromptApi;
@@ -123,20 +121,12 @@ export function createServerRoute(deps: ServerRouteDeps): ServerRoute {
     "/api/pr/interdiff": (payload) => deps.prApi.interdiff(payload),
     "/api/pytorch/modules": (payload) => deps.pytorchWorkflowApi.setModules(payload),
     "/api/pytorch/pr-status": (payload) => deps.pytorchWorkflowApi.prStatus(payload),
-    "/api/pytorch/pre-review/accept": (payload) => deps.pytorchWorkflowApi.acceptPreReview(payload),
-    "/api/pytorch/pre-review/decline": (payload) => deps.pytorchWorkflowApi.declinePreReview(payload),
-    "/api/pytorch/pre-review/assessment": (payload) => deps.pytorchWorkflowApi.saveAssessment(payload),
-    "/api/pytorch/pre-review/assess": (payload) => deps.pytorchWorkflowApi.requestAssessment(payload),
     "/api/pytorch/queue/hide": (payload) => deps.pytorchWorkflowApi.hidePr(payload),
     "/api/pr/checkout/prune/preview": () => deps.checkoutPruneApi.preview(),
     "/api/pr/checkout/prune": (payload) => deps.checkoutPruneApi.prune(payload),
     "/api/pr/discussion": (payload) => deps.discussionApi.read(payload),
     "/api/pr/stack": (payload) => deps.stackApi.stack(payload),
-    "/api/pytorch/chat": (payload) => deps.preReviewChat.ask(payload),
-    "/api/pytorch/chat/thread": (payload) => deps.preReviewChat.thread(payload),
-    "/api/pytorch/chat/clear": (payload) => deps.preReviewChat.clear(payload),
     "/api/pytorch/issue/triage": (payload) => deps.pytorchWorkflowApi.triageIssue(payload),
-    "/api/pytorch/pr/send-back": (payload) => deps.pytorchWorkflowApi.sendBackToInProgress(payload),
     "/api/review/archive/history": (payload) => deps.reviewArchiveApi.history(payload),
     "/api/review/archive": (payload) => deps.reviewArchiveApi.archive(payload),
     "/api/usage": async (payload) => deps.usageApi.recordClientEvents(payload),
