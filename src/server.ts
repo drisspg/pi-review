@@ -35,6 +35,7 @@ import { createPiTerminalManager, defaultTerminalSessionRoot, terminalSessionsDi
 import { createPiSessionActivity, piSessionDirName } from "./pi-session-activity.js";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { attachPiTerminalWebSocketServer } from "./pi-terminal-websocket.js";
+import { parsePassTerminalSession } from "./analysis-types.js";
 import { abortPiPrompt, askPi, disposePiSession, disposePiSessions, piActivity, piDiagnostics, piSessionCwd, passSessionFile, piSessionId, piSessionReviewContext, piRunModel, piTranscript, prewarmPiSession, registerPiSessionContext, setPiModel } from "./pi-session.js";
 import { createPrApi, defaultPrApiDeps } from "./pr-api.js";
 import { createReviewArchiveApi, defaultReviewArchiveApiDeps } from "./review-archive-api.js";
@@ -110,6 +111,7 @@ const piTerminalManager = createPiTerminalManager({
   profileFor: (key) => key === INBOX_AGENT_KEY ? { cwd: inboxAgentCwd, extensionPath: existsSync(compiledInboxExtension) ? compiledInboxExtension : sourceInboxExtension, systemPrompt: inboxAgentSystemPrompt(), args: ["--tools", INBOX_AGENT_TOOLS.join(","), "--no-mcp"] } : undefined,
   headShaForPr: (key) => piSessionReviewContext(key)?.headSha ?? null,
   forkSourceFor: passSessionFile,
+  keepsSessionModel: (_key, session) => parsePassTerminalSession(session) != null,
   extensionPath: existsSync(compiledTerminalExtension) ? compiledTerminalExtension : sourceTerminalExtension,
   logger,
 });

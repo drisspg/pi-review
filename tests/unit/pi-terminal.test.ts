@@ -652,32 +652,40 @@ test("a terminal with a fork source starts as a fork of it, then continues its o
   const sessionRoot = await mkdtemp(join(tmpdir(), "pi-review-terminal-fork-"));
   t.after(() => rm(sessionRoot, { recursive: true, force: true }));
   const spawns: string[][] = [];
-  const manager = createPiTerminalManager({
+  const deps: Parameters<typeof createPiTerminalManager>[0] = {
     cwdForPr: () => "/tmp",
     forkSourceFor: (_key, session) => {
       if (session === "pass-gone") throw new Error("This review pass's saved session is no longer available.");
       return session === "pass-main-review-pass-2" ? "/saved/pass-2.jsonl" : null;
     },
+    keepsSessionModel: (_key, session) => session.startsWith("pass-"),
     sessionRoot,
     spawn: (_command, args) => { spawns.push(args); return new FakeProcess() as never; },
-  });
+  };
+  const manager = createPiTerminalManager(deps);
   const prKey = "github.com/org/repo#1";
   await manager.attach(new FakePeer(), { prKey, session: "pass-main-review-pass-2" });
   await manager.attach(new FakePeer(), { prKey, session: "main" });
   assert.deepEqual(spawns[0].slice(2, 4), ["--fork", "/saved/pass-2.jsonl"], "an empty pass session forks the pass's saved session");
   assert.equal(spawns[0].includes("--continue"), false);
   assert.equal(spawns[1][2], "--continue", "other sessions are unaffected");
-  await manager.deleteSession({ prKey, session: "pass-main-review-pass-2" }).catch(() => undefined);
-  // Once the fork exists in the terminal's own directory, reopening continues it instead of forking again.
+  assert.equal(spawns[0].includes("--model"), false, "a fork keeps the model its session recorded");
+  assert.equal(spawns[1].includes("--model"), true, "other sessions pin Pi Review's model");
+  // Once the fork exists in the terminal's own directory, a later process (e.g. after a server restart)
+  // continues it instead of forking again.
+  await manager.dispose();
   const forkDir = spawns[0][1];
   await writeFile(join(forkDir, "2026-01-01T00-00-00-000Z_fork.jsonl"), "{}\n");
-  await manager.attach(new FakePeer(), { prKey, session: "pass-main-review-pass-2" });
+  const restarted = createPiTerminalManager({ ...deps, spawn: (_command, args) => { spawns.push(args); return new FakeProcess() as never; } });
+  await restarted.attach(new FakePeer(), { prKey, session: "pass-main-review-pass-2" });
+  assert.equal(spawns.length, 3, "the reopen spawned its own process");
   assert.equal(spawns.at(-1)![2], "--continue");
+  assert.equal(spawns.at(-1)!.includes("--model"), false, "reopening the fork still keeps its own model");
   // A fork whose source is gone is refused, not opened as a blank conversation.
   const refused = new FakePeer();
   const before = spawns.length;
-  await manager.attach(refused, { prKey, session: "pass-gone" });
+  await restarted.attach(refused, { prKey, session: "pass-gone" });
   assert.equal(spawns.length, before);
   assert.match(JSON.stringify(refused.messages), /no longer available/);
-  await manager.dispose();
+  await restarted.dispose();
 });

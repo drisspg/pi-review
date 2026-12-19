@@ -168,6 +168,8 @@ export type PiTerminalManagerDeps = {
    * the source is never written. Throwing refuses the session.
    */
   forkSourceFor?: (prKey: string, session: string) => string | null;
+  /** Sessions that keep the model and thinking level recorded in their session (forks of a pass). */
+  keepsSessionModel?: (prKey: string, session: string) => boolean;
   logger?: {
     error: (scope: string, message: string, data?: Record<string, unknown>) => void;
     info: (scope: string, message: string, data?: Record<string, unknown>) => void;
@@ -366,15 +368,18 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
     if (request.target == null) delete env.PI_REVIEW_TARGET;
     delete env.PI_SESSION_FILE;
     delete env.PI_SESSION_ID;
-    // --approve: opening a PR's terminal is the reviewer's trust decision, so the checkout's
-    // project-local .pi resources load without Pi stopping at its trust prompt (or warning).
     // Fork only into an empty terminal session; afterwards the terminal continues its own fork.
     const started = (await readdir(sessionDir)).some(name => name.endsWith(".jsonl"));
     const forkSource = started ? null : deps.forkSourceFor?.(request.prKey, request.session) ?? null;
     const resume = forkSource != null ? ["--fork", forkSource] : ["--continue"];
-    const args = ["--session-dir", sessionDir, ...resume, "--name", `Pi Review · ${request.session}`, "--approve", ...piModelArgs(cwd)];
+    // A forked conversation keeps the model and thinking level its session recorded (e.g. the pass's
+    // own model); every other terminal pins Pi Review's configured ones.
+    const ownModel = deps.keepsSessionModel?.(request.prKey, request.session) === true;
+    // --approve: opening a PR's terminal is the reviewer's trust decision, so the checkout's
+    // project-local .pi resources load without Pi stopping at its trust prompt (or warning).
+    const args = ["--session-dir", sessionDir, ...resume, "--name", `Pi Review · ${request.session}`, "--approve", ...(ownModel ? [] : piModelArgs(cwd))];
     const thinkingLevel = readPiReviewLocalConfig().thinkingLevel;
-    if (thinkingLevel) args.push("--thinking", thinkingLevel);
+    if (thinkingLevel && !ownModel) args.push("--thinking", thinkingLevel);
     const extensionPath = profile ? profile.extensionPath : deps.extensionPath;
     if (extensionPath != null) args.push("--extension", extensionPath);
     if (profile?.args) args.push(...profile.args);
