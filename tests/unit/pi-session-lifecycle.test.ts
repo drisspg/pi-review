@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PiAgentProcess, PiAgentStartupError } from "../../src/pi-agent-process.js";
 
-import { abortPiPrompt, askPi, disposePiSession, disposePiSessions, piActivity, piFinalAssistantAnswer, piTranscriptSteps, piSessionCwd, prewarmPiSession, registerPiSessionContext } from "../../src/pi-session.js";
+import { passTerminalSession } from "../../src/analysis-types.js";
+import { abortPiPrompt, askPi, passSessionFile, disposePiSession, disposePiSessions, piActivity, piFinalAssistantAnswer, piTranscriptSteps, piSessionCwd, prewarmPiSession, registerPiSessionContext } from "../../src/pi-session.js";
 
 const key = "github.com/org/repo#123";
 
@@ -215,4 +216,25 @@ test("PR work requires registration, failed creation is evicted, global memory d
     else process.env.PI_REVIEW_STATE_PATH = previousStatePath;
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("a pass terminal resolves exactly its pass's saved session file, and refuses one that is gone", async (t) => {
+  const root = await mkdtemp(resolve(tmpdir(), "pi-review-pass-file-"));
+  const previous = process.env.PI_REVIEW_STATE_PATH;
+  process.env.PI_REVIEW_STATE_PATH = resolve(root, "state.json");
+  t.after(async () => {
+    if (previous == null) delete process.env.PI_REVIEW_STATE_PATH; else process.env.PI_REVIEW_STATE_PATH = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  const prKey = "github.com/org/repo#7";
+  const dir = resolve(`${process.env.PI_REVIEW_STATE_PATH}.data`, "pi-sessions", "github.com-org-repo-7--main-review-pass-2");
+  await mkdir(dir, { recursive: true });
+  const older = "01a28695-ef3e-71ff-963a-cd6fdd2c434f";
+  const newer = "01a28c2f-21a2-7448-b4d2-cfea2361df24";
+  await writeFile(resolve(dir, `2026-12-18T00-00-00-000Z_${older}.jsonl`), "{}\n");
+  await writeFile(resolve(dir, `2026-12-19T00-00-00-000Z_${newer}.jsonl`), "{}\n");
+  assert.equal(passSessionFile(prKey, passTerminalSession("main-review-pass-2", older)), resolve(dir, `2026-12-18T00-00-00-000Z_${older}.jsonl`), "the named run's session, not the newest");
+  assert.equal(passSessionFile(prKey, "main"), null, "not a pass session");
+  assert.throws(() => passSessionFile(prKey, passTerminalSession("main-review-pass-2", "01a2deadbeef")), /no longer available/);
+  assert.throws(() => passSessionFile(prKey, passTerminalSession("focus-review", older)), /no longer available/);
 });

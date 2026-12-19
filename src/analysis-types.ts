@@ -18,10 +18,26 @@ export function reviewPassPurpose(kind: "main-review" | "focus-review", index: n
   return index === 1 ? kind : `${kind}-pass-${index}`;
 }
 
+const PASS_PURPOSE = /^(main-review|focus-review)(?:-pass-(\d+))?$/;
+
 /** Split an extra discovery pass purpose into its kind and 1-based index; any other purpose is pass 1 of itself. */
 export function parseReviewPassPurpose(purpose: string): { base: string; index: number } {
-  const match = /^(main-review|focus-review)-pass-(\d+)$/.exec(purpose);
-  return match ? { base: match[1], index: Number(match[2]) } : { base: purpose, index: 1 };
+  const match = PASS_PURPOSE.exec(purpose);
+  return match?.[2] ? { base: match[1], index: Number(match[2]) } : { base: purpose, index: 1 };
+}
+
+/**
+ * Terminal session that opens one run's discovery pass in Pi, as a fork of exactly that pass's Pi
+ * session (`pass-<purpose>--<session id>`). Each review run starts fresh sessions, so a re-run gets new
+ * names and never reopens an older run's fork.
+ */
+export function passTerminalSession(purpose: string, sessionId: string): string {
+  return `pass-${purpose}--${sessionId}`;
+}
+
+export function parsePassTerminalSession(session: string): { purpose: string; sessionId: string } | null {
+  const match = /^pass-(.+?)--([0-9a-f][0-9a-f-]{7,63})$/.exec(session);
+  return match && PASS_PURPOSE.test(match[1]) ? { purpose: match[1], sessionId: match[2] } : null;
 }
 
 export type AnalysisProvenance = {
@@ -44,6 +60,8 @@ export type ReviewPassProgress = {
   index: number;
   /** Session purpose; live only, for activity lookup. */
   purpose?: string;
+  /** A finished pass's Pi terminal session (`passTerminalSession`), kept in saved provenance. */
+  terminal?: string;
   model?: string;
   status: ReviewPassStatus;
   startedAt: string;

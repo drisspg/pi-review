@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Code, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
-import { ANALYSIS_KINDS, ANALYSIS_STOPPED, ANALYSIS_VERSION, EXPLAIN_VERSION, OVERVIEW_VERSION, REVIEW_PAIR_VERSION, reviewPassPurpose, sameReviewPair, savedReviewProgress, type AnalysisKind, type AnalysisProvenance, type AnalysisResult, type AnalysisRun, type ReviewPassProgress, type ReviewProgress, type ReviewStage } from "./analysis-types.js";
+import { ANALYSIS_KINDS, ANALYSIS_STOPPED, ANALYSIS_VERSION, EXPLAIN_VERSION, OVERVIEW_VERSION, REVIEW_PAIR_VERSION, passTerminalSession, reviewPassPurpose, sameReviewPair, savedReviewProgress, type AnalysisKind, type AnalysisProvenance, type AnalysisResult, type AnalysisRun, type ReviewPassProgress, type ReviewProgress, type ReviewStage } from "./analysis-types.js";
 import { focusAreaLocation, focusReviewIsInconclusive, parseFocusAreas, publishedFocusSection, splitFocusFinding, type FocusArea } from "./focus.js";
 import { parseGuideChapters } from "./guide.js";
 import { extractOverviewHtml } from "./overview-html.js";
@@ -33,6 +33,8 @@ export type AnalysisApiDeps = Pick<SavedAnalysisApiDeps, "saveGuideReview" | "sa
   reviewFanout?: () => { general: number; focus: number; deadlineMs?: number } | undefined;
   /** Stop a session's pending prompts; used for discovery passes past the deadline and for `stop`. */
   abortPi?: (prKey: string, purpose: string) => Promise<void>;
+  /** A purpose's existing Pi session id (never starts one), so a finished pass can be opened in Pi. */
+  sessionIdFor?: (prKey: string, purpose: string) => Promise<string | null>;
   /** The model a session purpose is configured to use, for reporting passes that never finished. */
   plannedModel?: (purpose: string) => string | undefined;
   /** How long aborted discovery passes get to settle before the review moves on (default 30s). */
@@ -452,10 +454,12 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
     }));
     const aborted = fanout.deadlineMs == null ? (await all, new Set<string>()) : await waitWithDeadline(main, context, passes, all, fanout.deadlineMs);
     assertCurrent(main, context);
-    // A finished pass reports the model its session actually selected.
+    // A finished pass reports the model its session actually selected, and the session it can be opened from.
     await Promise.all(passes.filter(pass => pass.answer != null).map(async pass => {
       pass.model = (await deps.modelForRun(main.prKey, pass.purpose).catch(() => undefined))?.model ?? pass.model;
       if (pass.model) pass.progress.model = pass.model;
+      const sessionId = await deps.sessionIdFor?.(main.prKey, pass.purpose).catch(() => null);
+      if (sessionId) pass.progress.terminal = passTerminalSession(pass.purpose, sessionId);
     }));
     const outcome = (pass: typeof passes[number]) => pass.answer != null ? "complete" : aborted.has(pass.purpose) ? "timed out" : "failed";
     concluded = true;

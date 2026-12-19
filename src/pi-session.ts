@@ -1,8 +1,9 @@
 import type { AgentSessionEvent, RpcSessionState } from "@earendil-works/pi-coding-agent";
+import { readdirSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import { parseReviewPassPurpose } from "./analysis-types.js";
+import { parsePassTerminalSession, parseReviewPassPurpose } from "./analysis-types.js";
 import { createGpuWorkspaceTool } from "./gpu-workspace-tool.js";
 import { logger } from "./logger.js";
 import { reviewSessionRoot } from "./storage-paths.js";
@@ -120,6 +121,27 @@ function deleteEntriesWithPrefix<T>(map: Map<string, T>, prefix: string): void {
 
 function sessionDirForPr(prKey: string, purpose = "chat"): string {
   return resolve(reviewSessionRoot(), "pi-sessions", sessionKeyForPr(prKey, purpose));
+}
+
+/**
+ * The saved session file of the exact review pass a `passTerminalSession` name points at; null for
+ * any other terminal session. A pass session whose file is gone is refused rather than opened blank.
+ */
+export function passSessionFile(prKey: string, terminalSession: string): string | null {
+  const pass = parsePassTerminalSession(terminalSession);
+  if (pass == null) return null;
+  const dir = sessionDirForPr(prKey, pass.purpose);
+  let files: string[] = [];
+  try { files = readdirSync(dir); } catch { /* reported below */ }
+  // Pi names session files `<timestamp>_<session id>.jsonl`.
+  const file = files.find(name => name.endsWith(`_${pass.sessionId}.jsonl`));
+  if (file == null) throw new Error("This review pass's saved session is no longer available.");
+  return resolve(dir, file);
+}
+
+/** The Pi session id of a purpose's existing session; never starts one. */
+export async function piSessionId(prKey: string, purpose: string): Promise<string | null> {
+  return (await settledSession(sessions.get(sessionKeyForPr(prKey, purpose))))?.sessionId ?? null;
 }
 
 /** Only registered checkouts may host PR work; persisted directories may be stale. */

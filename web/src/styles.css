@@ -8143,3 +8143,8 @@ summary:has(.disclosure-chevron)::-webkit-details-marker {
 .jarvis-terminal .inline-pi:not(.pi-maximized) > .pi-native-terminal.compact {
   height: clamp(360px, 60vh, 640px);
 }
+
+/* A finished review pass opens as a Pi terminal: give it the modal's height. */
+.review-pass-terminal .pi-native-terminal.compact {
+  height: clamp(360px, 70vh, 900px);
+}

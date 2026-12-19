@@ -3264,6 +3264,38 @@ test("the emergency stop cancels a running review and says nothing was saved", a
   await expect(panel.getByRole("button", { name: /Full review|Refresh findings/ })).toBeEnabled();
 });
 
+test("review passes show live steps while the review runs, and open in a Pi terminal once it is over", async ({ page }) => {
+  const now = new Date().toISOString();
+  const progress = { stages: [{ stage: "discovery", startedAt: now }, { stage: "verify" }, { stage: "verdict" }], passes: [
+    { side: "General", index: 1, purpose: "main-review", model: "mock", status: "running", startedAt: now },
+    { side: "General", index: 2, purpose: "main-review-pass-2", terminal: "pass-main-review-pass-2--01a28695-ef3e", model: "mock", status: "complete", startedAt: now, finishedAt: now },
+  ] };
+  let over = false;
+  await page.route("**/api/analysis/start", (route) => {
+    const { prKey, headSha, kind } = route.request().postDataJSON();
+    return route.fulfill({ json: { run: { id: "passes", prKey, headSha, kind, status: "running", startedAt: now, progress } } });
+  });
+  await page.route("**/api/analysis/status", (route) => route.fulfill({ json: { run: { id: "passes", prKey: openedPr!.key, headSha: openedPr!.headSha, kind: "main-review", startedAt: now, progress, ...(over ? { status: "failed", error: "General pass 1 crashed." } : { status: "running" }) } } }));
+  await page.route("**/api/pi/transcript", (route) => route.fulfill({ json: { transcript: { steps: [{ kind: "tool", tool: "read", detail: "read: src/a.py" }] } } }));
+  await mockNativeTerminal(page);
+  await openSideTab(page, "Pi");
+  const panel = page.locator(".ai-review");
+  await panel.getByRole("button", { name: /Full review|Refresh findings/ }).click();
+  const modal = page.locator(".review-pass-transcript");
+  // A later stage may still continue a finished pass's session, so mid-review it shows steps, not a fork.
+  await panel.getByRole("button", { name: "General pass 2: mock, complete" }).click();
+  await expect(modal.getByText("› read: src/a.py")).toBeVisible();
+  await expect(modal).toContainText("opens in Pi once the review is over");
+  await expect(modal.locator(".pi-native-terminal")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  over = true;
+  await panel.locator(".review-pipeline-summary > summary").click();
+  await panel.getByRole("button", { name: "General pass 2: mock, complete" }).click();
+  await expect(modal.locator(".pi-native-terminal")).toBeVisible();
+  const url = new URL((await page.evaluate(() => (window as unknown as { __terminalUrls: string[] }).__terminalUrls)).at(-1)!);
+  expect([url.searchParams.get("prKey"), url.searchParams.get("session")]).toEqual([openedPr!.key, "pass-main-review-pass-2--01a28695-ef3e"]);
+});
+
 test("Jarvis on the start page opens an inbox Pi terminal on request and remembers it", async ({ page }) => {
   let deleted: unknown;
   await page.route("**/api/pi/terminal/delete", (route) => { deleted = route.request().postDataJSON(); return route.fulfill({ json: { ok: true } }); });

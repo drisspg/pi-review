@@ -35,7 +35,7 @@ import { createPiTerminalManager, defaultTerminalSessionRoot, terminalSessionsDi
 import { createPiSessionActivity, piSessionDirName } from "./pi-session-activity.js";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { attachPiTerminalWebSocketServer } from "./pi-terminal-websocket.js";
-import { abortPiPrompt, askPi, disposePiSession, disposePiSessions, piActivity, piDiagnostics, piSessionCwd, piSessionReviewContext, piRunModel, piTranscript, prewarmPiSession, registerPiSessionContext, setPiModel } from "./pi-session.js";
+import { abortPiPrompt, askPi, disposePiSession, disposePiSessions, piActivity, piDiagnostics, piSessionCwd, passSessionFile, piSessionId, piSessionReviewContext, piRunModel, piTranscript, prewarmPiSession, registerPiSessionContext, setPiModel } from "./pi-session.js";
 import { createPrApi, defaultPrApiDeps } from "./pr-api.js";
 import { createReviewArchiveApi, defaultReviewArchiveApiDeps } from "./review-archive-api.js";
 import { createReviewMemoryApi } from "./review-memory-api.js";
@@ -87,6 +87,7 @@ const analysisApi = createAnalysisApi({
   buildPrompt: reviewPromptApi.build,
   askPi: (prKey, prompt, purpose, freshConversation) => askPi(prKey, prompt, purpose, undefined, undefined, freshConversation),
   modelForRun: piRunModel,
+  sessionIdFor: piSessionId,
   distillReviews: () => reviewDistillEnabled(),
   reviewFanout: () => {
     const fanout = reviewFanoutFor();
@@ -108,6 +109,7 @@ const piTerminalManager = createPiTerminalManager({
   cwdForPr: piSessionCwd,
   profileFor: (key) => key === INBOX_AGENT_KEY ? { cwd: inboxAgentCwd, extensionPath: existsSync(compiledInboxExtension) ? compiledInboxExtension : sourceInboxExtension, systemPrompt: inboxAgentSystemPrompt(), args: ["--tools", INBOX_AGENT_TOOLS.join(","), "--no-mcp"] } : undefined,
   headShaForPr: (key) => piSessionReviewContext(key)?.headSha ?? null,
+  forkSourceFor: passSessionFile,
   extensionPath: existsSync(compiledTerminalExtension) ? compiledTerminalExtension : sourceTerminalExtension,
   logger,
 });

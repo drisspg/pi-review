@@ -13,6 +13,12 @@ test("only the reviewer's own turns count, and torn lines are skipped", () => {
   assert.deepEqual(userTurnTimes(jsonl), ["2026-12-08T10:00:00Z", "2026-12-08T10:05:00Z"]);
 });
 
+test("a forked session counts only turns after the fork, not the copied source's", () => {
+  const header = JSON.stringify({ type: "session", id: "f", timestamp: "2026-12-08T11:00:00Z", parentSession: "/sessions/pass.jsonl" });
+  const jsonl = [header, line("user", "2026-12-08T10:00:00Z"), line("assistant", "2026-12-08T10:30:00Z"), line("user", "2026-12-08T11:02:00Z")].join("\n");
+  assert.deepEqual(userTurnTimes(jsonl), ["2026-12-08T11:02:00Z"]);
+});
+
 test("Pi names a cwd's session directory by its path", () => {
   assert.equal(piSessionDirName("/Users/me/Library/Caches/pi-review/worktrees/github.com/o/r/pr-5"), "--Users-me-Library-Caches-pi-review-worktrees-github.com-o-r-pr-5--");
 });

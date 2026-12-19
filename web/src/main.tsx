@@ -147,6 +147,9 @@ function InlinePiTerminal({ session, context, target, title, actions, notice, ma
   </div>;
 }
 
+/** A finished review pass's conversation, opened in Pi (the terminal session forks the pass's saved session). */
+const renderPassTerminal = (session: string, title: string) => <div className="review-pass-terminal"><InlinePiTerminal session={session} context="" title={title} maximizable={false} /></div>;
+
 const JARVIS_OPEN_KEY = "pi-review-jarvis-open";
 const JARVIS_SESSION = "jarvis";
 /** Jarvis is not about a PR: its terminal key names the inbox profile, and it drafts no review comments. */
@@ -2841,9 +2844,9 @@ function AiReviewPanel({ prKey, prUrl, panelFocused, setPanelFocused, review, ai
         {aiReviewHistory.length > 1 && <details className="pi-history-compact"><summary><span className="disclosure-chevron" aria-hidden="true">›</span>Review history ({aiReviewHistory.length})</summary><div className="pi-history-picker"><Select aria-label="Review history" value={selectedAiReviewId} disabled={running} onChange={(event) => selectMain(aiReviewHistory.find((record) => record.id === event.target.value))}>{aiHistoryOptions}</Select>{viewingOlderAiReview && <Button variant="muted" className="pi-history-back" disabled={running} onClick={() => selectMain(aiReviewHistory[0])}>Latest</Button>}</div></details>}
       </div>
     </div>
-    {review.running && review.progress != null && <ReviewPipeline prKey={prKey} progress={review.progress} running stop={stopReview} />}
+    {review.running && review.progress != null && <ReviewPipeline prKey={prKey} renderTerminal={renderPassTerminal} progress={review.progress} running stop={stopReview} />}
     <div className="pi-review-findings">
-      {!review.running && (focusReview.error && review.progress ? <ReviewPipeline prKey={prKey} progress={review.progress} running={false} /> : selectedMain?.provenance?.progress && <ReviewPipeline prKey={prKey} progress={selectedMain.provenance.progress} running={false} />)}
+      {!review.running && (focusReview.error && review.progress ? <ReviewPipeline prKey={prKey} renderTerminal={renderPassTerminal} progress={review.progress} running={false} /> : selectedMain?.provenance?.progress && <ReviewPipeline prKey={prKey} renderTerminal={renderPassTerminal} progress={selectedMain.provenance.progress} running={false} />)}
       {historyOnly && <p className="muted">Copy Feedback omits AI results from other revisions or unmatched review pairs. Your own notes are still included.</p>}
       {focusReview.error === ANALYSIS_STOPPED && <Flash role="status"><strong>Review stopped.</strong> Its agents were stopped and nothing was saved.{(selectedMain || selectedFocus) && " Showing the previously selected results."}</Flash>}
       {focusReview.error && focusReview.error !== ANALYSIS_STOPPED && <Flash variant="warning" role="alert"><strong>Review analysis failed.</strong><p>{focusReview.error}</p>{(selectedMain || selectedFocus) && <p>Showing the previously selected results.</p>}{focusReview.rawAnswer && <details><summary>Raw response</summary><pre>{focusReview.rawAnswer}</pre></details>}</Flash>}

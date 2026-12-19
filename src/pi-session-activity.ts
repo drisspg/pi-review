@@ -16,14 +16,27 @@ export function piSessionDirName(cwd: string): string {
   return `--${cwd.replace(/^[/\\]+/, "").replace(/[/\\:]/g, "-")}--`;
 }
 
-/** Timestamps of the user's own messages in a Pi session JSONL file (torn lines are skipped). */
+/**
+ * Timestamps of the user's own messages in a Pi session JSONL file (torn lines are skipped). A forked
+ * session (header `parentSession`, e.g. a review pass opened in Pi) copies its source's entries with
+ * their original times; only messages from after the fork are the reviewer's.
+ */
 export function userTurnTimes(jsonl: string): string[] {
   const turns: string[] = [];
+  let forkedAt: string | null = null;
   for (const line of jsonl.split("\n")) {
+    if (forkedAt == null && line.includes('"parentSession"')) {
+      try {
+        const header = JSON.parse(line) as { type?: unknown; timestamp?: unknown; parentSession?: unknown };
+        if (header.type === "session" && typeof header.parentSession === "string" && typeof header.timestamp === "string") forkedAt = header.timestamp;
+      } catch {
+        // Not a header.
+      }
+    }
     if (!line.includes('"user"')) continue;
     try {
       const entry = JSON.parse(line) as { type?: unknown; timestamp?: unknown; message?: { role?: unknown } };
-      if (entry.type === "message" && entry.message?.role === "user" && typeof entry.timestamp === "string") turns.push(entry.timestamp);
+      if (entry.type === "message" && entry.message?.role === "user" && typeof entry.timestamp === "string" && (forkedAt == null || entry.timestamp >= forkedAt)) turns.push(entry.timestamp);
     } catch {
       // A torn final line from a live session must not hide its earlier turns.
     }

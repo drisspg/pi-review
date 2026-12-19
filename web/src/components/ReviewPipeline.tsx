@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import type { ReviewPassProgress, ReviewProgress } from "../../../src/analysis-types";
 import type { PiTranscriptStep } from "../../../src/pi-session";
@@ -20,16 +20,23 @@ function useNow(live: boolean): number {
   return live ? now : Date.now();
 }
 
+/** Renders a Pi terminal for a session name (the app's inline terminal); finished passes open in it. */
+export type RenderPassTerminal = (session: string, title: string) => ReactNode;
+
 /**
  * A paired review's pipeline: the stage stepper (discovery count and deadline), one chip per
- * discovery pass with its model, state, time and latest tool call, and each pass's transcript on
+ * discovery pass with its model, state, time and latest tool call, and each pass's conversation on
  * click. Live while running; afterwards a one-line summary that expands to the same view. `stop`,
  * while running, backs the emergency stop that cancels the review and aborts all of its agents.
  */
-export function ReviewPipeline({ prKey, progress, running, stop }: { prKey: string; progress: ReviewProgress; running: boolean; stop?: () => Promise<void> }) {
+export function ReviewPipeline({ prKey, progress, running, stop, renderTerminal }: { prKey: string; progress: ReviewProgress; running: boolean; stop?: () => Promise<void>; renderTerminal?: RenderPassTerminal }) {
   const now = useNow(running);
   const [open, setOpen] = useState<ReviewPassProgress | null>(null);
   const counts = discoveryCounts(progress);
+  // While the review runs, any pass's session may still be continued by a later stage, so chips show
+  // live steps; once it is over, a finished pass with a recorded session (also in saved reviews) opens in Pi.
+  const inPi = (pass: ReviewPassProgress) => !running && pass.terminal != null && renderTerminal != null;
+  const canOpen = (pass: ReviewPassProgress) => pass.purpose != null || inPi(pass);
   const remaining = running && progress.deadlineAt && progress.passes.some(pass => pass.status === "running") ? Date.parse(progress.deadlineAt) - now : undefined;
   const sides = (["General", "Focus"] as const).map(side => ({ side, passes: progress.passes.filter(pass => pass.side === side) })).filter(row => row.passes.length > 0);
   const view = <div className="review-pipeline" aria-label="Review progress">
@@ -51,7 +58,7 @@ export function ReviewPipeline({ prKey, progress, running, stop }: { prKey: stri
       <div className="review-pipeline-passes">{row.passes.map(pass => {
         const detail = pass.status === "running" ? pass.activity?.detail ?? pass.activity?.label : pass.status === "failed" ? pass.error : undefined;
         const label = `${row.side} pass ${pass.index}: ${passModel(pass)}, ${pass.status}`;
-        return <button type="button" key={pass.index} className={`review-pipeline-pass ${pass.status.replace(" ", "-")}`} title={`${label}${detail ? `\n${detail}` : ""}${pass.purpose ? "\nClick for its transcript" : ""}`} aria-label={label} disabled={!pass.purpose} onClick={() => setOpen(pass)}>
+        return <button type="button" key={pass.index} className={`review-pipeline-pass ${pass.status.replace(" ", "-")}`} title={`${label}${detail ? `\n${detail}` : ""}${canOpen(pass) ? `\nClick to open ${inPi(pass) ? "its conversation in Pi" : "its latest steps"}` : ""}`} aria-label={label} disabled={!canOpen(pass)} onClick={() => setOpen(pass)}>
           <span className="review-pipeline-mark" aria-hidden="true">{STATUS_MARK[pass.status]}</span>
           <span className="review-pipeline-model">{passModel(pass)}</span>
           <span className="review-pipeline-meta">{compactDuration(spanMs(pass.startedAt, pass.finishedAt, now))}</span>
@@ -59,7 +66,7 @@ export function ReviewPipeline({ prKey, progress, running, stop }: { prKey: stri
         </button>;
       })}</div>
     </div>)}</div>}
-    {open?.purpose && <PassTranscript prKey={prKey} pass={progress.passes.find(pass => pass.side === open.side && pass.index === open.index) ?? open} laterStage={laterStageInSession(progress, open.purpose)} close={() => setOpen(null)} />}
+    {open != null && canOpen(open) && <PassTranscript prKey={prKey} pass={progress.passes.find(pass => pass.side === open.side && pass.index === open.index) ?? open} laterStage={open.purpose ? laterStageInSession(progress, open.purpose) : undefined} renderTerminal={running ? undefined : renderTerminal} close={() => setOpen(null)} />}
   </div>;
   if (running) return view;
   return <details className="review-pipeline-summary">
@@ -84,12 +91,20 @@ function EmergencyStop({ agents, stop }: { agents: number; stop: () => Promise<v
   </div>;
 }
 
-function PassTranscript({ prKey, pass, laterStage, close }: { prKey: string; pass: ReviewPassProgress; laterStage: ReviewProgress["stages"][number] | undefined; close: () => void }) {
+/**
+ * A pass's conversation. A finished pass of a review that is over (`renderTerminal` is withheld while
+ * it runs) opens as an ordinary Pi terminal on a fork of exactly that session: scroll it, or keep asking
+ * the pass about its findings. Otherwise, and for failed or timed-out passes, its latest steps show.
+ */
+function PassTranscript({ prKey, pass, laterStage, renderTerminal, close }: { prKey: string; pass: ReviewPassProgress; laterStage: ReviewProgress["stages"][number] | undefined; renderTerminal?: RenderPassTerminal; close: () => void }) {
   const [steps, setSteps] = useState<PiTranscriptStep[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   // A session a later stage continued shows that stage's turn, which may still be running.
   const live = pass.status === "running" || (laterStage != null && !laterStage.finishedAt);
+  const title = `${pass.side} pass ${pass.index} · ${passModel(pass)}`;
+  const inPi = !live && renderTerminal != null && pass.terminal != null;
   useEffect(() => {
+    if (inPi || pass.purpose == null) return;
     let cancelled = false;
     const load = () => api<{ transcript: { steps: PiTranscriptStep[] } }>("/api/pi/transcript", { method: "POST", body: JSON.stringify({ prKey, purpose: pass.purpose }) })
       .then(({ transcript }) => { if (!cancelled) { setSteps(transcript.steps); setError(null); } })
@@ -97,12 +112,14 @@ function PassTranscript({ prKey, pass, laterStage, close }: { prKey: string; pas
     void load();
     const timer = live ? window.setInterval(load, 3000) : undefined;
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [prKey, pass.purpose, live]);
-  const title = `${pass.side} pass ${pass.index} · ${passModel(pass)}`;
-  return <ModalShell open onOpenChange={(next) => { if (!next) close(); }} label={title} className="pi-modal review-pass-transcript">
-    <header className="pi-modal-head"><div><h2>{title}</h2><p className="muted">{pass.status}{live ? " · updating" : ""} · {laterStage ? `latest turn in this session: ${STAGE_LABEL[laterStage.stage]}, which continued this pass` : "latest turn of this pass's session"}</p></div></header>
+  }, [prKey, pass.purpose, live, inPi]);
+  const where = inPi ? `a copy of this pass's session${pass.index === 1 ? ", including the later review stages that continued it" : ""}; asking here never changes the review`
+    : laterStage ? `latest turn in this session: ${STAGE_LABEL[laterStage.stage]}, which continued this pass` : "latest turn of this pass's session";
+  return <ModalShell open onOpenChange={(next) => { if (!next) close(); }} label={title} className={`pi-modal review-pass-transcript${inPi ? " in-pi" : ""}`}>
+    <header className="pi-modal-head"><div><h2>{title}</h2><p className="muted">{pass.status}{live ? " · updating" : ""}{!inPi && pass.terminal ? " · opens in Pi once the review is over" : ""} · {where}</p></div></header>
     <div className="pi-modal-body">
-      {error != null ? <p className="muted">Could not load the transcript: {error}</p>
+      {inPi ? renderTerminal(pass.terminal!, title)
+        : error != null ? <p className="muted">Could not load the transcript: {error}</p>
         : steps == null ? <p className="muted">Loading…</p>
         : steps.length === 0 ? <p className="muted">Nothing recorded for this session yet.</p>
         : <ol className="review-pass-steps">{steps.map((step, index) => <li key={index} className={`review-pass-step ${step.kind}${step.kind === "result" && step.isError ? " error" : ""}`}>

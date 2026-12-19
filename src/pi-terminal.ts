@@ -1,6 +1,6 @@
 /** Own interactive Pi processes behind a bounded browser-terminal protocol. */
 
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, readdir, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import type { IPty } from "node-pty";
@@ -163,6 +163,11 @@ export type PiTerminalManagerDeps = {
   /** A non-PR terminal for this key, if it names one; otherwise the key is a PR (`cwdForPr`). */
   profileFor?: (prKey: string) => PiTerminalProfile | undefined;
   headShaForPr?: (prKey: string) => string | null;
+  /**
+   * A saved Pi session file a new (empty) terminal session starts as a fork of, e.g. a review pass;
+   * the source is never written. Throwing refuses the session.
+   */
+  forkSourceFor?: (prKey: string, session: string) => string | null;
   logger?: {
     error: (scope: string, message: string, data?: Record<string, unknown>) => void;
     info: (scope: string, message: string, data?: Record<string, unknown>) => void;
@@ -363,7 +368,11 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
     delete env.PI_SESSION_ID;
     // --approve: opening a PR's terminal is the reviewer's trust decision, so the checkout's
     // project-local .pi resources load without Pi stopping at its trust prompt (or warning).
-    const args = ["--session-dir", sessionDir, "--continue", "--name", `Pi Review · ${request.session}`, "--approve", ...piModelArgs(cwd)];
+    // Fork only into an empty terminal session; afterwards the terminal continues its own fork.
+    const started = (await readdir(sessionDir)).some(name => name.endsWith(".jsonl"));
+    const forkSource = started ? null : deps.forkSourceFor?.(request.prKey, request.session) ?? null;
+    const resume = forkSource != null ? ["--fork", forkSource] : ["--continue"];
+    const args = ["--session-dir", sessionDir, ...resume, "--name", `Pi Review · ${request.session}`, "--approve", ...piModelArgs(cwd)];
     const thinkingLevel = readPiReviewLocalConfig().thinkingLevel;
     if (thinkingLevel) args.push("--thinking", thinkingLevel);
     const extensionPath = profile ? profile.extensionPath : deps.extensionPath;

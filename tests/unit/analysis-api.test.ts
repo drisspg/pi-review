@@ -763,6 +763,7 @@ function fanoutFixture(fanout: { general: number; focus: number; deadlineMs?: nu
   f.deps.record = (name, data) => { if (name === "analysis:discovery") records.push(data); };
   f.deps.abortPi = async (_pr, purpose) => { aborted.push(purpose); if (behave.get(purpose) === "hang") hangs.get(purpose)?.(new Error("Pi prompt aborted.")); };
   f.deps.plannedModel = (purpose) => `planned-${purpose}`;
+  f.deps.sessionIdFor = async (_pr, purpose) => `5e55${purpose.length.toString(16).padStart(4, "0")}`;
   f.deps.discoveryAbortGraceMs = 20;
   const freshTurns: string[] = [];
   const laterStages: string[] = [];
@@ -841,6 +842,8 @@ test("at the deadline unfinished passes are aborted and the review continues wit
   const live = run.progress!;
   assert.deepEqual(live.passes.map(p => `${p.side}${p.index}:${p.status}`), ["General1:complete", "General2:failed", "Focus1:complete", "Focus2:complete", "Focus3:timed out"]);
   assert.match(String(live.passes[1].error), /main-review-pass-2 crashed/);
+  // Only a finished pass names a session to open in Pi; a failed or timed-out one has no report to show.
+  assert.deepEqual(live.passes.map(p => p.terminal ?? null), ["pass-main-review--5e55000b", null, "pass-focus-review--5e55000c", "pass-focus-review-pass-2--5e550013", null]);
   assert.deepEqual(live.stages.map(s => s.stage), ["discovery", "verification", "synthesis"], "no distill stage when distill is off");
   assert.ok(live.stages.every(s => s.startedAt && s.finishedAt && s.startedAt <= s.finishedAt) && live.deadlineAt);
   const saved = f.saved[0].review.provenance?.progress;
