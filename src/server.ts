@@ -36,7 +36,7 @@ import { createPiSessionActivity, piSessionDirName } from "./pi-session-activity
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { attachPiTerminalWebSocketServer } from "./pi-terminal-websocket.js";
 import { parsePassTerminalSession } from "./analysis-types.js";
-import { abortPiPrompt, askPi, disposePiSession, disposePiSessions, piActivity, piDiagnostics, piSessionCwd, passSessionFile, piSessionId, piSessionReviewContext, piRunModel, piTranscript, prewarmPiSession, registerPiSessionContext, setPiModel } from "./pi-session.js";
+import { abortPiPrompt, askPi, disposePiSession, disposePiSessions, piActivity, piDiagnostics, piSessionCwd, passSessionFile, piSessionId, piSessionReviewContext, piRunModel, piTranscript, prewarmPiSession, registerPiSessionContext, releaseIdlePiSessions, setPiModel } from "./pi-session.js";
 import { createPrApi, defaultPrApiDeps } from "./pr-api.js";
 import { createReviewArchiveApi, defaultReviewArchiveApiDeps } from "./review-archive-api.js";
 import { createReviewMemoryApi } from "./review-memory-api.js";
@@ -197,6 +197,12 @@ function syncActivity(): void {
 }
 const activitySyncTimer = setInterval(syncActivity, ACTIVITY_SYNC_CHECK_MS);
 activitySyncTimer.unref();
+
+const DEFAULT_SESSION_IDLE_MS = 10 * 60_000;
+const configuredSessionIdleMs = Number(process.env.PI_REVIEW_SESSION_IDLE_MS);
+const sessionIdleMs = configuredSessionIdleMs > 0 ? configuredSessionIdleMs : DEFAULT_SESSION_IDLE_MS;
+const idleSessionTimer = setInterval(() => { void releaseIdlePiSessions(sessionIdleMs); }, Math.min(60_000, sessionIdleMs));
+idleSessionTimer.unref();
 
 // Like the inbox snapshot, the PyTorch workflow store (tracked modules + last queue snapshot) sits next to the state file.
 const pytorchStorePath = `${defaultUsageLogPath().replace(/\.usage\.jsonl$/, "")}.pytorch.json`;
@@ -400,6 +406,7 @@ async function shutdown(signal: string): Promise<void> {
   server.closeAllConnections();
   await Promise.all([
     Promise.resolve(clearInterval(activitySyncTimer)),
+    Promise.resolve(clearInterval(idleSessionTimer)),
     new Promise<void>((resolveClose) => server.close(() => resolveClose())),
     piTerminalManager.dispose(),
     disposePiSessions(),

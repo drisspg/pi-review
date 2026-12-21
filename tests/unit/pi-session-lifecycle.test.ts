@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -7,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { PiAgentProcess, PiAgentStartupError } from "../../src/pi-agent-process.js";
 
 import { passTerminalSession } from "../../src/analysis-types.js";
-import { abortPiPrompt, askPi, passSessionFile, disposePiSession, disposePiSessions, piActivity, piFinalAssistantAnswer, piTranscriptSteps, piSessionCwd, prewarmPiSession, registerPiSessionContext } from "../../src/pi-session.js";
+import { abortPiPrompt, askPi, passSessionFile, disposePiSession, disposePiSessions, piActivity, piDiagnostics, piFinalAssistantAnswer, piRunModel, piSessionId, piTranscript, piTranscriptSteps, piSessionCwd, prewarmPiSession, registerPiSessionContext, releaseIdlePiSessions, setPiModel } from "../../src/pi-session.js";
 
 const key = "github.com/org/repo#123";
 
@@ -89,6 +90,200 @@ test("an abort stops the running prompt and every prompt queued at that moment, 
     }
     await rm(root, { recursive: true, force: true });
   }
+});
+
+/** A registered PR on the offline launcher; `processes()` lists the live Pi processes it owns. */
+async function idleFixture(t: TestContext, prKey: string) {
+  const root = await mkdtemp(resolve(tmpdir(), "pi-review-idle-"));
+  const env = { PI_REVIEW_PI_COMMAND: fileURLToPath(new URL("../fixtures/pi-rpc.mjs", import.meta.url)), PI_REVIEW_STATE_PATH: resolve(root, "state.json"), PI_REVIEW_LOCAL_CONFIG: resolve(root, "config.json") };
+  const previous = new Map(Object.keys(env).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, env);
+  t.after(async () => {
+    await disposePiSession(prKey);
+    for (const [name, value] of previous) {
+      if (value == null) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await rm(root, { recursive: true, force: true });
+  });
+  const useModel = (model: string) => writeFile(env.PI_REVIEW_LOCAL_CONFIG, JSON.stringify({ model }));
+  await useModel("openai/fixture");
+  await registerPiSessionContext(prKey, root, { headSha: "head", files: [] });
+  return { useModel, processes: () => spawnSync("pgrep", ["-f", root], { encoding: "utf8" }).stdout.split("\n").filter(Boolean) };
+}
+
+test("an idle session's process stops, what the app shows of it stays, and the next prompt continues it", async (t) => {
+  const prKey = "github.com/org/repo#140";
+  const { processes } = await idleFixture(t, prKey);
+  const purpose = "main-review-pass-2";
+  await askPi(prKey, "remember 7319", purpose);
+  await setPiModel(prKey, "anthropic", "chosen", "low");
+  const shown = async () => ({ id: await piSessionId(prKey, purpose), transcript: await piTranscript(prKey, purpose), status: (await piActivity(prKey, purpose)).status, model: await piRunModel(prKey, purpose) });
+  const before = await shown();
+  assert.equal(before.status, "complete");
+  assert.deepEqual(before.model, { model: "anthropic/chosen", thinkingLevel: "low" });
+
+  await releaseIdlePiSessions(60_000);
+  assert.equal(processes().length, 2, "recently used sessions stay (this pass and the settings' chat)");
+  await releaseIdlePiSessions(0);
+  assert.deepEqual(processes(), []);
+  assert.deepEqual(await shown(), before);
+  assert.ok(passSessionFile(prKey, passTerminalSession(purpose, before.id!)), "'continue as an ordinary Pi session' still finds its file");
+  assert.deepEqual(processes(), [], "reading a released session does not restart it");
+
+  prewarmPiSession(prKey, [purpose]); // As a page reload does.
+  assert.deepEqual([await piSessionId(prKey, purpose), await piTranscript(prKey, purpose)], [before.id, before.transcript], "readable while it restarts");
+  await setPiModel(prKey, "anthropic", "chosen", "low"); // Waits for the restart.
+  assert.deepEqual(await shown(), before, "a restart without a prompt still shows the last turn");
+  await releaseIdlePiSessions(0);
+
+  assert.equal(await askPi(prKey, "/history", purpose), '["remember 7319"]');
+  assert.equal(await piSessionId(prKey, purpose), before.id);
+  assert.deepEqual(await piRunModel(prKey, purpose), before.model, "the model chosen in settings survives");
+  assert.equal(processes().length, 1);
+});
+
+test("a model chosen while sessions are released or resuming applies to them", async (t) => {
+  const prKey = "github.com/org/repo#141";
+  await idleFixture(t, prKey);
+  await askPi(prKey, "first", "focus-review");
+  await askPi(prKey, "first", "main-review");
+  await releaseIdlePiSessions(0);
+  const resuming = askPi(prKey, "/history", "main-review");
+  await setPiModel(prKey, "anthropic", "chosen", "low");
+  assert.equal(await resuming, '["first"]');
+  assert.equal(await askPi(prKey, "/history", "focus-review"), '["first"]');
+  for (const purpose of ["main-review", "focus-review"]) assert.deepEqual(await piRunModel(prKey, purpose), { model: "anthropic/chosen", thinkingLevel: "low" }, purpose);
+});
+
+test("a released session whose model is gone resumes on the configured one", async (t) => {
+  const prKey = "github.com/org/repo#146";
+  await idleFixture(t, prKey);
+  await askPi(prKey, "first");
+  await setPiModel(prKey, "anthropic", "retired");
+  await releaseIdlePiSessions(0);
+  t.mock.method(PiAgentProcess.prototype, "setModel", async () => { throw new Error("Model not found"); });
+  assert.equal(await askPi(prKey, "/history"), '["first"]');
+  assert.equal((await piRunModel(prKey, "chat")).model, "openai/fixture");
+});
+
+test("a new PR revision never resumes the old revision's released conversation", async (t) => {
+  const prKey = "github.com/org/repo#147";
+  await idleFixture(t, prKey);
+  const cwd = piSessionCwd(prKey)!;
+  await askPi(prKey, "old revision");
+  await releaseIdlePiSessions(0);
+  await registerPiSessionContext(prKey, cwd, { headSha: "second", files: [] });
+  assert.equal(await askPi(prKey, "/history"), "[]");
+  const sweep = releaseIdlePiSessions(0);
+  void disposePiSession(prKey); // Overtakes the sweep before it decides.
+  await registerPiSessionContext(prKey, cwd, { headSha: "third", files: [] });
+  await sweep;
+  assert.equal(await askPi(prKey, "/history"), "[]");
+});
+
+test("a stop that failed is retried by the next idle check, and the conversation still resumes", async (t) => {
+  const prKey = "github.com/org/repo#148";
+  const { processes } = await idleFixture(t, prKey);
+  await askPi(prKey, "first");
+  const kill = t.mock.method(process, "kill", () => { throw Object.assign(new Error("kill EPERM"), { code: "EPERM" }); });
+  await releaseIdlePiSessions(0);
+  kill.mock.restore();
+  assert.equal(processes().length, 1);
+  await releaseIdlePiSessions(0);
+  assert.deepEqual(processes(), []);
+  assert.equal(await askPi(prKey, "/history"), '["first"]');
+});
+
+test("starting, running and queued prompts are never released", async (t) => {
+  const prKey = "github.com/org/repo#142";
+  const { processes } = await idleFixture(t, prKey);
+  let clockAhead = 0;
+  const now = Date.now;
+  t.mock.method(Date, "now", () => now() + clockAhead);
+  let session: PiAgentProcess | undefined;
+  const prompt = PiAgentProcess.prototype.prompt;
+  t.mock.method(PiAgentProcess.prototype, "prompt", async function (this: PiAgentProcess, message: string) {
+    session = this;
+    await releaseIdlePiSessions(0); // Handed out, but the model has not started streaming.
+    return prompt.call(this, message);
+  });
+  const answers = Promise.all(["first", "second", "/history"].map((prompt) => askPi(prKey, prompt)));
+  let done = false;
+  void answers.finally(() => { done = true; }).catch(() => undefined);
+  const seen = new Set<string>();
+  while (!done) {
+    await releaseIdlePiSessions(0);
+    if (!done) for (const pid of processes()) seen.add(pid);
+    // An idle check settles on microtasks alone; let the process's output through.
+    await new Promise((next) => setTimeout(next, 5));
+  }
+  assert.deepEqual(await answers, ["first", "second", '["first","second"]']);
+  assert.equal(seen.size, 1, "one process served all three prompts");
+
+  const hanging = askPi(prKey, "hang");
+  while ((await piActivity(prKey)).isStreaming !== true) await new Promise((done) => setTimeout(done, 5));
+  await releaseIdlePiSessions(0);
+  assert.deepEqual(processes(), [...seen]);
+  clockAhead += 3_600_000;
+  await abortPiPrompt(prKey, "chat");
+  await assert.rejects(hanging, /aborted/);
+  await releaseIdlePiSessions(60_000);
+  assert.deepEqual(processes(), [...seen], "idle time counts from the end of a long turn");
+
+  session!.isStreaming = true; // A run Pi started by itself, with no prompt of ours pending.
+  await releaseIdlePiSessions(0);
+  assert.deepEqual(processes(), [...seen]);
+  session!.isStreaming = false;
+  clockAhead += 3_600_000;
+  await releaseIdlePiSessions(60_000);
+  assert.deepEqual(processes(), []);
+});
+
+test("a prompt that races an idle release is answered with its conversation intact", async (t) => {
+  const prKey = "github.com/org/repo#143";
+  const { processes } = await idleFixture(t, prKey);
+  await askPi(prKey, "first");
+
+  const lateSweep = releaseIdlePiSessions(0);
+  assert.equal(await askPi(prKey, "/history"), '["first"]', "asked before the sweep decided");
+  await lateSweep;
+
+  const dispose = PiAgentProcess.prototype.dispose;
+  let asked: Promise<string[]> | undefined;
+  t.mock.method(PiAgentProcess.prototype, "dispose", function (this: PiAgentProcess) {
+    const stopping = dispose.call(this);
+    asked ??= Promise.all([askPi(prKey, "during the stop"), askPi(prKey, "/history")]);
+    return stopping;
+  });
+  await releaseIdlePiSessions(0);
+  assert.deepEqual(await asked, ["during the stop", '["first","/history","during the stop"]']);
+  assert.equal(processes().length, 1);
+});
+
+test("a released session that fails to restart keeps its conversation for the next try", async (t) => {
+  const prKey = "github.com/org/repo#144";
+  const { processes, useModel } = await idleFixture(t, prKey);
+  await askPi(prKey, "first");
+  await releaseIdlePiSessions(0);
+  await useModel("openai/missing-extension");
+  const shown = async () => ({ id: await piSessionId(prKey, "chat"), steps: (await piTranscript(prKey, "chat")).steps });
+  const before = await shown();
+  await assert.rejects(askPi(prKey, "fails"), /tool extension did not initialize/);
+  assert.ok(before.id != null && before.steps.length > 0);
+  assert.deepEqual(await shown(), before, "still readable after the failure");
+  await useModel("openai/fixture");
+  assert.equal(await askPi(prKey, "/history"), '["first"]');
+  assert.equal(processes().length, 1);
+});
+
+test("a prewarmed session released before its first prompt starts normally", async (t) => {
+  const prKey = "github.com/org/repo#145";
+  const { processes } = await idleFixture(t, prKey);
+  await piDiagnostics(prKey);
+  await releaseIdlePiSessions(0);
+  assert.deepEqual(processes(), []);
+  assert.equal(await askPi(prKey, "hello"), "hello");
 });
 
 test("disposal invalidates queued work before it can create a fallback session", async () => {

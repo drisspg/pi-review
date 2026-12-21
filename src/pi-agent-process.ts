@@ -1,8 +1,10 @@
 /** Own a headless Pi CLI so background reviews use the same runtime/auth as terminals. */
 import type { AgentSessionEvent, RpcSessionState, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+import { logger } from "./logger.js";
 import { piLaunch, piModelCandidates, piThinkingLevel, type PiModelRef } from "./pi-launch.js";
 import { createPiToolBridge } from "./pi-tool-bridge.js";
 import { REVIEW_WORKSPACE_ENV, reviewWorkspaceEnvironment, type PiReviewWorkspace } from "./pi-review-workspace.js";
@@ -18,7 +20,9 @@ const STARTUP_LOCK_RETRY_MS = 250;
 const MAX_RECORD_CHARS = 16_000_000;
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
 type Model = NonNullable<RpcSessionState["model"]>;
-type Options = { cwd: string; sessionDir: string; thinkingLevel: string; purpose?: string; tools?: string[]; customTools: ToolDefinition[]; workspace?: PiReviewWorkspace };
+/** What a replacement process needs to continue a stopped session's conversation. */
+export type ResumablePiSession = Pick<PiAgentProcess, "sessionId" | "sessionFile" | "model" | "thinkingLevel" | "messages">;
+type Options = { cwd: string; sessionDir: string; thinkingLevel: string; purpose?: string; tools?: string[]; customTools: ToolDefinition[]; workspace?: PiReviewWorkspace; resume?: ResumablePiSession };
 
 type RpcData = {
   get_state: RpcSessionState;
@@ -115,6 +119,9 @@ export class PiAgentProcess {
     const args = ["--mode", "rpc", "--session-dir", options.sessionDir, ...modelArgs, "--thinking", piThinkingLevel(options.thinkingLevel), "--extension", extension];
     if (options.tools?.length === 0) args.push("--no-tools");
     else if (options.tools) args.push("--tools", options.tools.join(","));
+    const { resume } = options;
+    // Pi writes the file with the first answer; given a missing one it would reuse the name under another id.
+    if (resume?.sessionFile != null && existsSync(resume.sessionFile)) args.push("--session", resume.sessionFile);
     const launch = piLaunch(args);
     delete launch.env[REVIEW_WORKSPACE_ENV];
     if (options.workspace) Object.assign(launch.env, reviewWorkspaceEnvironment(options.workspace));
@@ -131,6 +138,14 @@ export class PiAgentProcess {
       if (!bridge.metadata.ready) throw new Error("Pi Review's tool extension did not initialize. Check Pi extension startup errors.");
       if (requested != null && !accepted.some((model) => model.provider === session.model?.provider && model.id === session.model?.id)) {
         throw new ModelMismatchError(session.model == null ? "no model" : `${session.model.provider}/${session.model.id}`);
+      }
+      if (resume != null) {
+        session.messages = resume.messages;
+        try { await session.restoreSelection(resume); } catch (error) {
+          if (session.closed) throw error;
+          // The selected model is gone; the configured one it launched with keeps the conversation usable.
+          logger.warn("pi", "could not restore the session's model", { sessionId: resume.sessionId, error: error instanceof Error ? error.message : String(error) });
+        }
       }
       return session;
     } catch (error) {
@@ -180,9 +195,15 @@ export class PiAgentProcess {
     }
   }
 
+  /** Launch flags pick the configured model/effort; reapply later selections. */
+  private async restoreSelection({ model, thinkingLevel }: Pick<RpcSessionState, "model" | "thinkingLevel">): Promise<void> {
+    if (model && (this.model?.provider !== model.provider || this.model?.id !== model.id)) await this.setModel(model.provider, model.id);
+    if (this.thinkingLevel !== thinkingLevel) await this.setThinkingLevel(thinkingLevel);
+  }
+
   /** RPC rebuilds a session from launch flags; preserve later model/effort selections. */
   async startFreshConversation(): Promise<void> {
-    const { model, thinkingLevel } = this.state;
+    const selection = this.state;
     this.bridge.metadata.ready = false;
     try {
       const { cancelled } = await this.request("new_session");
@@ -190,8 +211,7 @@ export class PiAgentProcess {
         if (!this.bridge.metadata.ready) throw new Error("Pi Review's tool extension did not initialize in the fresh conversation.");
         this.messages = [];
         this.state = await this.request("get_state");
-        if (model && (this.model?.provider !== model.provider || this.model?.id !== model.id)) await this.setModel(model.provider, model.id);
-        if (this.thinkingLevel !== thinkingLevel) await this.setThinkingLevel(thinkingLevel);
+        await this.restoreSelection(selection);
         return;
       }
     } catch (error) {

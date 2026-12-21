@@ -7,7 +7,7 @@ import { parsePassTerminalSession, parseReviewPassPurpose } from "./analysis-typ
 import { createGpuWorkspaceTool } from "./gpu-workspace-tool.js";
 import { logger } from "./logger.js";
 import { reviewSessionRoot } from "./storage-paths.js";
-import { PiAgentProcess, PiAgentStartupError } from "./pi-agent-process.js";
+import { PiAgentProcess, PiAgentStartupError, type ResumablePiSession } from "./pi-agent-process.js";
 import { createReviewDraftTool, type ReviewDraftToolContext } from "./review-draft-tool.js";
 import { createReviewSuggestionTool } from "./review-suggestion-tool.js";
 import type { PiPromptEvent } from "./types.js";
@@ -65,6 +65,13 @@ const generationByPr = new Map<string, number>();
 type SessionDisposal = { promise: Promise<void>; failed: boolean; retry: () => Promise<void> };
 const disposalsByPr = new Map<string, SessionDisposal>();
 const sessions = new Map<string, Promise<PiAgentProcess>>();
+/**
+ * Sessions whose processes were stopped for being idle, until a replacement has resumed them. Read
+ * these before `sessions`, whose entry may be a replacement still starting or be gone if that failed.
+ */
+const releasedByPr = new Map<string, ResumablePiSession>();
+/** Epoch ms when each session was last handed out or finished a prompt. */
+const lastUsedByPr = new Map<string, number>();
 const cwdByPr = new Map<string, string>();
 const reviewContextByPr = new Map<string, ReviewDraftToolContext>();
 const lastPromptByPr = new Map<string, { chars: number; preview: string; startedAt: string }>();
@@ -141,7 +148,8 @@ export function passSessionFile(prKey: string, terminalSession: string): string 
 
 /** The Pi session id of a purpose's existing session; never starts one. */
 export async function piSessionId(prKey: string, purpose: string): Promise<string | null> {
-  return (await settledSession(sessions.get(sessionKeyForPr(prKey, purpose))))?.sessionId ?? null;
+  const sessionKey = sessionKeyForPr(prKey, purpose);
+  return (releasedByPr.get(sessionKey) ?? await settledSession(sessions.get(sessionKey)))?.sessionId ?? null;
 }
 
 /** Only registered checkouts may host PR work; persisted directories may be stale. */
@@ -191,17 +199,21 @@ async function createSession(prKey: string, purpose = "chat"): Promise<PiAgentPr
   const reviewContext = reviewContextByPr.get(prKey);
   const draftTool = reviewContext == null || !DRAFT_TOOL_PURPOSES.has(purpose) ? null : createReviewDraftTool(prKey, reviewContext);
   const customTools = draftTool == null ? [] : [draftTool, createReviewSuggestionTool(draftTool)];
+  const sessionKey = sessionKeyForPr(prKey, purpose);
+  const resume = releasedByPr.get(sessionKey);
   const session = await PiAgentProcess.create({
     cwd,
     sessionDir,
     thinkingLevel,
     purpose,
+    ...(resume == null ? {} : { resume }),
     ...(reviewContext == null ? {} : { workspace: { prKey, root: cwd, headSha: reviewContext.headSha, scope: purpose, changedFiles: reviewContext.files.map((file) => file.filename) } }),
     ...(scopedTools == null
       ? { customTools: [createGpuWorkspaceTool(prKey), ...customTools] }
       : { tools: [...scopedTools, ...customTools.map((tool) => tool.name)], customTools }),
   });
-  logger.info("pi", "create session complete", { prKey, purpose, model: modelLabel(session.model), thinkingLevel, ms: Math.round(performance.now() - startedAt) });
+  releasedByPr.delete(sessionKey); // Kept until now so a failed start can still be retried.
+  logger.info("pi", "create session complete", { prKey, purpose, resumed: resume != null, model: modelLabel(session.model), thinkingLevel, ms: Math.round(performance.now() - startedAt) });
   return session;
 }
 
@@ -209,6 +221,7 @@ function getSession(prKey: string, purpose = "chat"): Promise<PiAgentProcess> {
   if (disposalsByPr.has(prKey)) return Promise.reject(new Error("Pi session is being disposed."));
   if (!generationByPr.has(prKey)) generationByPr.set(prKey, 0);
   const sessionKey = sessionKeyForPr(prKey, purpose);
+  lastUsedByPr.set(sessionKey, Date.now());
   const existing = sessions.get(sessionKey);
   if (existing != null) return existing.then(async (session) => {
     if (!session.closed) return session;
@@ -225,6 +238,29 @@ function getSession(prKey: string, purpose = "chat"): Promise<PiAgentProcess> {
   });
   sessions.set(sessionKey, created);
   return created;
+}
+
+/**
+ * Stop the processes of every session unused for `idleMs`; the next getSession resumes its saved
+ * conversation, first waiting for a stop still in flight. Calling again retries a stop that failed.
+ */
+export async function releaseIdlePiSessions(idleMs: number): Promise<void> {
+  await Promise.all([...sessions].map(async ([sessionKey, pending]) => {
+    try {
+      const session = await settledSession(pending);
+      // From this check until dispose() marks the session closed nothing awaits, so no caller can slip in between.
+      const inUse = session == null || sessions.get(sessionKey) !== pending || promptQueueByPr.has(sessionKey) || session.isStreaming;
+      if (inUse || Date.now() - (lastUsedByPr.get(sessionKey) ?? 0) < idleMs) return;
+      if (!session.closed) {
+        const { sessionId, sessionFile, model, thinkingLevel, messages } = session;
+        releasedByPr.set(sessionKey, { sessionId, sessionFile, model, thinkingLevel, messages });
+        logger.info("pi", "release idle session", { session: sessionKey });
+      }
+      await session.dispose();
+    } catch (error) {
+      logger.warn("pi", "could not release idle session", { session: sessionKey, error: error instanceof Error ? error.message : String(error) });
+    }
+  }));
 }
 
 export function prewarmPiSession(prKey: string, purposes = ["chat"]): void {
@@ -315,7 +351,8 @@ export function piTranscriptSteps(messages: readonly unknown[]): PiTranscriptSte
 
 /** The latest turn of an existing session; never starts one. */
 export async function piTranscript(prKey: string, purpose: string): Promise<{ purpose: string; steps: PiTranscriptStep[]; truncated: boolean }> {
-  const session = await settledSession(sessions.get(sessionKeyForPr(prKey, purpose)));
+  const sessionKey = sessionKeyForPr(prKey, purpose);
+  const session = releasedByPr.get(sessionKey) ?? await settledSession(sessions.get(sessionKey));
   const messages = session?.messages ?? [];
   const steps = piTranscriptSteps(messages);
   return { purpose, steps, truncated: steps.length === TRANSCRIPT_STEPS };
@@ -360,12 +397,21 @@ export async function piDiagnostics(prKey: string): Promise<Record<string, unkno
 
 export async function setPiModel(prKey: string, provider: string, modelId: string, thinkingLevel?: string): Promise<Record<string, unknown>> {
   if (thinkingLevel != null && thinkingLevel.length > 0 && !isThinkingLevel(thinkingLevel)) throw new Error(`Unknown thinking level ${thinkingLevel}`);
-  const prSessions = await Promise.all(sessionEntriesForPr(prKey).map(([, sessionPromise]) => sessionPromise));
-  if (prSessions.length === 0) prSessions.push(await getSession(prKey));
-  for (const session of prSessions) {
+  const prefix = sessionPrefixForPr(prKey);
+  const awakePurposes = () => sessionEntriesForPr(prKey).filter(([key]) => !releasedByPr.has(key)).map(([key]) => key.slice(prefix.length));
+  async function select(purpose: string): Promise<PiAgentProcess> {
+    const session = await getSession(prKey, purpose);
     await session.setModel(provider, modelId);
     if (thinkingLevel != null && thinkingLevel.length > 0) await session.setThinkingLevel(thinkingLevel);
+    return session;
   }
+  // One running session validates the selection; released ones take it when they resume.
+  const first = awakePurposes()[0] ?? "chat";
+  const selected = await select(first);
+  for (const [key, released] of releasedByPr) if (key.startsWith(prefix)) releasedByPr.set(key, { ...released, model: selected.model, thinkingLevel: thinkingLevel ? selected.thinkingLevel : released.thinkingLevel });
+  // A resume already under way read the old selection, so wait for it and select on it directly.
+  await Promise.allSettled(sessionEntriesForPr(prKey).map(([, sessionPromise]) => sessionPromise));
+  for (const purpose of awakePurposes()) if (purpose !== first) await select(purpose);
   return piDiagnostics(prKey);
 }
 
@@ -390,6 +436,8 @@ export function disposePiSession(prKey: string): Promise<void> {
   deleteEntriesWithPrefix(promptStateByPr, prefix);
   deleteEntriesWithPrefix(promptSeqByPr, prefix);
   deleteEntriesWithPrefix(abortThroughByPr, prefix);
+  deleteEntriesWithPrefix(releasedByPr, prefix);
+  deleteEntriesWithPrefix(lastUsedByPr, prefix);
   const existingDisposal = disposalsByPr.get(prKey);
   if (existingDisposal != null) return existingDisposal.failed ? existingDisposal.retry() : existingDisposal.promise;
   const sessionEntries = sessionEntriesForPr(prKey);
@@ -615,7 +663,10 @@ export async function askPi(prKey: string, prompt: string, purpose = "chat", onD
     throw error;
   } finally {
     releaseQueue();
-    if (promptQueueByPr.get(sessionKey) === queued) promptQueueByPr.delete(sessionKey);
+    if (promptQueueByPr.get(sessionKey) === queued) {
+      promptQueueByPr.delete(sessionKey);
+      lastUsedByPr.set(sessionKey, Date.now());
+    }
   }
 }
 
@@ -630,10 +681,10 @@ export function piFinalAssistantAnswer(messages: readonly unknown[]): string {
   return answer;
 }
 
-/** Capture the actual session policy for persisted analysis provenance. */
+/** Capture the actual session policy for persisted analysis provenance; a released session is not restarted for it. */
 export async function piRunModel(prKey: string, purpose: string): Promise<{ model: string; thinkingLevel: string }> {
   const generation = generationByPr.get(prKey) ?? 0;
-  const session = await getSession(prKey, purpose);
+  const session = releasedByPr.get(sessionKeyForPr(prKey, purpose)) ?? await getSession(prKey, purpose);
   assertGeneration(prKey, generation);
   return { model: modelLabel(session.model) ?? "unknown", thinkingLevel: session.thinkingLevel };
 }

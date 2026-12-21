@@ -93,7 +93,11 @@ src/                    Node server (TypeScript, ESM, run via tsx)
   storage-paths.ts      Separate checkout cache and durable state/session paths
   shell-api.ts          Saved-PR list overlays runtime checkoutPresent; home defaults to Local
                         checkouts, with absent checkouts kept under Saved only. Never persist this flag.
-  pi-session.ts         Pi agent sessions (ask, prewarm, activity, diagnostics, model select)
+  pi-session.ts         Pi agent sessions (ask, prewarm, activity, diagnostics, model select).
+                        `releaseIdlePiSessions` (server.ts sweep) stops the processes of sessions unused for
+                        `PI_REVIEW_SESSION_IDLE_MS`; the stopped session stays readable in the map and the next
+                        `getSession` resumes its file and model. Never hold a session across idle time:
+                        call `getSession` again
   pi-terminal*.ts       Native Pi terminals (node-pty + WebSocket), persisted across reloads
                         One pty per session, shared by all attached views: the view sending input owns
                         the pty size. Late views get a bounded output replay prefixed with the DEC modes
@@ -163,7 +167,8 @@ else `<state>.activity.jsonl`; GitHub review sync + `<ledger>.md` year report ru
 state unless `PI_REVIEW_ACTIVITY_SYNC=1`, `=0` disables), `PI_REVIEW_TEST_PORT` (Playwright
 port override), `PI_REVIEW_FAST_TESTS=1` (fast e2e mode),
 `PI_REVIEW_DISABLE_AUTO_REVIEWS=1` (suppress the on-open guide/review/focus warmup — REQUIRED for
-any test or probe server, or PR opens will start real Pi jobs);
+any test or probe server, or PR opens will start real Pi jobs),
+`PI_REVIEW_SESSION_IDLE_MS` (idle time before a background Pi session's processes stop; default 10 minutes);
 `PI_REVIEW_API_URL` / `PI_REVIEW_PR_KEY` / `PI_REVIEW_HEAD_SHA` / `PI_REVIEW_TARGET` are injected
 into spawned Pi terminal sessions and smoke scripts, not something you set by hand.
 

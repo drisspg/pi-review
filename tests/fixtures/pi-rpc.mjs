@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 /** Offline launcher fixture: real pipes and tool HTTP calls, no model or GitHub traffic. */
+import { randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 const args = process.argv.slice(2);
 const option = (name) => args[args.indexOf(name) + 1];
 if (option("--mode") !== "rpc") throw new Error("Expected RPC launch");
 // Simulate losing Pi's startup trust-file lock race for the first N launches.
 const lockFailures = process.env.PI_FIXTURE_LOCK_FAILURES_FILE;
 if (lockFailures) {
-  const { readFileSync, writeFileSync } = await import("node:fs");
   const remaining = Number(readFileSync(lockFailures, "utf8"));
   if (remaining > 0) {
     writeFileSync(lockFailures, String(remaining - 1));
@@ -16,11 +19,20 @@ if (lockFailures) {
 }
 const state = {
   model: { provider: option("--provider"), id: option("--model"), name: "Fixture" },
-  thinkingLevel: option("--thinking"), sessionId: "fixture", isStreaming: false,
+  thinkingLevel: option("--thinking"), isStreaming: false,
 };
-const launchModel = state.model, launchThinking = state.thinkingLevel;
-let sessionNumber = 0;
 let history = [];
+/** Like Pi, name the file after the session id but write it only once there is an answer to save. */
+function newSession() {
+  state.sessionId = randomUUID();
+  state.sessionFile = join(option("--session-dir"), `fixture_${state.sessionId}.jsonl`);
+  history = [];
+}
+if (args.includes("--session")) {
+  state.sessionFile = option("--session");
+  ({ sessionId: state.sessionId, history } = JSON.parse(readFileSync(state.sessionFile, "utf8")));
+} else newSession();
+const launchModel = state.model, launchThinking = state.thinkingLevel;
 const headers = { authorization: `Bearer ${process.env.PI_REVIEW_TOOL_TOKEN}`, "content-type": "application/json" };
 const endpoint = process.env.PI_REVIEW_TOOL_URL;
 const tools = (await (await fetch(`${endpoint}/tools`, { headers })).json()).tools;
@@ -48,10 +60,9 @@ async function handle(command) {
   if (command.type === "new_session") {
     if (state.model.id === "cancel-switch") return reply({ cancelled: true });
     if (state.isStreaming) throw new Error("Cannot replace an active turn");
-    state.sessionId = `fixture-${++sessionNumber}`;
+    newSession();
     state.model = launchModel;
     state.thinkingLevel = launchThinking;
-    history = [];
     if (launchModel.id !== "missing-rebound-extension") await registerTools();
     return reply({ cancelled: false });
   }
@@ -81,6 +92,7 @@ async function handle(command) {
   }
   const answer = command.message === "/history" ? JSON.stringify(history) : command.message;
   history.push(command.message);
+  writeFileSync(state.sessionFile, JSON.stringify({ sessionId: state.sessionId, history }));
   emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: answer } }, true);
   emit({ type: "message_end", message: assistant(answer) }, true);
   emit({ type: "agent_end", willRetry: false });
