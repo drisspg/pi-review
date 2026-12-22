@@ -39,7 +39,8 @@ import { languageForPath } from "./lib/highlight";
 import { compactDuration, newId, prUrlFromKey, relativeTime, shortSha } from "./lib/pr";
 import { ReviewPipeline } from "./components/ReviewPipeline";
 import { OpenPiButton, useHerdrPi, type HerdrPi } from "./components/HerdrPi";
-import { endUnsavedDrafts, loadUnsavedDrafts, mergeDrafts, mergeField, noDrafts, resumeDrafts, sameDrafts, storeUnsavedDrafts, useDraftWatch } from "./lib/draft-sync";
+import { endUnsavedDrafts, loadUnsavedDrafts, mergeDrafts, mergeField, resumeDrafts, sameDrafts, storeUnsavedDrafts, useDraftWatch } from "./lib/draft-sync";
+import { noDrafts } from "../../src/draft-content";
 import { herdrPageFromSearch } from "./lib/herdr";
 import { isLightTheme, themes } from "./lib/theme";
 import { textHash } from "./lib/hash";
@@ -69,7 +70,7 @@ type OpenPrOptions = {
 };
 
 const PiTerminal = React.lazy(async () => ({ default: (await import("./components/PiTerminal")).PiTerminal }));
-const PiTerminalPrContext = createContext<{ prKey: string; headSha: string; onDraftReview: (draftReview: DraftReview) => void } | null>(null);
+const PiTerminalPrContext = createContext<{ prKey: string; headSha: string } | null>(null);
 
 /** Set when this page is a pane of the Herdr app: the PR's main Pi terminal then opens there, not in the page. */
 const herdrPage = herdrPageFromSearch(window.location.search);
@@ -138,7 +139,7 @@ function InlinePiTerminal({ session, context, target, title, actions, notice, ma
   const review = useContext(PiTerminalPrContext);
   const { slotRef, maximized, slotStyle, toggle } = useMaximizeInPlace(maximizable);
   if (review == null) return <Flash variant="danger">Open the pull request before starting its terminal.</Flash>;
-  const terminal = <React.Suspense fallback={<div className="pi-native-terminal-loading" role="status">Loading terminal…</div>}><PiTerminal compact prKey={review.prKey} headSha={review.headSha} session={session} context={context} target={target} onDraftReview={review.onDraftReview} /></React.Suspense>;
+  const terminal = <React.Suspense fallback={<div className="pi-native-terminal-loading" role="status">Loading terminal…</div>}><PiTerminal compact prKey={review.prKey} headSha={review.headSha} session={session} context={context} target={target} /></React.Suspense>;
   if (!maximizable) return terminal;
   return <div className="inline-pi-slot" ref={slotRef} style={slotStyle}>
     <div className={`inline-pi${maximized ? " pi-maximized" : ""}`}>
@@ -161,7 +162,7 @@ const renderPassTerminal = (session: string, title: string) => <div className="r
 const JARVIS_OPEN_KEY = "pi-review-jarvis-open";
 const JARVIS_SESSION = "jarvis";
 /** Jarvis is not about a PR: its terminal key names the inbox profile, and it drafts no review comments. */
-const JARVIS_TERMINAL = { prKey: INBOX_AGENT_KEY, headSha: "", onDraftReview: () => undefined };
+const JARVIS_TERMINAL = { prKey: INBOX_AGENT_KEY, headSha: "" };
 
 /**
  * Jarvis: a Pi terminal on the start page for the GitHub notifications, queues and PR board (its
@@ -1866,7 +1867,7 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
   </>;
   const currentScanId = props.review.focusScans.find(scan => scan.id === props.piPanel.focusScanId && scan.headSha === pr.headSha)?.id;
   const gridTemplateColumns = sideCollapsed || sideFocused ? "minmax(0, 1fr)" : `minmax(0, 1fr) 12px ${props.sideWidth}px`;
-  return <UnfinishedCommentsProvider key={props.review.pr.key} prKey={props.review.pr.key}><CommentEditContext.Provider value={props.recordCommentEdit}><PiTerminalPrContext.Provider value={{ prKey: props.review.pr.key, headSha: props.review.pr.headSha, onDraftReview: props.receiveDraftReview }}><FocusResolutionContext.Provider value={{ viewedIds: props.piPanel.viewedFocusIds, saving: savingFocusResolution, toggle: toggleFocusResolution }}><FocusCommentContext.Provider value={{ currentScanId, files: props.review.files, addDraft: draft => props.setDrafts(current => [...current, draft]) }}><GitHubDraftContext.Provider value={props.githubDrafts}><div className={`review-page${sideFocused ? " panel-focused" : ""}`}>
+  return <UnfinishedCommentsProvider key={props.review.pr.key} prKey={props.review.pr.key}><CommentEditContext.Provider value={props.recordCommentEdit}><PiTerminalPrContext.Provider value={{ prKey: props.review.pr.key, headSha: props.review.pr.headSha }}><FocusResolutionContext.Provider value={{ viewedIds: props.piPanel.viewedFocusIds, saving: savingFocusResolution, toggle: toggleFocusResolution }}><FocusCommentContext.Provider value={{ currentScanId, files: props.review.files, addDraft: draft => props.setDrafts(current => [...current, draft]) }}><GitHubDraftContext.Provider value={props.githubDrafts}><div className={`review-page${sideFocused ? " panel-focused" : ""}`}>
     <div className={`review-layout${sideCollapsed ? " side-collapsed" : ""}${sideFocused ? " side-focused" : ""}`} style={{ gridTemplateColumns }}>
       <div className="review-main">
         <PrHeaderStrip pr={props.review.pr} refreshingActivity={props.refreshingActivity} refresh={() => props.refreshGithubActivity(true)} />
@@ -2904,7 +2905,7 @@ function AiReviewPanel({ prKey, prUrl, herdrPi, panelFocused, setPanelFocused, r
       <strong>Pi terminal</strong>
       <Button variant="muted" className="small-muted-button" onClick={toggleTerminalFocus} aria-pressed={terminalFocused}>{terminalFocused ? "Show review context" : "Focus terminal"}</Button>
     </div>
-    {terminalReview == null ? <Flash variant="danger">Open the pull request before starting its terminal.</Flash> : <React.Suspense fallback={<div className="pi-native-terminal-loading" role="status">Loading terminal…</div>}><PiTerminal prKey={prKey} headSha={terminalReview.headSha} focusRequest={terminalFocusRequest} onDraftReview={terminalReview.onDraftReview} /></React.Suspense>}
+    {terminalReview == null ? <Flash variant="danger">Open the pull request before starting its terminal.</Flash> : <React.Suspense fallback={<div className="pi-native-terminal-loading" role="status">Loading terminal…</div>}><PiTerminal prKey={prKey} headSha={terminalReview.headSha} focusRequest={terminalFocusRequest} /></React.Suspense>}
   </section>;
   const selectedAiReviewId = aiReviewId ?? "";
   const selectedFocusScanId = focusScanId ?? "";

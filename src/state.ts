@@ -6,8 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import type { AiReviewRecord, AppState, DraftReview, DraftReviewComment, DraftReviewSave, DraftReviewUpdate, FileReviewState, FocusScanRecord, GuideReviewRecord, ReviewEnd, ReviewMemoryProfile, ReviewMemoryRecord, StoredPullRequest } from "./types.js";
 
-import { draftContent } from "./draft-content.js";
-import { noDrafts } from "./draft-review-api.js";
+import { draftContent, noDrafts } from "./draft-content.js";
 import { hasAiDraftDisclosure } from "./review-draft-disclosure.js";
 import { reviewNotesRoot, reviewStatePath } from "./storage-paths.js";
 
@@ -424,7 +423,7 @@ export function createStateStore(runtime: StateStoreRuntime = defaultRuntime, pa
       rememberEndedDrafts(state, prKey, copies);
       state.draftReviews = [...(left == null ? [] : [left]), ...state.draftReviews.filter((review) => review.prKey !== prKey)];
       await writeState(state);
-      return { ...(left ?? noDrafts(prKey)), ended };
+      return { ...(left ?? noDrafts(prKey, runtime.now())), ended };
     });
   }
 

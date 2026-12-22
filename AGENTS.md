@@ -120,8 +120,11 @@ src/                    Node server (TypeScript, ESM, run via tsx)
                         HERDR_APP_HOME and HC_SESSION name its window
   draft-review-api.ts   Private drafts. Every page of a PR, in a browser or in Herdr, watches
                         `/api/draft-review/watch` and merges what Pi or another page changed
-                        (web/src/lib/draft-sync.ts). A page's save lists the drafts it removed (`deletedIds`), so
-                        the server keeps stored drafts the page has not seen; route every save and clear through this
+                        (web/src/lib/draft-sync.ts). A page's save lists the drafts it removed (`deletedIds`);
+                        any other stored draft is kept, as the page may not have seen it. Publishing and archiving
+                        end only what the page sent, in any version it knows the server has (`known`), so what is
+                        written meanwhile stays. State keeps fingerprints of ended drafts (`endedDrafts`): a late save
+                        cannot bring one back, and none is published twice. Route every save and clear through this
                         module so open pages hear of it
   types.ts              Shared backend types
 web/src/                React frontend (Vite)

@@ -154,12 +154,11 @@ async function emitNativeTerminalMessage(page: Page, message: Record<string, unk
   }, message);
 }
 
-async function loadDraftReviewFromTerminal(page: Page, comments: Array<{ id: string; path: string; line: number; startLine?: number; side: "RIGHT" | "LEFT"; body: string }>, body = "") {
+async function loadDraftReview(page: Page, comments: Array<{ id: string; path: string; line: number; startLine?: number; side: "RIGHT" | "LEFT"; body: string }>, body = "") {
   if (openedPr == null) throw new Error("Missing opened PR");
-  await mockNativeTerminal(page);
-  await openSideTab(page, "Pi");
-  await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeVisible();
-  await emitNativeTerminalMessage(page, { type: "draftReview", draftReview: { prKey: openedPr.key, headSha: openedPr.headSha, event: "COMMENT", body, comments, updatedAt: "now" } });
+  const saved = await page.request.post("/api/draft-review/save", { data: { prKey: openedPr.key, headSha: openedPr.headSha, event: "COMMENT", body, comments } });
+  expect(saved.ok()).toBe(true);
+  await expect(page.locator(".files .draft-card")).toHaveCount(comments.length);
 }
 
 function inboxPrItem(id: string, title: string, url: string) {
@@ -1329,7 +1328,7 @@ test("creates, edits, and removes draft comments", async ({ page }) => {
   const path = await row.getAttribute("data-path");
   const line = Number.parseInt(await row.getAttribute("data-line") ?? "", 10);
   if (path == null || !Number.isInteger(line)) throw new Error("Missing draft target");
-  await loadDraftReviewFromTerminal(page, [{ id: "editable-draft", path, line, side: "RIGHT", body: "first draft" }]);
+  await loadDraftReview(page, [{ id: "editable-draft", path, line, side: "RIGHT", body: "first draft" }]);
   await openSideTab(page, "Review");
 
   await expect(page.locator(".review-summary .draft-card").first()).toContainText("first draft");
@@ -1397,7 +1396,7 @@ test("moves local drafts into a private GitHub review", async ({ page }) => {
   const path = await row.getAttribute("data-path");
   const line = Number(await row.getAttribute("data-line"));
   if (path == null || !Number.isFinite(line)) throw new Error("Missing diff target");
-  await loadDraftReviewFromTerminal(page, [{ id: "private-draft", path, line, side: "RIGHT", body: "keep this private" }]);
+  await loadDraftReview(page, [{ id: "private-draft", path, line, side: "RIGHT", body: "keep this private" }]);
   const githubReview = { id: "pending-review", body: "", updatedAt: "now", comments: [{ id: "private-comment", path, line, startLine: null, subjectType: "LINE", body: "keep this private", url: "https://github.com/comment" }] };
   let requestBody: unknown;
   await page.route("**/api/github-draft-review/comments", async (route) => {
@@ -1434,7 +1433,7 @@ test("copies individual inline drafts, including edits, and reports clipboard fa
   const line = Number(await row.getAttribute("data-line"));
   if (path == null || !Number.isInteger(line)) throw new Error("Missing draft target");
   const body = "Keep **this Markdown**.\n\nOnly this comment.";
-  await loadDraftReviewFromTerminal(page, [{ id: "single-copy", path, line, side: "RIGHT", body }]);
+  await loadDraftReview(page, [{ id: "single-copy", path, line, side: "RIGHT", body }]);
   const draft = page.locator(".inline-thread.draft .draft-card");
   await draft.getByRole("button", { name: "Copy draft comment", exact: true }).click();
   await expect(draft.getByRole("button", { name: "Copied draft comment", exact: true })).toBeVisible();
@@ -1455,7 +1454,7 @@ test("copies all draft comments with diff context", async ({ page, context }) =>
   const path = await row.getAttribute("data-path");
   const line = Number.parseInt(await row.getAttribute("data-line") ?? "", 10);
   if (path == null || !Number.isInteger(line)) throw new Error("Missing draft target");
-  await loadDraftReviewFromTerminal(page, [{ id: "handoff-draft", path, line, side: "RIGHT", body: "send this to another agent" }]);
+  await loadDraftReview(page, [{ id: "handoff-draft", path, line, side: "RIGHT", body: "send this to another agent" }]);
   await openSideTab(page, "Review");
   await page.getByRole("button", { name: "More review actions" }).click();
   await page.getByRole("menuitem", { name: "Copy draft context" }).click();
@@ -1529,7 +1528,7 @@ test("supports multiline draft ranges", async ({ page }) => {
   await page.mouse.up();
   const path = await rows.nth(3).getAttribute("data-path");
   if (path == null) throw new Error("Missing range path");
-  await loadDraftReviewFromTerminal(page, [{ id: "range-draft", path, line: Number.parseInt(lastLine, 10), startLine: Number.parseInt(firstLine, 10), side: "RIGHT", body: "range draft" }]);
+  await loadDraftReview(page, [{ id: "range-draft", path, line: Number.parseInt(lastLine, 10), startLine: Number.parseInt(firstLine, 10), side: "RIGHT", body: "range draft" }]);
 
   await openSideTab(page, "Review");
   await expect(page.locator(".review-summary .draft-card", { hasText: "range draft" })).toContainText(`${firstLine}-${lastLine}`);
@@ -1620,7 +1619,7 @@ test("archives local drafts without publishing them", async ({ page }) => {
   const path = await row.getAttribute("data-path");
   const line = Number.parseInt(await row.getAttribute("data-line") ?? "", 10);
   if (path == null || !Number.isInteger(line)) throw new Error("Missing archive target");
-  await loadDraftReviewFromTerminal(page, [{ id: "archive-draft", path, line, side: "RIGHT", body: "Keep this review local." }]);
+  await loadDraftReview(page, [{ id: "archive-draft", path, line, side: "RIGHT", body: "Keep this review local." }]);
   let archivePayload: Record<string, unknown> | null = null;
   await page.route("**/api/review/archive", async (route) => {
     archivePayload = route.request().postDataJSON() as Record<string, unknown>;
@@ -1712,7 +1711,7 @@ test("shows failed review inline draft diagnostics", async ({ page }) => {
   const path = await row.getAttribute("data-path");
   const line = Number.parseInt(await row.getAttribute("data-line") ?? "", 10);
   if (path == null || !Number.isInteger(line)) throw new Error("Missing draft target");
-  await loadDraftReviewFromTerminal(page, [{ id: "abc", path, line, side: "RIGHT", body: "stale line draft" }]);
+  await loadDraftReview(page, [{ id: "abc", path, line, side: "RIGHT", body: "stale line draft" }]);
   await openSideTab(page, "Review");
   await page.getByRole("button", { name: /Publish to GitHub/ }).click();
 
@@ -2475,7 +2474,8 @@ test("opens a line comment by default and starts Pi on demand", async ({ page })
   const line = Number.parseInt(await row.getAttribute("data-line") ?? "", 10);
   if (path == null || !Number.isInteger(line) || openedPr == null) throw new Error("Missing terminal draft target");
   const body = "Terminal-created review draft.";
-  await emitNativeTerminalMessage(page, { type: "draftReview", draftReview: { prKey: openedPr.key, headSha: openedPr.headSha, event: "COMMENT", body: "", comments: [{ id: "terminal-draft", path, line, side: "RIGHT", body }], updatedAt: "now" } });
+  const drafted = await page.request.post("/api/pi/draft-comment", { data: { prKey: openedPr.key, headSha: openedPr.headSha, path, line, side: "RIGHT", body } });
+  expect(drafted.ok()).toBe(true);
   await openSideTab(page, "Review");
   await expect(page.locator(".review-summary .draft-card", { hasText: body })).toBeVisible();
 });
@@ -3474,7 +3474,7 @@ test("copies local draft comments in a feedback prompt from the Review tab and a
     const [result, companion] = kind === main.kind ? [main, focus] : [focus, main];
     await route.fulfill({ json: { run: { id: `run-${pass}`, prKey, headSha, kind, status: "complete", startedAt: base.createdAt, result, companion: pass === 3 ? undefined : companion } } });
   });
-  await loadDraftReviewFromTerminal(page, [{ id: "feedback-draft", path, line: lineNumber, side: "RIGHT", body: "Keep this local feedback out of GitHub." }]);
+  await loadDraftReview(page, [{ id: "feedback-draft", path, line: lineNumber, side: "RIGHT", body: "Keep this local feedback out of GitHub." }]);
   await openSideTab(page, "Review");
   await expect(page.locator(".review-summary .draft-card", { hasText: "Keep this local feedback out of GitHub." })).toBeVisible();
 

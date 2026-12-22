@@ -322,12 +322,6 @@ test("attaches a peer to one persistent Pi PTY", async (t) => {
   assert.equal(spawns.length, 1);
   assert.deepEqual(second.messages, [{ type: "ready", pid: 42 }, { type: "output", data: "native output" }]);
 
-
-  const draftReview = { prKey: "github.com/org/repo#1", headSha: "abcdef1234567", event: "COMMENT" as const, body: "", comments: [], updatedAt: "now" };
-  await manager.broadcastDraftReview("github.com/org/repo#1", draftReview);
-  assert.deepEqual(first.messages.at(-1), { type: "draftReview", draftReview });
-  assert.deepEqual(second.messages.at(-1), { type: "draftReview", draftReview });
-
   // One pty, several views: the view being used owns the size, so none draws a layout for another
   // view's grid (clipped columns, dead rows, an unreachable "jump to latest" bar).
   second.messageListener(JSON.stringify({ type: "resize", cols: 80, rows: 20 }));
@@ -731,9 +725,9 @@ test("a page without a terminal here gets its PR's drafts: the current ones, the
   const [first, second] = [new FakePeer(), new FakePeer()];
   await manager.watchDrafts(first, "pr1");
   await manager.watchDrafts(second, "pr2");
-  await manager.broadcastDraftReview("pr1", review("pr1", "new"));
+  await manager.announceDraftReview("pr1", review("pr1", "new"));
   first.closeListener();
-  await manager.broadcastDraftReview("pr1", review("pr1", "after close"));
+  await manager.announceDraftReview("pr1", review("pr1", "after close"));
   assert.deepEqual(first.messages, ["saved", "new"].map((body) => ({ type: "draftReview", draftReview: review("pr1", body) })));
   // A page that slept through its drafts being submitted elsewhere must drop them, not save them back.
   assert.deepEqual(second.messages.map((message) => message.type === "draftReview" && [message.draftReview.prKey, message.draftReview.comments]), [["pr2", []]]);

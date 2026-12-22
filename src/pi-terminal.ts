@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 
 import type { IPty } from "node-pty";
 
-import { noDrafts } from "./draft-review-api.js";
+import { noDrafts } from "./draft-content.js";
 import { ghstackWorkspaceInstructions } from "./ghstack-guidance.js";
 import { MAX_TERMINAL_CONTEXT_CHARS } from "./pi-terminal-context.js";
 import { reviewSessionRoot } from "./storage-paths.js";
@@ -640,7 +640,7 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
       const draftReview = await deps.getDraftReview?.(prKey);
       if (closed) return;
       draftWatchers.set(peer, prKey);
-      peer.send({ type: "draftReview", draftReview: draftReview ?? noDrafts(prKey) });
+      peer.send({ type: "draftReview", draftReview: draftReview ?? noDrafts(prKey, new Date().toISOString()) });
     } catch (error) {
       deps.logger?.error("pi-terminal", "draft watch failed", { prKey, error: error instanceof Error ? error.message : String(error) });
       peer.close(1011, "Could not read drafts");
@@ -650,16 +650,6 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
   /** Tell the PR's open pages. */
   async function announceDraftReview(prKey: string, draftReview: DraftReviewUpdate): Promise<void> {
     for (const [peer, watched] of draftWatchers) if (watched === prKey) peer.send({ type: "draftReview", draftReview });
-  }
-
-  async function broadcastDraftReview(prKey: string, draftReview: DraftReview): Promise<void> {
-    await announceDraftReview(prKey, draftReview);
-    const matching = [...sessions.entries()].filter(([key]) => key.startsWith(`${prKey}\0`));
-    const settled = await Promise.allSettled(matching.map(([, session]) => session));
-    for (const result of settled) {
-      if (result.status !== "fulfilled") continue;
-      for (const peer of result.value.peers) peer.send({ type: "draftReview", draftReview });
-    }
   }
 
   function deleteSession(prKey: string, sessionName: string): Promise<void> {
@@ -707,7 +697,7 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
     return [...sessions.keys()].some((key) => key.startsWith(`${prKey}\0`));
   }
 
-  return { announceDraftReview, attach, broadcastDraftReview, deleteSession, dispose, disposePr, hasLiveSession, herdrLaunch, watchDrafts };
+  return { announceDraftReview, attach, deleteSession, dispose, disposePr, hasLiveSession, herdrLaunch, watchDrafts };
 }
 
 export type PiTerminalManager = ReturnType<typeof createPiTerminalManager>;

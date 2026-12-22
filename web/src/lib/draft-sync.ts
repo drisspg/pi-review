@@ -4,8 +4,6 @@ import { draftContent } from "../../../src/draft-content";
 import type { DraftComment, DraftReview, DraftReviewUpdate, ReviewText } from "../types";
 import { readUnsent, storeUnsent } from "./unsent-storage";
 
-export const noDrafts = (prKey: string): DraftReview => ({ prKey, headSha: "", event: "COMMENT", body: "", comments: [], updatedAt: "" });
-
 const content = (draft: DraftComment | undefined) => draft && draftContent(draft);
 export const sameDrafts = (a: DraftComment[], b: DraftComment[]): boolean => a.map(content).join() === b.map(content).join();
 

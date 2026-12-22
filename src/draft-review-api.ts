@@ -1,4 +1,5 @@
 import type { DraftReview, DraftReviewComment, DraftReviewSave, DraftReviewUpdate, ReviewEnd } from "./types.js";
+import { noDrafts } from "./draft-content.js";
 import { reviewSubmitCommentsFromPayload } from "./review-submit-api.js";
 
 export type DraftReviewApiDeps = {
@@ -41,11 +42,6 @@ export function reviewEndFromPayload(payload: Record<string, unknown>): ReviewEn
   return { ended: draftReviewFromPayload({ body: "", ...payload, prKey: "", headSha: "", comments, deletedIds: undefined }), known: known.map(draftReviewFromPayload) };
 }
 
-/** What pages are told about a PR without drafts. */
-export function noDrafts(prKey: string): DraftReview {
-  return { prKey, headSha: "", event: "COMMENT", body: "", comments: [], updatedAt: new Date().toISOString() };
-}
-
 export function createDraftReviewApi(deps: DraftReviewApiDeps): DraftReviewApi {
   async function end(prKey: string, review: ReviewEnd): Promise<DraftReviewUpdate> {
     const draftReview = await deps.endDraftReview(prKey, review);
@@ -58,7 +54,7 @@ export function createDraftReviewApi(deps: DraftReviewApiDeps): DraftReviewApi {
     const prKey = payload.prKey.trim();
     await deps.clearDraftReview(prKey);
     // Only once the drafts are gone, so no page can autosave them back.
-    await deps.notifyDraftReview(prKey, noDrafts(prKey));
+    await deps.notifyDraftReview(prKey, noDrafts(prKey, new Date().toISOString()));
     return { ok: true };
   }
 

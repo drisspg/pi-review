@@ -6,7 +6,6 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import "./PiTerminal.css";
 
-import type { DraftReview } from "../types";
 import { noteActivity } from "../lib/activity";
 import { terminalWebSocketUrl, type PiTerminalTarget } from "../lib/terminal-url";
 
@@ -19,7 +18,6 @@ const WATCH_WINDOW_MS = 5_000;
 type PiTerminalServerMessage =
   | { type: "ready"; pid: number }
   | { type: "output"; data: string }
-  | { type: "draftReview"; draftReview: DraftReview }
   | { type: "exit"; exitCode: number; signal: number }
   | { type: "error"; message: string };
 
@@ -76,15 +74,13 @@ function useGpuRenderer(terminal: Terminal, surface: HTMLElement): void {
  * Each change of a nonzero `focusRequest` moves keyboard focus into a connected terminal; a terminal
  * still connecting takes focus once it is ready, since input typed before then cannot reach Pi.
  */
-export function PiTerminal({ prKey, headSha, session = "main", context, target, compact = false, focusRequest = 0, onDraftReview }: { prKey: string; headSha: string; session?: string; context?: string; target?: PiTerminalTarget; compact?: boolean; focusRequest?: number; onDraftReview?: (draftReview: DraftReview) => void }) {
+export function PiTerminal({ prKey, headSha, session = "main", context, target, compact = false, focusRequest = 0 }: { prKey: string; headSha: string; session?: string; context?: string; target?: PiTerminalTarget; compact?: boolean; focusRequest?: number }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
-  const onDraftReviewRef = useRef(onDraftReview);
   const [status, setStatus] = useState<TerminalStatus>("connecting");
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => { onDraftReviewRef.current = onDraftReview; }, [onDraftReview]);
   // Before `ready`, the ready handler focuses the terminal.
   useEffect(() => { if (focusRequest > 0 && status === "connected") terminalRef.current?.focus(); }, [focusRequest]);
   useEffect(() => {
@@ -191,8 +187,6 @@ export function PiTerminal({ prKey, headSha, session = "main", context, target, 
         watch.chars += chars;
         if (watch.chars >= WATCHED_OUTPUT_CHARS && onScreen) noteActivity();
         terminal.write(message.data, () => acknowledgeOutput(chars));
-      } else if (message.type === "draftReview") {
-        onDraftReviewRef.current?.(message.draftReview);
       } else if (message.type === "exit") {
         setStatus("closed");
         terminal.write(`\r\n\x1b[2mPi exited (${message.exitCode}). Reopen the terminal to continue this session.\x1b[0m\r\n`);
