@@ -1,4 +1,4 @@
-import type { DraftComment, FocusArea, OpenResponse, PullReviewComment, Target, Thread } from "../types";
+import type { DraftComment, FocusArea, OpenResponse, PullFile, PullReviewComment, Target, Thread } from "../types";
 
 import { groupReplyThreads } from "../../../src/review-threads";
 import { parsePatchRows } from "./diff";
@@ -21,7 +21,7 @@ export type DiffAnnotationIndex = {
   draftsByTarget: Map<string, DraftComment[]>;
   focusAreasByTarget: Map<string, FocusArea[]>;
   /** Every line thread ending on the row, oldest first: a range and its last line are separate threads. */
-  threadsByTarget: Map<string, Thread[]>;
+  threadsByTarget: Map<string, LineThread[]>;
   openThreadRangeTargets: Set<string>;
 };
 
@@ -77,7 +77,7 @@ export function groupReviewComments(comments: PullReviewComment[]): PullReviewCo
   return groupReplyThreads(comments);
 }
 
-export function buildDiffAnnotationIndex(comments: PullReviewComment[], drafts: DraftComment[], threads: Record<string, Thread>, focusAreas: FocusArea[]): DiffAnnotationIndex {
+export function buildDiffAnnotationIndex(comments: PullReviewComment[], drafts: DraftComment[], threads: Record<string, LineThread>, focusAreas: FocusArea[]): DiffAnnotationIndex {
   const commentThreadsByFile = new Map<string, PullReviewComment[][]>();
   const commentThreadsByTarget = new Map<string, PullReviewComment[][]>();
   for (const commentThread of groupReviewComments(comments)) {
@@ -101,7 +101,7 @@ export function buildDiffAnnotationIndex(comments: PullReviewComment[], drafts: 
     focusAreasByTarget.set(key, [...(focusAreasByTarget.get(key) ?? []), area]);
   }
 
-  const threadsByTarget = new Map<string, Thread[]>();
+  const threadsByTarget = new Map<string, LineThread[]>();
   const openThreadRangeTargets = new Set<string>();
   for (const thread of Object.values(threads)) {
     const key = diffAnnotationTargetKey(thread.target);
@@ -115,4 +115,82 @@ export function buildDiffAnnotationIndex(comments: PullReviewComment[], drafts: 
 
 export function targetLabel(target: Pick<Target, "path" | "line" | "startLine">): string {
   return `${target.path}:${target.line == null ? "file" : target.startLine != null && target.startLine !== target.line ? `${target.startLine}-${target.line}` : target.line}`;
+}
+
+/** A line thread with the key its comment text is kept under. */
+export type LineThread = Thread & { commentKey: string };
+
+type CommentedLines = { path: string; side: Target["side"]; startLine: number | null; line: number | null; code: string | null };
+
+const patchLinesByFile = new WeakMap<PullFile, Map<string, { text: string; hunk: string }>>();
+
+function patchLines(file: PullFile): Map<string, { text: string; hunk: string }> {
+  const known = patchLinesByFile.get(file);
+  if (known != null) return known;
+  const lines = new Map<string, { text: string; hunk: string }>();
+  for (const { oldLine, newLine, text, hunk } of parsePatchRows(file.patch)) {
+    if (newLine != null) lines.set(`RIGHT:${newLine}`, { text: text.slice(1), hunk });
+    else if (oldLine != null) lines.set(`LEFT:${oldLine}`, { text: text.slice(1), hunk });
+  }
+  patchLinesByFile.set(file, lines);
+  return lines;
+}
+
+/** The first and last commented line, enough to recognise them once they move; null for lines the patch does not show. */
+function commentedCode(file: PullFile | undefined, side: Target["side"], startLine: number, line: number): string | null {
+  if (file == null) return null;
+  const first = patchLines(file).get(`${side}:${startLine}`);
+  const last = patchLines(file).get(`${side}:${line}`);
+  return first == null || last == null ? null : [first, last].map(({ text }) => text.slice(0, 200)).join("\n");
+}
+
+/** Names a line comment by place and code: once other code has that line number, a comment there is a different one. */
+export function lineCommentKey({ path, side, line, startLine }: Omit<Target, "hunk">, files: PullFile[]): string {
+  const start = startLine ?? line;
+  const code = line == null || start == null ? null : commentedCode(files.find((file) => file.filename === path), side, start, line);
+  return `line:${JSON.stringify([path, side, start, line, code])}`;
+}
+
+export function commentedLines(commentKey: string): CommentedLines | null {
+  if (!commentKey.startsWith("line:")) return null;
+  const [path, side, startLine, line, code] = JSON.parse(commentKey.slice("line:".length)) as [string, Target["side"], number | null, number | null, string | null];
+  return { path, side, startLine, line, code };
+}
+
+/** Where the commented lines are in these files: at their old number, or at the only other place with that code. */
+function findCommentedLines({ path, side, startLine, line, code }: CommentedLines, files: PullFile[]): Target | null {
+  const file = files.find((candidate) => candidate.filename === path);
+  if (file == null) return null;
+  if (line == null || startLine == null) return file.patch == null ? { path, side, line: null, hunk: "" } : null;
+  if (code == null) return null;
+  const span = line - startLine;
+  const matches = (end: number) => commentedCode(file, side, end - span, end) === code;
+  const ends = matches(line) ? [line] : [...patchLines(file).keys()].filter((name) => name.startsWith(side)).map((name) => Number(name.slice(side.length + 1))).filter(matches);
+  if (ends.length !== 1) return null;
+  return { path, side, line: ends[0], ...(span === 0 ? {} : { startLine: ends[0] - span }), hunk: patchLines(file).get(`${side}:${ends[0]}`)?.hunk ?? "" };
+}
+
+/**
+ * The line threads to show: the opened ones, plus a folded one for each unsent line comment without one, so no text
+ * is kept without a sign of it. `unplaced` are the comments whose lines are gone or cannot be told apart.
+ */
+export function placeLineComments(threads: Record<string, Thread>, unsentKeys: readonly string[], files: PullFile[]): { threads: Record<string, LineThread>; unplaced: string[] } {
+  const placed: Record<string, LineThread> = Object.fromEntries(Object.entries(threads).map(([key, thread]) => [key, { ...thread, commentKey: lineCommentKey(thread.target, files) }]));
+  const shown = new Set(Object.values(placed).map((thread) => thread.commentKey));
+  const unplaced: string[] = [];
+  for (const commentKey of unsentKeys) {
+    const lines = shown.has(commentKey) ? null : commentedLines(commentKey);
+    if (lines == null) continue;
+    const target = findCommentedLines(lines, files);
+    const key = target == null ? "" : targetKey(target);
+    const thread = placed[key];
+    if (target == null || (thread != null && unsentKeys.includes(thread.commentKey))) unplaced.push(commentKey);
+    else placed[key] = { ...(thread ?? { key, target, collapsed: true }), commentKey };
+  }
+  return { threads: placed, unplaced };
+}
+
+/** Threads to keep as they are when `next` files replace `previous`: a comment whose lines changed shows up where they went. */
+export function keepUnmovedThreads(threads: Record<string, Thread>, previous: PullFile[], next: PullFile[]): Record<string, Thread> {
+  return Object.fromEntries(Object.entries(threads).filter(([, { terminalOpen, target }]) => terminalOpen === true || lineCommentKey(target, previous) === lineCommentKey(target, next)));
 }

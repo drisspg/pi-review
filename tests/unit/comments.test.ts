@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { applyCommentEdit, buildDiffAnnotationIndex, diffAnnotationTargetKey, focusCommentAnchor, foldTimeline } from "../../web/src/lib/comments.js";
-import type { DraftComment, FocusArea, PullReviewComment, Thread } from "../../web/src/types.js";
+import { applyCommentEdit, buildDiffAnnotationIndex, diffAnnotationTargetKey, focusCommentAnchor, foldTimeline, keepUnmovedThreads, lineCommentKey, placeLineComments, type LineThread } from "../../web/src/lib/comments.js";
+import type { DraftComment, FocusArea, PullFile, PullReviewComment, Thread } from "../../web/src/types.js";
 
 const lineKey = (line: number) => diffAnnotationTargetKey({ path: "src/a.ts", side: "RIGHT", line });
 
@@ -14,7 +14,7 @@ test("diff annotation index groups comments and indexes row annotations", () => 
   const comments = [reviewComment({}), reviewComment({ id: 2, in_reply_to_id: 1, body: "reply" })];
   const drafts: DraftComment[] = [{ id: "draft", path: "src/a.ts", line: 10, side: "RIGHT", body: "draft" }];
   const focusAreas: FocusArea[] = [{ id: "focus", path: "src/a.ts", startLine: 10, endLine: 12, title: "Focus", body: "body" }];
-  const thread: Thread = { key: "thread", target: { path: "src/a.ts", startLine: 9, line: 11, side: "RIGHT", hunk: "" }, collapsed: false, draft: "", messages: [] };
+  const thread: LineThread = { key: "thread", target: { path: "src/a.ts", startLine: 9, line: 11, side: "RIGHT", hunk: "" }, collapsed: false, commentKey: "line" };
 
   const index = buildDiffAnnotationIndex(comments, drafts, { thread }, focusAreas);
 
@@ -37,7 +37,7 @@ test("focus drafts use a reviewable HEAD range, or one line inside the finding",
 });
 
 test("diff annotation index excludes collapsed thread ranges", () => {
-  const thread: Thread = { key: "thread", target: { path: "src/a.ts", startLine: 9, line: 11, side: "RIGHT", hunk: "" }, collapsed: true, draft: "", messages: [] };
+  const thread: LineThread = { key: "thread", target: { path: "src/a.ts", startLine: 9, line: 11, side: "RIGHT", hunk: "" }, collapsed: true, commentKey: "line" };
 
   const index = buildDiffAnnotationIndex([], [], { thread }, []);
 
@@ -76,4 +76,50 @@ test("long timelines fold their middle, and the button count matches what is hid
   assert.equal(folded.head.length + folded.hidden + folded.tail.length, 9);
   assert.deepEqual(folded.tail, [7, 8, 9], "the newest comments, where mentions land, stay visible");
   assert.deepEqual(foldTimeline(ids(9), true).head, ids(9));
+});
+
+/** A file whose patch adds these lines, the first as line 1. */
+const added = (...lines: string[]) => [{ filename: "src/a.ts", patch: [`@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)].join("\n") } as PullFile];
+const at = (line: number, startLine?: number) => ({ path: "src/a.ts", side: "RIGHT" as const, line, startLine, hunk: "" });
+const placedLines = (threads: Record<string, Thread>, keys: string[], files: PullFile[]) => {
+  const { threads: placed, unplaced } = placeLineComments(threads, keys, files);
+  return { lines: Object.values(placed).map(({ target, commentKey, collapsed }) => [target.startLine ?? target.line, target.line, commentKey, collapsed]), unplaced };
+};
+
+test("an unsent line comment follows its code to a new line number", () => {
+  const before = added("one", "two", "three");
+  const line = lineCommentKey(at(2), before);
+  const range = lineCommentKey(at(3, 2), before);
+  assert.deepEqual(placedLines({}, [line, range], before), { lines: [[2, 2, line, true], [2, 3, range, true]], unplaced: [] });
+  assert.deepEqual(placedLines({}, [line, range], added("new", "one", "two", "three")), { lines: [[3, 3, line, true], [3, 4, range, true]], unplaced: [] });
+});
+
+test("an unsent line comment is unplaced once its code is gone, ambiguous or in another file", () => {
+  const key = lineCommentKey(at(2), added("one", "two"));
+  for (const files of [added("one", "other"), added("two", "one", "two", "x").map((file) => ({ ...file, patch: file.patch?.replace("+one", "+two").replace("+two\n+two", "+two\n+y") })), []]) {
+    assert.deepEqual(placedLines({}, [key], files), { lines: [], unplaced: [key] });
+  }
+});
+
+test("a comment on the line that took an unsent comment's number starts empty", () => {
+  const after = added("new", "one", "two");
+  const moved = lineCommentKey(at(2), added("one", "two"));
+  const thread: Thread = { key: "src/a.ts:RIGHT:2:2", target: at(2), collapsed: false };
+  const { lines } = placedLines({ [thread.key]: thread }, [moved], after);
+  assert.deepEqual(lines, [[2, 2, lineCommentKey(at(2), after), false], [3, 3, moved, true]]);
+});
+
+test("opening the line an unsent comment moved to shows its text, unless that line has a text of its own", () => {
+  const after = added("new", "one", "two");
+  const moved = lineCommentKey(at(2), added("one", "two"));
+  const own = lineCommentKey(at(3), after);
+  const threads = { "src/a.ts:RIGHT:3:3": { key: "src/a.ts:RIGHT:3:3", target: at(3), collapsed: false } };
+  assert.deepEqual(placedLines(threads, [moved], after), { lines: [[3, 3, moved, false]], unplaced: [] });
+  assert.deepEqual(placedLines(threads, [own, moved], after), { lines: [[3, 3, own, false]], unplaced: [moved] });
+});
+
+test("new commits close only the comment boxes whose lines changed", () => {
+  const box = (line: number, terminalOpen = false): Thread => ({ key: String(line), target: at(line), collapsed: false, terminalOpen });
+  const threads = { 1: box(1), 2: box(2), 3: box(3, true) };
+  assert.deepEqual(Object.keys(keepUnmovedThreads(threads, added("one", "two", "three"), added("one", "new", "two"))), ["1", "3"]);
 });

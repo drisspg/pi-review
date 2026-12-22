@@ -149,7 +149,6 @@ function GitHubCommentView({ comment, commentKind, prUrl, refreshGithubActivity,
     });
   }
   function startEditing() {
-    setUnfinished(unfinished ?? comment.body);
     clearError();
     setEditing(true);
     setFolded(false);
@@ -159,7 +158,7 @@ function GitHubCommentView({ comment, commentKind, prUrl, refreshGithubActivity,
     clearError();
     setEditing(false);
   }
-  const content = editing ? <CommentEditor body={body} submitting={submitting} error={error} onChange={setUnfinished} onCancel={cancelEditing} onSave={() => void saveEdit()} /> : <MarkdownText text={body} />;
+  const content = editing ? <CommentEditor body={body} submitting={submitting} error={error} onChange={(value) => setUnfinished(value === comment.body ? undefined : value)} onCancel={cancelEditing} onSave={() => void saveEdit()} /> : <MarkdownText text={body} />;
   if (headless) return <div className="github-comment headless"><div className="github-comment-body">{!editing && <Button variant="muted" className="small-muted-button github-comment-edit-button" onClick={startEditing}>Edit</Button>}{content}</div></div>;
   return <div className={`github-comment${bot ? " bot" : ""}${folded ? " folded" : ""}`} style={{ "--commenter": commenterColor(login) } as React.CSSProperties}>
     <div className="avatar" aria-hidden="true">{bot ? <HubotIcon size={16} /> : login.slice(0, 1).toUpperCase()}</div>

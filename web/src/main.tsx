@@ -8,7 +8,8 @@ import { Button } from "./components/Button";
 import { FocusCommentButton, FocusCommentContext } from "./components/FocusComment";
 import { CodeText, InlineSnippetsProvider, MarkdownText } from "./components/Markdown";
 import { MarkdownEditor } from "./components/MarkdownEditor";
-import { UnfinishedCommentsProvider, useUnfinishedComment } from "./components/UnfinishedComments";
+import { UnfinishedCommentsProvider, unfinishedComments, useUnfinishedComment } from "./components/UnfinishedComments";
+import { UnplacedComments, UnsentCommentsMenu, unplacedComments, type UnsentComment } from "./components/UnsentComments";
 import { ModalShell } from "./components/Modal";
 import { OverviewPage, openOverviewInTab } from "./components/OverviewPage";
 import { Tab, TabList, TabPanel, Tabs } from "./components/Tabs";
@@ -23,7 +24,7 @@ import { splitStackBlock } from "./lib/stack";
 import { PytorchQueuesPanel, PytorchWorkflowStrip } from "./components/PytorchWorkflow";
 import { CommentEditContext, ExistingComments, ExistingReviewThread } from "./components/Threads";
 import type { PiTerminalTarget } from "./components/PiTerminal";
-import { applyCommentEdit, buildDiffAnnotationIndex, commentLocationLabel, commentTarget, commentThreadDomId, diffAnnotationTargetKey, targetKey, targetLabel, type CommentEdit, type DiffAnnotationIndex } from "./lib/comments";
+import { applyCommentEdit, buildDiffAnnotationIndex, commentLocationLabel, commentTarget, commentThreadDomId, commentedLines, diffAnnotationTargetKey, keepUnmovedThreads, placeLineComments, targetKey, targetLabel, type CommentEdit, type DiffAnnotationIndex, type LineThread } from "./lib/comments";
 import { contextGap, contextRowsFromText, expandContextGap, isTargetInSelection, remainingContext, type ContextGap, type ExpandedGap, parsePatchRows, parsePatchSetSections, targetFromPoint, targetFromRow, type PatchSeedTexts } from "./lib/diff";
 import { loadFileText } from "./lib/file-text";
 import { writeClipboard } from "./lib/dom";
@@ -921,6 +922,7 @@ function App() {
   applyActivityRef.current = (data) => {
     cacheReview(data);
     activeReviewHeadRef.current = data.pr.headSha;
+    if (review != null) setThreads((current) => keepUnmovedThreads(current, review.files, data.files));
     setReview(data);
     setOpenFiles((current) => ({ ...initialOpenFiles(data), ...current }));
     showAiReviewRecord(data.aiReview);
@@ -1709,7 +1711,10 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
     window.addEventListener("keydown", restorePanel);
     return () => window.removeEventListener("keydown", restorePanel);
   }, [sideFocused]);
-  const annotations = useMemo(() => buildDiffAnnotationIndex(props.review.comments, props.drafts, threads, props.focusAreas), [props.review.comments, props.drafts, threads, props.focusAreas]);
+  const commentStore = unfinishedComments(pr.key);
+  const unsentKeys = useSyncExternalStore(commentStore.subscribeKeys, commentStore.keys);
+  const lineComments = useMemo(() => placeLineComments(threads, unsentKeys, props.review.files), [threads, unsentKeys, props.review.files]);
+  const annotations = useMemo(() => buildDiffAnnotationIndex(props.review.comments, props.drafts, lineComments.threads, props.focusAreas), [props.review.comments, props.drafts, lineComments.threads, props.focusAreas]);
   /**
    * Show the diff and scroll to the element `find` returns once it renders. A focused panel hides the
    * diff, so it is restored; on narrow layouts the side panel overlays the diff, so it is dismissed and
@@ -1742,6 +1747,23 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
       : target.line == null ? document.getElementById(`file-${target.path}`)
       : document.querySelector<HTMLElement>(`.diff-row[data-path="${CSS.escape(target.path)}"][data-line="${target.line}"][data-side="${target.side}"]`));
   }
+  /** Where an unsent comment is; one that lost its line or GitHub thread is `unplaced`, at the top of the diff. */
+  function locateUnsent(key: string): UnsentComment & { unplaced?: boolean } {
+    const thread = Object.values(lineComments.threads).find(({ commentKey }) => commentKey === key);
+    if (thread != null) return { key, label: targetLabel(thread.target), reveal: () => {
+      setDiffScope("all");
+      props.setThreads((current) => ({ ...current, [thread.key]: { ...thread, collapsed: false } }));
+      jumpToComment(thread.target);
+    } };
+    const [, action, kind, id] = key.match(/^(reply|edit):([^:]+):(.+)$/) ?? [];
+    const label = action === "edit" ? "Edit" : "Reply";
+    const comment = kind === "review" ? props.review.comments.find((candidate) => String(candidate.id) === id) : undefined;
+    if (comment != null) return { key, label: `${label} · ${commentLocationLabel(comment)}`, reveal: () => jumpToComment(commentTarget(comment), comment.in_reply_to_id ?? comment.id) };
+    if (id === "conversation" || (kind !== "review" && [...props.review.issueComments, ...props.review.reviewSummaries].some((candidate) => String(candidate.id) === id))) return { key, label: `${label} · conversation`, reveal: () => openSidePanel("comments") };
+    const lines = commentedLines(key);
+    return { key, label: lines == null ? `${label} · comment no longer on GitHub` : targetLabel(lines), unplaced: true, reveal: () => revealInDiff(unplacedComments) };
+  }
+  const unsentComments = unsentKeys.map(locateUnsent);
   /** Switch to the diff, open the finding's file, and scroll its inline card (or resolved pill) into view. */
   function jumpToFocusArea(area: FocusArea): void {
     if (props.openFiles[area.path] === false) props.setOpenFiles({ ...props.openFiles, [area.path]: true });
@@ -1776,7 +1798,7 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
   </>;
   const currentScanId = props.review.focusScans.find(scan => scan.id === props.piPanel.focusScanId && scan.headSha === pr.headSha)?.id;
   const gridTemplateColumns = sideCollapsed || sideFocused ? "minmax(0, 1fr)" : `minmax(0, 1fr) 12px ${props.sideWidth}px`;
-  return <UnfinishedCommentsProvider key={props.review.pr.key}><CommentEditContext.Provider value={props.recordCommentEdit}><PiTerminalPrContext.Provider value={{ prKey: props.review.pr.key, headSha: props.review.pr.headSha, onDraftReview: (draftReview) => props.setDrafts(draftReview.comments) }}><FocusResolutionContext.Provider value={{ viewedIds: props.piPanel.viewedFocusIds, saving: savingFocusResolution, toggle: toggleFocusResolution }}><FocusCommentContext.Provider value={{ currentScanId, files: props.review.files, addDraft: draft => props.setDrafts(current => [...current, draft]) }}><GitHubDraftContext.Provider value={props.githubDrafts}><div className={`review-page${sideFocused ? " panel-focused" : ""}`}>
+  return <UnfinishedCommentsProvider key={props.review.pr.key} prKey={props.review.pr.key}><CommentEditContext.Provider value={props.recordCommentEdit}><PiTerminalPrContext.Provider value={{ prKey: props.review.pr.key, headSha: props.review.pr.headSha, onDraftReview: (draftReview) => props.setDrafts(draftReview.comments) }}><FocusResolutionContext.Provider value={{ viewedIds: props.piPanel.viewedFocusIds, saving: savingFocusResolution, toggle: toggleFocusResolution }}><FocusCommentContext.Provider value={{ currentScanId, files: props.review.files, addDraft: draft => props.setDrafts(current => [...current, draft]) }}><GitHubDraftContext.Provider value={props.githubDrafts}><div className={`review-page${sideFocused ? " panel-focused" : ""}`}>
     <div className={`review-layout${sideCollapsed ? " side-collapsed" : ""}${sideFocused ? " side-focused" : ""}`} style={{ gridTemplateColumns }}>
       <div className="review-main">
         <PrHeaderStrip pr={props.review.pr} refreshingActivity={props.refreshingActivity} refresh={() => props.refreshGithubActivity(true)} />
@@ -1788,6 +1810,7 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
           </nav>
           {reviewMode === "diff" && <FileNavigator files={diffFiles} fileReviews={props.review.fileReviews} openFiles={props.openFiles} setOpenFiles={props.setOpenFiles} />}
           <div className="files-toolbar-actions">
+            <UnsentCommentsMenu prKey={pr.key} comments={unsentComments} />
             {reviewMode === "diff" && <>
               <ActionMenu trigger={<Button variant="muted" className="small-muted-button view-menu-button">View{diffScope === "since-review" ? " · since review" : ""} <ChevronDownIcon size={14} /></Button>}>
                 {canInterdiff && <ActionMenuItem onSelect={() => { const scope = diffScope === "all" ? "since-review" : "all"; logUsage("ui:diff-scope", { scope }); setInterdiffError(null); setDiffScope(scope); }}>{diffScope === "all" ? "Changes since last review" : "All changes"}</ActionMenuItem>}
@@ -1803,6 +1826,7 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
           </div>
         </div>
         {reviewMode === "guide" ? <GuideReview key={props.review.guideReview?.id ?? pr.headSha} review={props.review} chapters={guideChapters} guideReview={props.piPanel.guideReview} runGuideReview={props.piPanel.runGuideReview} overview={props.overview} runOverview={props.runOverview} explain={props.explain} runExplain={props.runExplain} onProgress={props.saveGuideProgress} renderDiff={renderGuideDiff} /> : <main className="files">
+          <UnplacedComments comments={unsentComments.filter(({ unplaced }) => unplaced)} />
           <PrSummary pr={props.review.pr} />
           {interdiffError != null && <div className="interdiff-banner" role="status">
             <span>Couldn't compare against your last-reviewed commit {shortSha(sinceSha ?? "")} (it may have been force-pushed away) — showing all changes. {interdiffError}</span>
@@ -2496,12 +2520,12 @@ ${area.title}${body.length > 0 ? `\n\n${body}` : ""}`} />}
   </div>;
 }
 
-function ThreadBox({ thread, prUrl, setThread, removeThread, addDraft }: { thread: Thread; prUrl: string; setThread: (thread: Thread) => void; removeThread: () => void; addDraft: (body: string) => void }) {
+function ThreadBox({ thread, prUrl, setThread, removeThread, addDraft }: { thread: LineThread; prUrl: string; setThread: (thread: Thread) => void; removeThread: () => void; addDraft: (body: string) => void }) {
   const review = useContext(PiTerminalPrContext);
   const terminalOpen = thread.terminalOpen === true;
   const { slotRef, maximized: expanded, slotStyle, toggle: toggleExpanded } = useMaximizeInPlace(!thread.collapsed);
   const [composing, setComposing] = useState(!terminalOpen);
-  const [unfinished, setDraft] = useUnfinishedComment(`line:${thread.key}`);
+  const [unfinished, setDraft] = useUnfinishedComment(thread.commentKey);
   const draft = unfinished ?? "";
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);

@@ -1023,6 +1023,234 @@ test("unfinished local comment survives folding its file", async ({ page }) => {
   await expect(editor).toHaveValue("Unfinished local note");
 });
 
+/** Reopen the PR as a fresh page load does, and wait for its diff. */
+async function reloadReview(page: Page) {
+  await page.reload();
+  await expect(page.locator(".review-layout")).toBeVisible({ timeout: 60_000 });
+}
+
+/** Choose an unsent comment from the review bar's list. */
+async function revealUnsent(page: Page, name: RegExp) {
+  await page.getByRole("button", { name: /^Unsent \d+$/ }).click();
+  await page.getByRole("menuitem", { name }).click();
+}
+
+test("unsent line and range comments come back after Home, a reload and in a new tab", async ({ page, context }) => {
+  const rows = await openFileWithAddedRows(page, 3);
+  const path = await rows.first().getAttribute("data-path");
+  const lines = await Promise.all([0, 1, 2].map((index) => rows.nth(index).getAttribute("data-line")));
+  const editor = page.getByRole("textbox", { name: "Review comment" });
+  await rows.first().click();
+  await editor.fill("Unsent line comment");
+  await rows.nth(1).click({ position: { x: 5, y: 5 } });
+  await rows.nth(2).click({ modifiers: ["Shift"], position: { x: 5, y: 5 } });
+  await editor.fill("Unsent range comment");
+
+  async function expectBoth(target: Page) {
+    const box = target.getByRole("textbox", { name: "Review comment" });
+    await expect(target.getByRole("button", { name: "Unsent 2" })).toBeInViewport();
+    await revealUnsent(target, new RegExp(`${path}:${lines[0]} ?Unsent line comment`));
+    await expect(box).toHaveValue("Unsent line comment");
+    await expect(box).toBeInViewport();
+    await revealUnsent(target, new RegExp(`${path}:${lines[1]}-${lines[2]} ?Unsent range comment`));
+    await expect(box).toHaveValue("Unsent range comment");
+    await expect(box).toBeInViewport();
+  }
+  await page.getByRole("link", { name: "Home" }).click();
+  await expect(page.locator(".review-layout")).toHaveCount(0);
+  await page.goBack();
+  await expectBoth(page);
+  await page.goto(`/#/review?pr=${encodeURIComponent(prUrl)}`);
+  await reloadReview(page);
+  await expectBoth(page);
+  const url = page.url();
+  await page.goto("about:blank");
+  const reopened = await context.newPage();
+  await reopened.goto(url);
+  await expect(reopened.locator(".review-layout")).toBeVisible({ timeout: 60_000 });
+  await expectBoth(reopened);
+});
+
+test("a reload while writing a comment returns to its open box", async ({ page }) => {
+  const rows = await openFileWithAddedRows(page, 1);
+  await rows.last().click();
+  const editor = page.getByRole("textbox", { name: "Review comment" });
+  await editor.pressSequentially("Half a sent");
+  await reloadReview(page);
+  await expect(editor).toHaveValue("Half a sent");
+  await expect(editor).toBeInViewport();
+});
+
+test("an unsent comment that was added or discarded does not come back", async ({ page }) => {
+  const rows = await openFileWithAddedRows(page, 2);
+  const editor = page.getByRole("textbox", { name: "Review comment" });
+  await rows.first().click();
+  await editor.fill("Added comment");
+  await page.getByRole("button", { name: "Add draft comment" }).click();
+  await rows.nth(1).click();
+  await editor.fill("Discarded comment");
+  await expect(page.getByRole("button", { name: "Unsent 1" })).toBeVisible();
+  await page.locator(".local-thread").getByRole("button", { name: "Discard comment" }).click();
+  await expect(page.getByRole("button", { name: /^Unsent/ })).toHaveCount(0);
+  await page.waitForTimeout(500); // The added draft reaches the server by autosave.
+  await reloadReview(page);
+  await expect(page.locator(".files .draft-card")).toContainText("Added comment");
+  await expect(page.getByRole("button", { name: /^Unsent/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Comment ·/ })).toHaveCount(0);
+});
+
+test("copied feedback and a submitted review leave an unsent comment out and in place", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => undefined); // WebKit knows neither name.
+  await mockNativeTerminal(page);
+  const rows = await openFileWithAddedRows(page, 1);
+  await rows.first().click();
+  await page.getByRole("textbox", { name: "Review comment" }).fill("Not ready to share");
+  await openReviewForm(page);
+  await page.getByPlaceholder("Overall review body").fill("Looks fine");
+  const submits: string[] = [];
+  await page.route("**/api/review/submit", async (route) => {
+    submits.push(route.request().postData() ?? "");
+    await route.fulfill({ json: { result: { ok: true }, pr: null } });
+  });
+  await page.route("**/api/review/archive", (route) => route.fulfill({ json: { memory: null } }));
+  const prompt = page.waitForRequest((request) => request.url().endsWith("/api/pi/prompt") && request.postDataJSON().mode === "review-feedback");
+  await page.locator(".review-summary").getByRole("button", { name: /^Copy feedback/ }).click();
+  expect((await prompt).postData()).not.toContain("Not ready to share");
+  await expect(page.getByPlaceholder("Overall review body")).toHaveValue("");
+  await page.getByPlaceholder("Overall review body").fill("Looks fine");
+  await page.getByRole("button", { name: "Publish to GitHub" }).click();
+  await expect(page.locator(".side")).toContainText("Review published to GitHub.");
+  expect(submits).toHaveLength(1);
+  expect(submits[0]).toContain("Looks fine");
+  expect(submits[0]).not.toContain("Not ready to share");
+  await expect(page.getByRole("button", { name: "Unsent 1" })).toBeVisible();
+});
+
+test("an unsent comment follows its line through new commits and is kept when the line is gone", async ({ page }) => {
+  // One small file whose patch the test controls, as new commits would change it.
+  let patchLines = ["one", "two", "three"];
+  let headSha = openedPr!.headSha;
+  await page.route("**/api/pr/{open,activity,refresh}", async (route) => {
+    const data = await (await route.fetch({ url: route.request().url().replace("/refresh", "/activity") })).json();
+    const file = { ...data.files[0], filename: "moved.py", status: "added", generated: false, additions: patchLines.length, deletions: 0, patch: [`@@ -0,0 +1,${patchLines.length} @@`, ...patchLines.map((line) => `+${line}`)].join("\n") };
+    await route.fulfill({ json: { ...data, pr: { ...data.pr, headSha }, files: [file], fileReviews: [] } });
+  });
+  await reloadReview(page);
+  const row = (line: number) => page.locator(`.diff-row[data-path="moved.py"][data-line="${line}"]`);
+  const editor = page.getByRole("textbox", { name: "Review comment" });
+  await row(2).click();
+  await editor.fill("About two");
+
+  patchLines = ["new", "one", "two", "three"];
+  headSha = "a".repeat(40);
+  await page.getByRole("button", { name: "Refresh pull request" }).click();
+  await expect(row(4)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Comment · moved.py:3" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Comment · moved.py:2" })).toHaveCount(0);
+  await row(3).click();
+  await expect(editor).toHaveValue("About two");
+
+  patchLines = ["new", "one", "three"];
+  headSha = "b".repeat(40);
+  await page.goto(`/#/review?pr=${encodeURIComponent(prUrl)}`);
+  await reloadReview(page);
+  const unplaced = page.getByRole("region", { name: "Unsent comments without a line" });
+  await expect(unplaced).toContainText("About two");
+  await expect(unplaced).toContainText("moved.py:2");
+  await revealUnsent(page, /moved.py:2/);
+  await expect(unplaced).toBeInViewport();
+  await unplaced.getByRole("button", { name: "Discard" }).click();
+  await expect(unplaced).toHaveCount(0);
+  await reloadReview(page);
+  await expect(page.getByRole("button", { name: /^Unsent/ })).toHaveCount(0);
+});
+
+test("two tabs on one PR keep each other's unsent comments and agree when one is added", async ({ page, context }) => {
+  const other = await context.newPage();
+  await other.goto(`/#/review?pr=${encodeURIComponent(prUrl)}`);
+  await expect(other.locator(".review-layout")).toBeVisible({ timeout: 60_000 });
+  const rows = await openFileWithAddedRows(page, 2);
+  const otherRows = await openFileWithAddedRows(other, 2);
+  const editor = page.getByRole("textbox", { name: "Review comment" });
+  const otherEditor = other.getByRole("textbox", { name: "Review comment" });
+  await rows.first().click();
+  await editor.fill("From the first tab");
+  await otherRows.nth(1).click();
+  await otherEditor.fill("From the second tab");
+  await expect(page.getByRole("button", { name: "Unsent 2" })).toBeVisible();
+  await expect(other.getByRole("button", { name: "Unsent 2" })).toBeVisible();
+
+  await otherRows.first().click();
+  await expect(otherEditor).toHaveValue("From the first tab");
+  await otherEditor.fill("Finished in the second tab");
+  await expect(editor).toHaveValue("Finished in the second tab");
+  await other.getByRole("button", { name: "Add draft comment" }).click();
+  await expect(page.getByRole("button", { name: "Unsent 1" })).toBeVisible();
+  await expect(editor).toHaveValue("");
+  await page.goto(`/#/review?pr=${encodeURIComponent(prUrl)}`);
+  await reloadReview(page);
+  await revealUnsent(page, /From the second tab/);
+  await expect(editor).toHaveValue("From the second tab");
+  await expect(page.getByRole("button", { name: "Unsent 1" })).toBeVisible();
+});
+
+test("an unsent reply and comment edit come back after a reload", async ({ page }) => {
+  await loadSameLineThreads(page);
+  const threads = page.locator(".inline-thread.existing");
+  const reply = threads.first().getByRole("textbox", { name: "Reply to thread" });
+  const edit = threads.nth(1).getByRole("textbox", { name: "Edit comment" });
+  await threads.first().getByRole("button", { name: "Reply…" }).click();
+  await reply.fill("Unsent reply");
+  await threads.nth(1).getByRole("button", { name: "Edit", exact: true }).click();
+  // An opened but unchanged edit holds nothing of the user's.
+  await expect(page.getByRole("button", { name: "Unsent 1" })).toBeVisible();
+  await edit.fill("Unsent edit");
+  await reloadReview(page);
+  await expect(reply).toHaveValue("Unsent reply");
+  await expect(edit).toHaveValue("Unsent edit");
+  await revealUnsent(page, /^Edit ·/);
+  await expect(edit).toBeInViewport();
+  await threads.nth(1).getByRole("button", { name: "Cancel" }).click();
+  await threads.first().getByRole("button", { name: "Cancel" }).click();
+  await reloadReview(page);
+  await expect(threads).toHaveCount(3);
+  await expect(reply.or(edit)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Unsent/ })).toHaveCount(0);
+});
+
+test("following a line link within the PR keeps the marker of an unsent comment", async ({ page }) => {
+  const rows = await openFileWithAddedRows(page, 2);
+  const [path, line, linked] = [await rows.first().getAttribute("data-path"), await rows.first().getAttribute("data-line"), await rows.nth(1).getAttribute("data-line")];
+  await rows.first().click();
+  await page.getByRole("textbox", { name: "Review comment" }).fill("Before the link");
+  await page.evaluate((hash) => { window.location.hash = hash; }, `#/review?pr=${encodeURIComponent(prUrl)}&file=${encodeURIComponent(path!)}&lines=R${linked}`);
+  await page.getByRole("button", { name: `Comment · ${path}:${line}` }).click();
+  await expect(page.getByRole("textbox", { name: "Review comment" })).toHaveValue("Before the link");
+});
+
+test("commenting works when the browser refuses to store unsent text, and says so", async ({ page }) => {
+  await page.addInitScript(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (name: string, value: string) {
+      if (name.startsWith("pi-review-unsent:")) throw new DOMException("Quota exceeded", "QuotaExceededError");
+      setItem.call(this, name, value);
+    };
+  });
+  await reloadReview(page);
+  const rows = await openFileWithAddedRows(page, 1);
+  await rows.first().click();
+  const editor = page.getByRole("textbox", { name: "Review comment" });
+  await editor.fill("Only in this page");
+  await page.getByRole("link", { name: "Home" }).click();
+  await page.goBack();
+  await page.getByRole("button", { name: "Unsent 1" }).click();
+  await expect(page.getByRole("alert")).toContainText("could not store");
+  await page.getByRole("menuitem", { name: /Only in this page/ }).click();
+  await expect(editor).toHaveValue("Only in this page");
+  await page.getByRole("button", { name: "Add draft comment" }).click();
+  await expect(page.locator(".files .draft-card")).toContainText("Only in this page");
+});
+
 test("added and removed rows distinguish the same line number by name", async ({ page }) => {
   await openFirstFile(page);
   const rows = page.locator(".file").first().locator(".diff-row");

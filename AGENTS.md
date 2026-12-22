@@ -134,6 +134,11 @@ web/src/                React frontend (Vite)
                         "Your PRs" board grouped per collapsible repo, newest first, Open / Closed
                         (last 14 days) tabs; j/k ← → m g keyboard triage; opening a PR row marks its thread
                         done))
+                        UnfinishedComments: text being written (line comments, replies, GitHub comment edits),
+                        saved per comment in localStorage as it is typed and synced between tabs. Never part
+                        of a review or copied feedback. Folded line markers are derived from it
+                        (`placeLineComments` in lib/comments.ts), so never keep a text without one; the bar's
+                        "Unsent N" menu lists them all, and texts whose line is gone show above the diff
   lib/                  diff parsing, comment helpers, guide steps, overview-page (frame/tab
                         documents for the overview), focus areas, highlight, dom
 tests/unit/             node:test suites for backend api modules (run via tsx)

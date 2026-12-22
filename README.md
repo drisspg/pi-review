@@ -12,6 +12,8 @@ Everything runs on your machine through your own `gh` login and Pi launcher.
 - Pi at every level: ask about a line, run a general or focus review, follow a guided walkthrough,
   or open a native Pi terminal on the checked-out PR. Pi drafts private comments (including
   GitHub "Apply suggestion" blocks), can edit/delete its drafts, and never publishes on its own.
+- Text you have not added yet stays in this browser across Home, reloads and restarts (for 60 days);
+  **Unsent** in the review bar lists it.
 - Stacked PRs (sp/stack-pr and ghstack) show as a strip in the header: position, what landed,
   what you reviewed, one click to the PR below/above.
 
