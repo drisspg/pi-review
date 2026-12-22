@@ -1824,7 +1824,7 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
     const lines = commentedLines(key);
     return { key, label: lines == null ? `${label} · comment no longer on GitHub` : targetLabel(lines), unplaced: true, reveal: () => revealInDiff(unplacedComments) };
   }
-  const unsentComments = unsentKeys.map(locateUnsent);
+  const unsentComments = unsentKeys.map(locateUnsent).sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
   /** Switch to the diff, open the finding's file, and scroll its inline card (or resolved pill) into view. */
   function jumpToFocusArea(area: FocusArea): void {
     if (props.openFiles[area.path] === false) props.setOpenFiles({ ...props.openFiles, [area.path]: true });

@@ -3856,6 +3856,27 @@ test.describe("beside a Pi that runs elsewhere", () => {
     expect(await savedDrafts(second, pr)).toEqual([]);
   });
 
+  test("typing in a saved draft goes on while Pi writes another", async ({ context }) => {
+    const page = await context.newPage();
+    const pr = await reviewInBrowser(page);
+    await comment(page, "Mine");
+    await expect.poll(() => savedDrafts(page, pr)).toEqual(["Mine"]);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("**/api/draft-review/save", async (route) => { await held; await route.continue().catch(() => undefined); });
+    await card(page, "Mine").getByRole("button", { name: "Edit draft" }).click();
+    const editor = page.locator(".side").getByRole("textbox", { name: "Edit draft comment" });
+    await editor.press("End");
+    await editor.pressSequentially(", not saved yet");
+    await draftFromPi(page, pr, "PI-DRAFT");
+    await expect(card(page, "PI-DRAFT")).toBeVisible();
+    await expect(editor).toBeFocused();
+    await editor.pressSequentially(" but kept");
+    await expect(editor).toHaveValue("Mine, not saved yet but kept");
+    release();
+    await expect.poll(() => savedDrafts(page, pr)).toEqual(["Mine, not saved yet but kept", "PI-DRAFT"]);
+  });
+
   test("a draft being edited survives Pi deleting it, also with a second tab open", async ({ context }) => {
     const [first, second] = [await context.newPage(), await context.newPage()];
     const pr = await reviewInBrowser(first);
