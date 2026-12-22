@@ -1486,6 +1486,35 @@ test("shows local draft save failures and retries them", async ({ page }) => {
   await expect(page.locator(".draft-save-status.is-saved")).toContainText("Saved locally");
 });
 
+test("failed draft saves do not pile up in the browser's storage", async ({ page }) => {
+  let failures = 0;
+  await page.route("**/api/draft-review/save", async (route) => {
+    failures += 1;
+    await (failures % 2 === 0 ? route.abort() : route.fulfill({ status: 500, json: { error: "disk full" } }));
+  });
+  const stored = () => page.evaluate(() => Object.keys(localStorage).filter((name) => name.startsWith("pi-review-unsent:drafts:")).map((name) => localStorage.getItem(name)!.length));
+  await openReviewForm(page);
+  const summary = page.getByPlaceholder("Overall review body");
+  const text = "A summary the server refuses. ".repeat(20);
+  await summary.fill(text);
+  await expect.poll(() => failures).toBe(1);
+  await expect(page.locator(".draft-save-status.is-error")).toBeVisible();
+  const [first] = await stored();
+  for (let attempt = 2; attempt <= 6; attempt += 1) {
+    await summary.press("End");
+    await summary.press("x");
+    await expect.poll(() => failures).toBe(attempt);
+    await expect(page.locator(".draft-save-status.is-error")).toBeVisible();
+  }
+  expect((await stored())[0]).toBeLessThan(first + 100);
+  await page.unroute("**/api/draft-review/save");
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(page.locator(".draft-save-status.is-saved")).toBeVisible();
+  const { draftReview } = await (await page.request.post("/api/draft-review/get", { data: { prKey: openedPr!.key } })).json();
+  expect(draftReview.body).toBe(`${text}xxxxx`);
+  expect(await stored()).toEqual([]);
+});
+
 test("supports multiline draft ranges", async ({ page }) => {
   const rows = await openFileWithAddedRows(page, 4);
   await rows.nth(0).scrollIntoViewIfNeeded();
@@ -3863,9 +3892,9 @@ test.describe("beside a Pi that runs elsewhere", () => {
       await expect(cards(page)).toHaveCount(0);
       await expect(page.getByPlaceholder("Overall review body")).toHaveValue("");
     }
-    // The other tab does not save the archived review back.
+    // The other tab does not save the archived review back, not even as an empty one.
     await second.waitForTimeout(1_000);
-    expect(await savedDrafts(second, pr)).toEqual([]);
+    expect(await (await second.request.post("/api/draft-review/get", { data: { prKey: pr.key } })).json()).toEqual({ draftReview: null });
   });
 
   test("typing in a saved draft goes on while Pi writes another", async ({ context }) => {

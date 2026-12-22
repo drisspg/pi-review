@@ -917,7 +917,8 @@ function App() {
     const timeout = window.setTimeout(() => {
       const save = { prKey: review.pr.key, headSha: review.pr.headSha, event: reviewEvent, body: reviewBody, comments: drafts };
       const deletedIds = [...seenDraftIdsRef.current].filter((id) => !drafts.some((draft) => draft.id === id));
-      serverDraftsRef.current = [...serverDraftsRef.current, { ...save, updatedAt: "" }];
+      const sent: DraftReview = { ...save, updatedAt: "" };
+      serverDraftsRef.current = [...serverDraftsRef.current, sent];
       void api<{ draftReview: DraftReview }>("/api/draft-review/save", { method: "POST", body: JSON.stringify({ ...save, deletedIds }), signal: controller.signal })
         .then(({ draftReview }) => {
           const latest = requestId === draftSaveRequestIdRef.current;
@@ -927,7 +928,10 @@ function App() {
           setDraftSaveStatus("saved");
         })
         .catch((err: unknown) => {
-          if (requestId !== draftSaveRequestIdRef.current || (err instanceof DOMException && err.name === "AbortError")) return;
+          // An aborted save can still arrive. A failed one no longer counts, or each retry would keep a copy of all drafts.
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          serverDraftsRef.current = serverDraftsRef.current.filter((version) => version !== sent);
+          if (requestId !== draftSaveRequestIdRef.current) return;
           setDraftSaveStatus("error");
           setDraftSaveError(errorMessage(err));
         });
@@ -1211,7 +1215,8 @@ function App() {
       setReviewBody((current) => mergeField(known.map(({ body }) => body), current, incoming.body));
       setReviewEvent((current) => mergeField(known.map(({ event }) => event), current, incoming.event));
     }
-    updateCachedReview(incoming.prKey, (current) => ({ ...current, draftReview: incoming }));
+    // Without a head there is no stored review, and an empty page must not save one.
+    updateCachedReview(incoming.prKey, (current) => ({ ...current, draftReview: incoming.headSha === "" ? null : incoming }));
   }
 
   /**
