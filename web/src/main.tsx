@@ -39,7 +39,7 @@ import { languageForPath } from "./lib/highlight";
 import { compactDuration, newId, prUrlFromKey, relativeTime, shortSha } from "./lib/pr";
 import { ReviewPipeline } from "./components/ReviewPipeline";
 import { OpenPiButton, useHerdrPi, type HerdrPi } from "./components/HerdrPi";
-import { mergeDrafts, noDrafts, sameDrafts, useDraftWatch } from "./lib/draft-sync";
+import { loadUnsavedDrafts, mergeDrafts, mergeField, noDrafts, resumeDrafts, sameDrafts, storeUnsavedDrafts, useDraftWatch } from "./lib/draft-sync";
 import { herdrPageFromSearch } from "./lib/herdr";
 import { isLightTheme, themes } from "./lib/theme";
 import type { AiReview, AiReviewMessage, AiReviewRecord, BlameInfo, CommitChecks, DiffRow, DraftComment, DraftReview, DragSelection, FileReviewState, FlowDag, FocusArea, FocusAreaReviewState, FocusReview, FocusScanRecord, GitHubDraftComment, GitHubPendingReview, GpuWorkspace, GpuWorkspaceContract, GpuWorkspaceExecResult, GuideReviewRecord, InterdiffResponse, LogEntry, OpenResponse, PiAgentActivity, PullFile, PullIssueComment, PullRequestListItem, PullRequestReviewSummary, PullReviewComment, ReviewMemoryRecord, ReviewMemoryResponse, StoredPullRequest, Target, ThemeName, Thread } from "./types";
@@ -809,9 +809,11 @@ function App() {
     setActiveTarget(null);
     dragSelectionRef.current = null;
     setDragSelection(null);
-    const draftReview = data.draftReview ?? noDrafts(data.pr.key);
-    serverDraftsRef.current = [draftReview];
-    seenDraftIdsRef.current = new Set();
+    const serverDrafts = data.draftReview ?? noDrafts(data.pr.key);
+    const unsaved = loadUnsavedDrafts(data.pr.key);
+    const draftReview = resumeDrafts(serverDrafts, unsaved);
+    serverDraftsRef.current = [serverDrafts];
+    seenDraftIdsRef.current = new Set(unsaved?.seen.filter((id) => serverDrafts.comments.some((draft) => draft.id === id)));
     setDrafts(draftReview.comments);
     setGithubDraftReview(null);
     setGithubDraftLoaded(false);
@@ -892,6 +894,7 @@ function App() {
 
   useEffect(() => {
     if (review == null || (review.draftReview == null && reviewEvent === "COMMENT" && reviewBody.length === 0 && drafts.length === 0)) {
+      if (review != null) storeUnsavedDrafts(review.pr.key, null);
       setDraftSaveStatus("idle");
       setDraftSaveError(null);
       return;
@@ -899,10 +902,13 @@ function App() {
     // Saving what another page or Pi just wrote back to them would overwrite what they do next.
     const [server, ...unanswered] = serverDraftsRef.current;
     if (unanswered.length === 0 && server.headSha === review.pr.headSha && server.event === reviewEvent && server.body === reviewBody && sameDrafts(server.comments, drafts)) {
+      storeUnsavedDrafts(review.pr.key, null);
       setDraftSaveStatus("saved");
       setDraftSaveError(null);
       return;
     }
+    // The save below comes a moment later and can fail; the page can go away before it.
+    storeUnsavedDrafts(review.pr.key, { known: serverDraftsRef.current, local: { event: reviewEvent, body: reviewBody, comments: drafts }, seen: [...seenDraftIdsRef.current] });
     draftSaveAbortRef.current?.abort();
     const controller = new AbortController();
     draftSaveAbortRef.current = controller;
@@ -917,7 +923,9 @@ function App() {
         .then(({ draftReview }) => {
           const latest = requestId === draftSaveRequestIdRef.current;
           receiveDraftReview(draftReview, latest);
-          if (latest) setDraftSaveStatus("saved");
+          if (!latest) return;
+          storeUnsavedDrafts(review.pr.key, null);
+          setDraftSaveStatus("saved");
         })
         .catch((err: unknown) => {
           if (requestId !== draftSaveRequestIdRef.current || (err instanceof DOMException && err.name === "AbortError")) return;
@@ -1201,8 +1209,8 @@ function App() {
       // Removed by the server, not here: if another page keeps one it is editing, this page takes it back.
       for (const { id } of known[0].comments) if (!incoming.comments.some((draft) => draft.id === id)) seenDraftIdsRef.current.delete(id);
       setDrafts((current) => mergeDrafts(known.map(({ comments }) => comments), current, incoming.comments, seenDraftIdsRef.current));
-      setReviewBody((current) => known.every(({ body }) => body === current) ? incoming.body : current);
-      setReviewEvent((current) => known.every(({ event }) => event === current) ? incoming.event : current);
+      setReviewBody((current) => mergeField(known.map(({ body }) => body), current, incoming.body));
+      setReviewEvent((current) => mergeField(known.map(({ event }) => event), current, incoming.event));
     }
     updateCachedReview(incoming.prKey, (current) => ({ ...current, draftReview: incoming }));
   }

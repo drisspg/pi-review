@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { draftWatchUrl, mergeDrafts } from "../../web/src/lib/draft-sync.js";
-import type { DraftComment } from "../../web/src/types.js";
+import { draftWatchUrl, mergeDrafts, resumeDrafts } from "../../web/src/lib/draft-sync.js";
+import type { DraftComment, DraftReview } from "../../web/src/types.js";
 
 const draft = (id: string, body = id): DraftComment => ({ id, path: "a.ts", line: 1, side: "RIGHT", body });
 const seen = (...ids: string[]) => new Set(ids);
@@ -33,4 +33,16 @@ test("an announcement of what the page already shows changes nothing; any differ
   const missing = mergeDrafts([[]], local, [], seen("a"));
   assert.deepEqual(missing, local);
   assert.notEqual(missing, local);
+});
+
+test("a reopened PR takes up what the last page had not saved, and otherwise shows the server's drafts", () => {
+  const review = (body: string, comments: DraftComment[]): DraftReview => ({ prKey: "pr", headSha: "head", event: "COMMENT", body, comments, updatedAt: "" });
+  const known = [review("", [draft("edited"), draft("removed"), draft("kept")])];
+  const server = review("", [draft("edited"), draft("removed"), draft("kept", "Pi's wording"), draft("pi-new")]);
+  const local = review("Summary", [draft("edited", "new text"), draft("kept"), draft("added")]);
+  assert.equal(resumeDrafts(server, null), server);
+  assert.deepEqual(resumeDrafts(server, { known, local, seen: ["edited", "removed", "kept", "added"] }),
+    review("Summary", [draft("edited", "new text"), draft("kept", "Pi's wording"), draft("pi-new"), draft("added")]));
+  // The save did arrive, only its answer did not; since then another page wrote a summary.
+  assert.deepEqual(resumeDrafts(review("Other", []), { known: [review("Mine", [])], local: review("Mine", []), seen: [] }), review("Other", []));
 });

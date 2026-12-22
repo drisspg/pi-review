@@ -1226,6 +1226,39 @@ test("an unsent reply and comment edit come back after a reload", async ({ page 
   await expect(page.getByRole("button", { name: /^Unsent/ })).toHaveCount(0);
 });
 
+test("a summary, a new draft and an edited draft the server never got survive a reload and Home", async ({ page }) => {
+  const rows = await openFileWithAddedRows(page, 2);
+  const [path, line] = [await rows.first().getAttribute("data-path"), Number(await rows.first().getAttribute("data-line"))];
+  await page.request.post("/api/draft-review/save", { data: { prKey: openedPr!.key, headSha: openedPr!.headSha, event: "COMMENT", body: "", comments: [{ id: "saved", path, line, side: "RIGHT", body: "Saved draft" }] } });
+  await reloadReview(page);
+  const cards = page.locator(".files .draft-card");
+  const summary = page.getByPlaceholder("Overall review body");
+  await expect(cards).toHaveText([/Saved draft/]);
+  // As when the page goes away before its autosave, or while the server is down.
+  await page.route("**/api/draft-review/save", (route) => route.abort());
+  await cards.getByRole("button", { name: "Edit draft" }).click();
+  await page.getByRole("textbox", { name: "Edit draft comment" }).fill("Edited draft");
+  await rows.nth(1).click();
+  await page.getByRole("textbox", { name: "Review comment" }).fill("New draft");
+  await page.getByRole("button", { name: "Add draft comment" }).click();
+  await openReviewForm(page);
+  await summary.fill("Typed just before the reload");
+  await reloadReview(page);
+  await expect(cards).toHaveText([/Edited draft/, /New draft/]);
+  await openReviewForm(page);
+  await expect(summary).toHaveValue("Typed just before the reload");
+  await summary.fill("Typed just before Home");
+  await page.getByRole("link", { name: "Home" }).click();
+  await page.unroute("**/api/draft-review/save");
+  await page.goBack();
+  await expect(page.locator(".review-layout")).toBeVisible();
+  const stored = async () => (await (await page.request.post("/api/draft-review/get", { data: { prKey: openedPr!.key } })).json()).draftReview as { body: string; comments: { body: string }[] };
+  await expect.poll(async () => (await stored()).body).toBe("Typed just before Home");
+  expect((await stored()).comments.map(({ body }) => body)).toEqual(["Edited draft", "New draft"]);
+  // Once saved, the browser's copy must not override what happens elsewhere.
+  await expect.poll(() => page.evaluate(() => Object.keys(localStorage).filter((name) => name.startsWith("pi-review-unsent:")))).toEqual([]);
+});
+
 test("following a line link within the PR keeps the marker of an unsent comment", async ({ page }) => {
   const rows = await openFileWithAddedRows(page, 2);
   const [path, line, linked] = [await rows.first().getAttribute("data-path"), await rows.first().getAttribute("data-line"), await rows.nth(1).getAttribute("data-line")];

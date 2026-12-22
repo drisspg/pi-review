@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 
 import type { DraftComment, DraftReview } from "../types";
+import { loadUnsent, storeUnsent } from "./unsent-storage";
 
 export const noDrafts = (prKey: string): DraftReview => ({ prKey, headSha: "", event: "COMMENT", body: "", comments: [], updatedAt: "" });
 
@@ -25,6 +26,48 @@ export function mergeDrafts(known: DraftComment[][], local: DraftComment[], inco
   });
   merged.push(...local.filter((draft) => find(incoming, draft.id) == null && changedHere(draft)));
   return sameDrafts(merged, incoming) && sameDrafts(merged, local) ? local : merged;
+}
+
+/** The page's summary or outcome after the server announced `incoming`, by the same rule: what changed here stays. */
+export function mergeField<T>(known: T[], local: T, incoming: T): T {
+  return known.every((value) => value === local) ? incoming : local;
+}
+
+/** A page's drafts that no save has confirmed, with what `mergeDrafts` needs to tell them from the server's. */
+export type UnsavedDrafts = { known: DraftReview[]; local: Pick<DraftReview, "event" | "body" | "comments">; seen: string[] };
+
+/** The drafts to show when a PR opens: the server's, with what the last page could not save before it went away. */
+export function resumeDrafts(server: DraftReview, unsaved: UnsavedDrafts | null): DraftReview {
+  if (unsaved == null) return server;
+  const { known, local, seen } = unsaved;
+  return {
+    ...server,
+    event: mergeField(known.map(({ event }) => event), local.event, server.event),
+    body: mergeField(known.map(({ body }) => body), local.body, server.body),
+    comments: mergeDrafts(known.map(({ comments }) => comments), local.comments, server.comments, new Set(seen)),
+  };
+}
+
+/** By PR, the stored copy this page answers for: another page of the PR may be storing its own. */
+const storedHere = new Map<string, string>();
+
+export function loadUnsavedDrafts(prKey: string): UnsavedDrafts | null {
+  const stored = loadUnsent(`drafts:${prKey}:`).get("");
+  if (stored == null) return null;
+  storedHere.set(prKey, stored);
+  return JSON.parse(stored) as UnsavedDrafts;
+}
+
+/** Keep the drafts in the browser until a save confirms them; null once none are left. */
+export function storeUnsavedDrafts(prKey: string, unsaved: UnsavedDrafts | null): void {
+  const name = `drafts:${prKey}:`;
+  if (unsaved != null) {
+    storedHere.set(prKey, JSON.stringify(unsaved));
+    storeUnsent(name, storedHere.get(prKey));
+  } else if (storedHere.has(prKey)) {
+    if (loadUnsent(name).get("") === storedHere.get(prKey)) storeUnsent(name, undefined);
+    storedHere.delete(prKey);
+  }
 }
 
 export function draftWatchUrl(pageHref: string, prKey: string): string {
