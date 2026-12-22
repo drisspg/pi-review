@@ -17,7 +17,7 @@ export type CheckoutPruneDeps = {
   listLocalCheckouts: () => Promise<Array<{ prKey: string; url: string; title: string; ref: PullRequestRef }>>;
   fetchPrStates: (refs: PullRequestRef[]) => Promise<Map<string, PrunePrState>>;
   /** Live Pi terminal on the PR: deleting would kill the user's session, so prune skips it. */
-  hasLiveTerminal: (prKey: string) => boolean;
+  hasLiveTerminal: (prKey: string) => Promise<boolean>;
   preservePublishedRevisions: (ref: PullRequestRef) => Promise<{ preserved: number; unpublished: string[] }>;
   deleteCheckout: (url: string) => Promise<unknown>;
   logger?: { info: (scope: string, message: string, data?: Record<string, unknown>) => void };
@@ -49,10 +49,11 @@ export function createCheckoutPruneApi(deps: CheckoutPruneDeps): CheckoutPruneAp
   async function candidates(): Promise<Array<PruneCandidate & { ref: PullRequestRef }>> {
     const local = await deps.listLocalCheckouts();
     const states = await deps.fetchPrStates(local.map((checkout) => checkout.ref));
-    return local.map((checkout) => {
+    return Promise.all(local.map(async (checkout) => {
       const status = pruneStatus(states.get(checkout.prKey));
-      return { ...checkout, status, blocked: deps.hasLiveTerminal(checkout.prKey) ? "a Pi terminal is open on this PR" : null };
-    });
+      const blocked = await deps.hasLiveTerminal(checkout.prKey).then((live) => live ? "a Pi terminal is open on this PR" : null, errorText);
+      return { ...checkout, status, blocked };
+    }));
   }
 
   async function run(payload: Record<string, unknown>): Promise<PruneResult> {

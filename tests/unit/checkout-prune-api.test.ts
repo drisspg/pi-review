@@ -14,7 +14,7 @@ function harness(states: Record<string, PrunePrState>, overrides: Partial<Checko
   const deps: CheckoutPruneDeps = {
     listLocalCheckouts: async () => checkouts.map(([repo, number]) => ({ prKey: key(repo, number), url: `https://github.com/${repo}/pull/${number}`, title: `PR ${number}`, ref: ref(repo, number) })),
     fetchPrStates: async () => new Map(Object.entries(states)),
-    hasLiveTerminal: () => false,
+    hasLiveTerminal: async () => false,
     preservePublishedRevisions: async (target) => { preservedFor.push(`${target.repo}#${target.number}`); return { preserved: 1, unpublished: [] }; },
     deleteCheckout: async (url) => { deleted.push(url); },
     ...overrides,
@@ -38,7 +38,7 @@ const STATES: Record<string, PrunePrState> = {
 };
 
 test("preview classifies every local checkout and flags live terminals", async () => {
-  const h = harness(STATES, { hasLiveTerminal: (prKey) => prKey === key("o/r", 3) });
+  const h = harness(STATES, { hasLiveTerminal: async (prKey) => prKey === key("o/r", 3) });
   const { candidates } = await h.api.preview();
   assert.deepEqual(candidates.map((candidate) => [candidate.prKey.replace("github.com/", ""), candidate.status, candidate.blocked != null]), [
     ["pytorch/pytorch#1", "landed", false], ["pytorch/pytorch#2", "closed", false], ["o/r#3", "merged", true], ["o/r#4", "open", false], ["o/r#5", "unknown", false],
@@ -47,7 +47,7 @@ test("preview classifies every local checkout and flags live terminals", async (
 });
 
 test("prune deletes only landed checkouts by default, preserving revisions first, and skips live terminals", async () => {
-  const h = harness(STATES, { hasLiveTerminal: (prKey) => prKey === key("o/r", 3) });
+  const h = harness(STATES, { hasLiveTerminal: async (prKey) => prKey === key("o/r", 3) });
   const result = await h.api.prune({});
   assert.deepEqual(result.deleted, [key("pytorch/pytorch", 1)]);
   assert.deepEqual(h.preservedFor, ["pytorch#1"]);
@@ -69,4 +69,13 @@ test("a refused deletion is reported and the rest continue", async () => {
   const result = await h.api.prune({});
   assert.deepEqual(result.deleted, [key("o/r", 3)]);
   assert.deepEqual(result.kept, [{ prKey: key("pytorch/pytorch", 1), reason: "Checkout protected: local commits" }]);
+});
+
+test("a PR whose terminals cannot be checked is kept, and the others are still pruned", async () => {
+  const landed = key("pytorch/pytorch", 1);
+  const h = harness(STATES, { hasLiveTerminal: async (prKey) => { if (prKey === landed) throw new Error("herdr.lock is unreadable"); return false; } });
+  assert.equal((await h.api.preview()).candidates.find(({ prKey }) => prKey === landed)?.blocked, "herdr.lock is unreadable");
+  const result = await h.api.prune({});
+  assert.deepEqual(result.deleted, [key("o/r", 3)]);
+  assert.deepEqual(result.kept, [{ prKey: landed, reason: "herdr.lock is unreadable" }]);
 });

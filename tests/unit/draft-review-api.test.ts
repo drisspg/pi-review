@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createDraftReviewApi } from "../../src/draft-review-api.js";
-import type { DraftReview } from "../../src/types.js";
+import type { DraftReview, DraftReviewSave } from "../../src/types.js";
 
 function fakeDeps() {
   const saved: DraftReview[] = [];
+  const announced: DraftReview[] = [];
   return {
+    announced,
     saved,
     deps: {
       async clearDraftReview(prKey: string) {
@@ -16,8 +18,11 @@ function fakeDeps() {
       async getDraftReview(prKey: string) {
         return saved.find((review) => review.prKey === prKey) ?? null;
       },
-      now: () => "2026-07-13T21:30:00.000Z",
-      async saveDraftReview(review: DraftReview) {
+      async notifyDraftReview(_prKey: string, draftReview: DraftReview) {
+        announced.push(draftReview);
+      },
+      async saveDraftReview({ deletedIds: _deletedIds, ...save }: DraftReviewSave) {
+        const review = { ...save, updatedAt: "2026-07-13T21:30:00.000Z" };
         saved.push(review);
         return review;
       },
@@ -70,4 +75,15 @@ test("draft review API rejects malformed drafts", async () => {
   await assert.rejects(api.get({}), /Expected prKey/);
   await assert.rejects(api.save({ prKey: "pr", headSha: "head", event: "BAD", body: "", comments: [] }), /Expected draft review payload/);
   await assert.rejects(api.save({ prKey: "pr", headSha: "head", event: "COMMENT", body: "", comments: [{ id: "x" }] }), /Expected draft comment fields/);
+});
+
+test("open pages hear about every save, and about a clear once the drafts are gone", async () => {
+  const { announced, deps, saved } = fakeDeps();
+  const api = createDraftReviewApi(deps);
+  const { draftReview } = await api.save({ prKey: "pr", headSha: "head", event: "COMMENT", body: "", comments: [], deletedIds: ["gone"] });
+  assert.deepEqual(announced, [draftReview]);
+  deps.notifyDraftReview = async (_prKey, draftReview) => { assert.deepEqual(saved, []); announced.push(draftReview); };
+  await api.clear("pr");
+  assert.deepEqual([announced[1].comments, announced[1].body, announced[1].event], [[], "", "COMMENT"]);
+  await assert.rejects(api.save({ prKey: "pr", headSha: "head", event: "COMMENT", body: "", comments: [], deletedIds: [1] }), /deletedIds/);
 });

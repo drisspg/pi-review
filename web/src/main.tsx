@@ -38,6 +38,9 @@ import { nextUnreviewedStop, parseGuideChapters, type GuideChapter } from "./lib
 import { languageForPath } from "./lib/highlight";
 import { compactDuration, newId, prUrlFromKey, relativeTime, shortSha } from "./lib/pr";
 import { ReviewPipeline } from "./components/ReviewPipeline";
+import { OpenPiButton, useHerdrPi, type HerdrPi } from "./components/HerdrPi";
+import { mergeDrafts, noDrafts, sameDrafts, useDraftWatch } from "./lib/draft-sync";
+import { herdrPageFromSearch } from "./lib/herdr";
 import { isLightTheme, themes } from "./lib/theme";
 import type { AiReview, AiReviewMessage, AiReviewRecord, BlameInfo, CommitChecks, DiffRow, DraftComment, DraftReview, DragSelection, FileReviewState, FlowDag, FocusArea, FocusAreaReviewState, FocusReview, FocusScanRecord, GitHubDraftComment, GitHubPendingReview, GpuWorkspace, GpuWorkspaceContract, GpuWorkspaceExecResult, GuideReviewRecord, InterdiffResponse, LogEntry, OpenResponse, PiAgentActivity, PullFile, PullIssueComment, PullRequestListItem, PullRequestReviewSummary, PullReviewComment, ReviewMemoryRecord, ReviewMemoryResponse, StoredPullRequest, Target, ThemeName, Thread } from "./types";
 import "@primer/primitives/dist/css/primitives.css";
@@ -60,10 +63,15 @@ type SaveGuideProgress = (stepId: string, reviewed: boolean) => Promise<void>;
 type OpenPrOptions = {
   syncLocation?: boolean;
   resetCheckout?: boolean;
+  /** First close the PR's Pi in Herdr; `whileWorking` once the person was told that it is working. */
+  closePi?: { whileWorking: boolean };
 };
 
 const PiTerminal = React.lazy(async () => ({ default: (await import("./components/PiTerminal")).PiTerminal }));
 const PiTerminalPrContext = createContext<{ prKey: string; headSha: string; onDraftReview: (draftReview: DraftReview) => void } | null>(null);
+
+/** Set when this page is a pane of the Herdr app: the PR's main Pi terminal then opens there, not in the page. */
+const herdrPage = herdrPageFromSearch(window.location.search);
 
 type ServerConfig = { autoReviews: boolean; localFileText?: boolean };
 let serverConfigPromise: Promise<ServerConfig> | null = null;
@@ -288,6 +296,7 @@ type DiffProps = {
   setViewed: (file: PullFile, viewed: boolean) => Promise<void>;
   drafts: DraftComment[];
   setDrafts: React.Dispatch<React.SetStateAction<DraftComment[]>>;
+  receiveDraftReview: (draftReview: DraftReview) => void;
   sideWidth: number;
   setSideWidth: (width: number) => void;
   dragSelection: DragSelection | null;
@@ -593,6 +602,11 @@ function App() {
   const [draftSaveError, setDraftSaveError] = useState<string | null>(null);
   const [draftSaveRetry, setDraftSaveRetry] = useState(0);
   const draftSaveRequestIdRef = useRef(0);
+  /** The open PR's drafts as the server last sent them, then every save it has not answered: one of these is what it has now. */
+  const serverDraftsRef = useRef<DraftReview[]>([noDrafts("")]);
+  /** The open PR's drafts this page has shown and the server has not removed, so one that is gone here was removed here. */
+  const seenDraftIdsRef = useRef(new Set<string>());
+  for (const { id } of drafts) seenDraftIdsRef.current.add(id);
   const draftSaveAbortRef = useRef<AbortController | null>(null);
   const [invalidDraftIds, setInvalidDraftIds] = useState<Record<string, boolean>>({});
   const [logs, setLogs] = useState<LogEntry[]>([]);
@@ -619,6 +633,8 @@ function App() {
   const [sideWidth, setSideWidth] = useState(420);
   const [error, setError] = useState<string | null>(null);
   const [checkoutResetInput, setCheckoutResetInput] = useState<string | null>(null);
+  /** An open refused because the PR's Pi is open in Herdr, as it can be repeated once that Pi is closed. */
+  const [closePiRetry, setClosePiRetry] = useState<{ input: string; options: OpenPrOptions } | null>(null);
   const [checkoutDeleteStatus, setCheckoutDeleteStatus] = useState<string | null>(null);
   const [checkoutDeleteFailures, setCheckoutDeleteFailures] = useState<Array<{ prKey: string; message: string }>>([]);
   const [deletingCheckouts, setDeletingCheckouts] = useState(false);
@@ -793,13 +809,16 @@ function App() {
     setActiveTarget(null);
     dragSelectionRef.current = null;
     setDragSelection(null);
-    setDrafts(data.draftReview?.comments ?? []);
+    const draftReview = data.draftReview ?? noDrafts(data.pr.key);
+    serverDraftsRef.current = [draftReview];
+    seenDraftIdsRef.current = new Set();
+    setDrafts(draftReview.comments);
     setGithubDraftReview(null);
     setGithubDraftLoaded(false);
     setGithubDraftLoading(false);
     setGithubDraftError(null);
-    setReviewEvent(data.draftReview?.event ?? "COMMENT");
-    setReviewBody(data.draftReview?.body ?? "");
+    setReviewEvent(draftReview.event);
+    setReviewBody(draftReview.body);
     setDraftSaveStatus("idle");
     setDraftSaveError(null);
     setExpandedNeighborRows({});
@@ -826,6 +845,7 @@ function App() {
     if (options.syncLocation !== false) navigateHash(reviewHash(nextInput));
     setError(null);
     setCheckoutResetInput(null);
+    setClosePiRetry(null);
     const cached = options.resetCheckout ? undefined : reviewCacheRef.current.get(nextInput);
     if (cached != null) {
       showReview(cached);
@@ -838,6 +858,7 @@ function App() {
     setBusy(true);
     let opened = false;
     try {
+      if (options.closePi != null) await api("/api/pi/terminal/herdr/close", { method: "POST", body: JSON.stringify({ input: nextInput, ...options.closePi }), signal: controller.signal });
       const data = await api<OpenResponse>(options.resetCheckout ? "/api/pr/refresh" : "/api/pr/open", { method: "POST", body: JSON.stringify({ input: nextInput }), signal: controller.signal });
       if (requestId !== openRequestIdRef.current) return false;
       cacheReview(data);
@@ -850,6 +871,7 @@ function App() {
       if (requestId === openRequestIdRef.current && !(err instanceof DOMException && err.name === "AbortError")) {
         setError(errorMessage(err));
         if (err instanceof ApiError && err.code === "CHECKOUT_RESET_REQUIRED") setCheckoutResetInput(nextInput);
+        if (err instanceof ApiError && (err.code === "PI_OPEN_IN_HERDR" || err.code === "PI_WORKING_IN_HERDR")) setClosePiRetry({ input: nextInput, options: { ...options, closePi: { whileWorking: err.code === "PI_WORKING_IN_HERDR" } } });
       }
     } finally {
       if (pendingOpenRef.current?.requestId === requestId) pendingOpenRef.current = null;
@@ -874,6 +896,13 @@ function App() {
       setDraftSaveError(null);
       return;
     }
+    // Saving what another page or Pi just wrote back to them would overwrite what they do next.
+    const [server, ...unanswered] = serverDraftsRef.current;
+    if (unanswered.length === 0 && server.headSha === review.pr.headSha && server.event === reviewEvent && server.body === reviewBody && sameDrafts(server.comments, drafts)) {
+      setDraftSaveStatus("saved");
+      setDraftSaveError(null);
+      return;
+    }
     draftSaveAbortRef.current?.abort();
     const controller = new AbortController();
     draftSaveAbortRef.current = controller;
@@ -881,10 +910,14 @@ function App() {
     setDraftSaveStatus("saving");
     setDraftSaveError(null);
     const timeout = window.setTimeout(() => {
-      void api<{ draftReview: OpenResponse["draftReview"] }>("/api/draft-review/save", { method: "POST", body: JSON.stringify({ prKey: review.pr.key, headSha: review.pr.headSha, event: reviewEvent, body: reviewBody, comments: drafts }), signal: controller.signal })
+      const save = { prKey: review.pr.key, headSha: review.pr.headSha, event: reviewEvent, body: reviewBody, comments: drafts };
+      const deletedIds = [...seenDraftIdsRef.current].filter((id) => !drafts.some((draft) => draft.id === id));
+      serverDraftsRef.current = [...serverDraftsRef.current, { ...save, updatedAt: "" }];
+      void api<{ draftReview: DraftReview }>("/api/draft-review/save", { method: "POST", body: JSON.stringify({ ...save, deletedIds }), signal: controller.signal })
         .then(({ draftReview }) => {
-          updateCachedReview(review.pr.key, (current) => ({ ...current, draftReview }));
-          if (requestId === draftSaveRequestIdRef.current) setDraftSaveStatus("saved");
+          const latest = requestId === draftSaveRequestIdRef.current;
+          receiveDraftReview(draftReview, latest);
+          if (latest) setDraftSaveStatus("saved");
         })
         .catch((err: unknown) => {
           if (requestId !== draftSaveRequestIdRef.current || (err instanceof DOMException && err.name === "AbortError")) return;
@@ -973,7 +1006,7 @@ function App() {
       const response = await api<{ review: GitHubPendingReview }>("/api/github-draft-review/comments", { method: "POST", body: JSON.stringify({ prUrl: review.pr.url, comments }) });
       setGithubDraftReview(response.review);
       setGithubDraftLoaded(true);
-      setDrafts([]);
+      setDrafts((current) => current.filter((draft) => !drafts.some((moved) => moved.id === draft.id)));
     } catch (err) {
       setGithubDraftError(errorMessage(err));
     } finally {
@@ -1101,6 +1134,7 @@ function App() {
     draftSaveAbortRef.current?.abort();
     draftSaveRequestIdRef.current += 1;
     updateCachedReview(prKey, (current) => ({ ...current, draftReview: null }));
+    serverDraftsRef.current = [noDrafts(prKey)];
     setDrafts([]);
     setReviewBody("");
     setReviewEvent("COMMENT");
@@ -1154,6 +1188,23 @@ function App() {
 
   async function buildPiPrompt(payload: Record<string, unknown>): Promise<{ prompt: string; purpose: string }> {
     return await api<{ prompt: string; purpose: string }>("/api/pi/prompt", { method: "POST", body: JSON.stringify(payload) });
+  }
+
+  /** The server's drafts, after a save here or a change by Pi or another page. What changed here since then stays. */
+  function receiveDraftReview(incoming: DraftReview, answersSave = false): void {
+    if (activeReviewKeyRef.current === incoming.prKey) {
+      const known = serverDraftsRef.current;
+      // Announcements and save answers arrive on two connections, so an older one can come last.
+      const outdated = incoming.updatedAt < known[0].updatedAt;
+      serverDraftsRef.current = [outdated ? known[0] : incoming, ...(answersSave ? [] : known.slice(1))];
+      if (outdated) return;
+      // Removed by the server, not here: if another page keeps one it is editing, this page takes it back.
+      for (const { id } of known[0].comments) if (!incoming.comments.some((draft) => draft.id === id)) seenDraftIdsRef.current.delete(id);
+      setDrafts((current) => mergeDrafts(known.map(({ comments }) => comments), current, incoming.comments, seenDraftIdsRef.current));
+      setReviewBody((current) => known.every(({ body }) => body === current) ? incoming.body : current);
+      setReviewEvent((current) => known.every(({ event }) => event === current) ? incoming.event : current);
+    }
+    updateCachedReview(incoming.prKey, (current) => ({ ...current, draftReview: incoming }));
   }
 
   /**
@@ -1425,8 +1476,8 @@ function App() {
       <summary>{checkoutDeleteFailures.length} checkout{checkoutDeleteFailures.length === 1 ? "" : "s"} kept — review protection reasons</summary>
       <ul>{checkoutDeleteFailures.map(({ prKey, message }) => <li key={prKey}><strong>{prKey}</strong>: {message}</li>)}</ul>
     </details><p>Saved reviews are unchanged. Local files or potentially unique commits still need preservation before these checkouts can be deleted.</p></Flash>}
-    {error != null && <Flash variant="danger" className="error" role="alert">{error}{checkoutResetInput != null && <div className="checkout-reset-recovery"><span>Reset discards local code edits and ordinary untracked files. Saved reviews and ignored environments are kept.</span><Button disabled={busy} onClick={() => void openPr(checkoutResetInput, { resetCheckout: true })}>Reset checkout and open</Button></div>}</Flash>}
-    {busy && review == null ? <div className="loading-page"><svg className="loading-cog" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20a1 1 0 0 1-1-1v-1.07A7.002 7.002 0 0 1 5.07 12H4a1 1 0 1 1 0-2h1.07A7.002 7.002 0 0 1 11 4.07V3a1 1 0 1 1 2 0v1.07A7.002 7.002 0 0 1 18.93 10H20a1 1 0 1 1 0 2h-1.07A7.002 7.002 0 0 1 13 18.93V20a1 1 0 0 1-1 1Z" /><circle cx="12" cy="12" r="3" /></svg><p>Loading pull request…</p><Button variant="muted" onClick={cancelOpen}>Cancel</Button></div> : review == null ? <StartPage prs={prs} openPr={openPr} openActivity={() => setActivityOpen(true)} onPruned={applyPruneResult} deleteCheckouts={deleteCheckouts} deleting={deletingCheckouts} openInput={input} setOpenInput={setInput} busy={busy} /> : <ReviewPage review={review} reviewMode={reviewMode} setReviewMode={setReviewMode} overview={overview} runOverview={runOverview} explain={explain} runExplain={runExplain} saveGuideProgress={saveGuideProgress} openFiles={openFiles} setOpenFiles={setOpenFiles} diffViewMode={diffViewMode} setDiffViewMode={setDiffViewMode} expandedNeighborRows={expandedNeighborRows} expandNeighbor={expandNeighbor} threads={threads} setThreads={setThreads} setViewed={setViewed} drafts={drafts} setDrafts={setDrafts} sideWidth={sideWidth} setSideWidth={setSideWidth} dragSelection={dragSelection} beginDrag={beginDrag} updateDrag={updateDrag} finishDrag={finishDrag} handleRowClick={handleRowClick} openPiThread={openPiThread} commentCollapseSignal={commentCollapseSignal} commentsCollapsed={commentsCollapsed} toggleAllComments={toggleAllComments} focusAreas={focusAreas} activeFocusAreaId={activeFocusAreaId} setActiveFocusAreaId={setActiveFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} piPanel={{ review: aiReview, aiReviewHistory: review.aiReviews, aiReviewId, showAiReviewRecord, runReview: runAiReview, copyFeedbackPrompt: copyReviewFeedbackPrompt, guideReview, runGuideReview, focusReview, focusScanHistory: review.focusScans, focusScanId, showFocusScanRecord, runFocusReview, stopReview, viewedFocusIds: viewedFocusAreaIds, setViewedFocusIds: setViewedFocusAreaIds, saveFocusScan }} reviewEvent={reviewEvent} setReviewEvent={setReviewEvent} reviewBody={reviewBody} setReviewBody={setReviewBody} draftSaveStatus={draftSaveStatus} draftSaveError={draftSaveError} retryDraftSave={() => setDraftSaveRetry((retry) => retry + 1)} archiveReview={archiveReview} discardReview={discardReview} submitReview={submitReview} submitting={submitting} invalidDraftIds={invalidDraftIds} refreshGithubActivity={refreshGithubActivity} recordCommentEdit={(edit) => { activityRefresh.invalidate(); updateCachedReview(review.pr.key, (current) => applyCommentEdit(current, edit)); }} refreshingActivity={refreshingActivity} githubDrafts={{ review: githubDraftReview, loaded: githubDraftLoaded, loading: githubDraftLoading, moving: githubDraftMoving, error: githubDraftError, pull: pullGithubDraftReview, moveLocalDrafts: moveLocalDraftsToGithub, copyHandoff: copyGithubDraftHandoff }} barMenu={reviewBarMenu} goHome={goHome} />}    {diagnosticsOpen && diagnostics != null && <DiagnosticsModal diagnostics={diagnostics} aiReview={aiReview} focusReview={focusReview} focusAreaCount={focusAreas.length} refresh={loadDiagnostics} close={() => setDiagnosticsOpen(false)} />}
+    {error != null && <Flash variant="danger" className="error" role="alert">{error}{checkoutResetInput != null && <div className="checkout-reset-recovery"><span>Reset discards local code edits and ordinary untracked files. Saved reviews and ignored environments are kept.</span><Button disabled={busy} onClick={() => void openPr(checkoutResetInput, { resetCheckout: true })}>Reset checkout and open</Button></div>}{closePiRetry != null && <div className="checkout-reset-recovery"><Button disabled={busy} onClick={() => void openPr(closePiRetry.input, closePiRetry.options)}>Close Pi and open</Button></div>}</Flash>}
+    {busy && review == null ? <div className="loading-page"><svg className="loading-cog" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20a1 1 0 0 1-1-1v-1.07A7.002 7.002 0 0 1 5.07 12H4a1 1 0 1 1 0-2h1.07A7.002 7.002 0 0 1 11 4.07V3a1 1 0 1 1 2 0v1.07A7.002 7.002 0 0 1 18.93 10H20a1 1 0 1 1 0 2h-1.07A7.002 7.002 0 0 1 13 18.93V20a1 1 0 0 1-1 1Z" /><circle cx="12" cy="12" r="3" /></svg><p>Loading pull request…</p><Button variant="muted" onClick={cancelOpen}>Cancel</Button></div> : review == null ? <StartPage prs={prs} openPr={openPr} openActivity={() => setActivityOpen(true)} onPruned={applyPruneResult} deleteCheckouts={deleteCheckouts} deleting={deletingCheckouts} openInput={input} setOpenInput={setInput} busy={busy} /> : <ReviewPage review={review} reviewMode={reviewMode} setReviewMode={setReviewMode} overview={overview} runOverview={runOverview} explain={explain} runExplain={runExplain} saveGuideProgress={saveGuideProgress} openFiles={openFiles} setOpenFiles={setOpenFiles} diffViewMode={diffViewMode} setDiffViewMode={setDiffViewMode} expandedNeighborRows={expandedNeighborRows} expandNeighbor={expandNeighbor} threads={threads} setThreads={setThreads} setViewed={setViewed} drafts={drafts} setDrafts={setDrafts} receiveDraftReview={receiveDraftReview} sideWidth={sideWidth} setSideWidth={setSideWidth} dragSelection={dragSelection} beginDrag={beginDrag} updateDrag={updateDrag} finishDrag={finishDrag} handleRowClick={handleRowClick} openPiThread={openPiThread} commentCollapseSignal={commentCollapseSignal} commentsCollapsed={commentsCollapsed} toggleAllComments={toggleAllComments} focusAreas={focusAreas} activeFocusAreaId={activeFocusAreaId} setActiveFocusAreaId={setActiveFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} piPanel={{ review: aiReview, aiReviewHistory: review.aiReviews, aiReviewId, showAiReviewRecord, runReview: runAiReview, copyFeedbackPrompt: copyReviewFeedbackPrompt, guideReview, runGuideReview, focusReview, focusScanHistory: review.focusScans, focusScanId, showFocusScanRecord, runFocusReview, stopReview, viewedFocusIds: viewedFocusAreaIds, setViewedFocusIds: setViewedFocusAreaIds, saveFocusScan }} reviewEvent={reviewEvent} setReviewEvent={setReviewEvent} reviewBody={reviewBody} setReviewBody={setReviewBody} draftSaveStatus={draftSaveStatus} draftSaveError={draftSaveError} retryDraftSave={() => setDraftSaveRetry((retry) => retry + 1)} archiveReview={archiveReview} discardReview={discardReview} submitReview={submitReview} submitting={submitting} invalidDraftIds={invalidDraftIds} refreshGithubActivity={refreshGithubActivity} recordCommentEdit={(edit) => { activityRefresh.invalidate(); updateCachedReview(review.pr.key, (current) => applyCommentEdit(current, edit)); }} refreshingActivity={refreshingActivity} githubDrafts={{ review: githubDraftReview, loaded: githubDraftLoaded, loading: githubDraftLoading, moving: githubDraftMoving, error: githubDraftError, pull: pullGithubDraftReview, moveLocalDrafts: moveLocalDraftsToGithub, copyHandoff: copyGithubDraftHandoff }} barMenu={reviewBarMenu} goHome={goHome} />}    {diagnosticsOpen && diagnostics != null && <DiagnosticsModal diagnostics={diagnostics} aiReview={aiReview} focusReview={focusReview} focusAreaCount={focusAreas.length} refresh={loadDiagnostics} close={() => setDiagnosticsOpen(false)} />}
     {review != null && settingsOpen && <PiSettingsModal prKey={review.pr.key} diagnostics={diagnostics} setDiagnostics={setDiagnostics} openDiagnostics={openDiagnostics} close={() => setSettingsOpen(false)} />}
     {activityOpen && <ActivityModal close={() => setActivityOpen(false)} openPr={(url) => void openPr(url)} />}
     {memoryOpen && <ReviewMemoryModal memory={reviewMemory} loading={memoryLoading} distilling={memoryDistilling} refresh={() => void loadReviewMemory()} distill={() => void distillReviewMemory()} close={() => setMemoryOpen(false)} />}
@@ -1605,6 +1656,8 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
   const diffViewLabel = props.diffViewMode === "unified" ? "Split view" : "Unified view";
   const reviewMode = props.reviewMode;
   const pr = props.review.pr;
+  const herdrPi = useHerdrPi(herdrPage, pr.key, pr.headSha);
+  useDraftWatch(pr.key, props.receiveDraftReview);
   const [sideTab, setSideTab] = useState<SideTab>("review");
   const [sideCollapsed, setSideCollapsed] = useState(true);
   const [sideFocused, setSideFocused] = useState(false);
@@ -1790,7 +1843,7 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
       </nav>
       <div className="side-tab-panels">
         <TabPanel value="review" className="side-tab-panel review-tab-panel">{visitedTabs.has("review") && <ReviewSummary key={pr.key} pr={props.review.pr} files={props.review.files} drafts={props.drafts} setDrafts={props.setDrafts} event={props.reviewEvent} setEvent={props.setReviewEvent} body={props.reviewBody} setBody={props.setReviewBody} draftSaveStatus={props.draftSaveStatus} draftSaveError={props.draftSaveError} retryDraftSave={props.retryDraftSave} archiveReview={props.archiveReview} discardReview={props.discardReview} submitReview={props.submitReview} submitting={props.submitting} invalidDraftIds={props.invalidDraftIds} copyFeedbackPrompt={props.piPanel.copyFeedbackPrompt} onJumpToTarget={jumpToComment} />}</TabPanel>
-        <TabPanel value="pi" className="side-tab-panel pi-tab-panel">{visitedTabs.has("pi") && <InlineSnippetsProvider value={{ headSha: props.review.pr.headSha, snippets: true }}><AiReviewPanel key={props.review.pr.url} prKey={props.review.pr.key} prUrl={props.review.pr.url} panelFocused={sideFocused} setPanelFocused={setSideFocused} {...props.piPanel} focusAreas={props.focusAreas} activeFocusAreaId={props.activeFocusAreaId} jumpToFocusArea={jumpToFocusArea} /></InlineSnippetsProvider>}</TabPanel>
+        <TabPanel value="pi" className="side-tab-panel pi-tab-panel">{visitedTabs.has("pi") && <InlineSnippetsProvider value={{ headSha: props.review.pr.headSha, snippets: true }}><AiReviewPanel key={props.review.pr.url} prKey={props.review.pr.key} prUrl={props.review.pr.url} herdrPi={herdrPi} panelFocused={sideFocused} setPanelFocused={setSideFocused} {...props.piPanel} focusAreas={props.focusAreas} activeFocusAreaId={props.activeFocusAreaId} jumpToFocusArea={jumpToFocusArea} /></InlineSnippetsProvider>}</TabPanel>
         <TabPanel value="comments" className="side-tab-panel comments-tab-panel">{visitedTabs.has("comments") && <ExistingComments key={pr.key} prUrl={props.review.pr.url} comments={props.review.comments} issueComments={props.review.issueComments} reviewSummaries={props.review.reviewSummaries} refreshGithubActivity={props.refreshGithubActivity} collapseSignal={props.commentCollapseSignal} commentsCollapsed={props.commentsCollapsed} toggleAllComments={props.toggleAllComments} onJumpToComment={jumpToComment} />}</TabPanel>
       </div>
       </Tabs>
@@ -1798,7 +1851,7 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
   </>;
   const currentScanId = props.review.focusScans.find(scan => scan.id === props.piPanel.focusScanId && scan.headSha === pr.headSha)?.id;
   const gridTemplateColumns = sideCollapsed || sideFocused ? "minmax(0, 1fr)" : `minmax(0, 1fr) 12px ${props.sideWidth}px`;
-  return <UnfinishedCommentsProvider key={props.review.pr.key} prKey={props.review.pr.key}><CommentEditContext.Provider value={props.recordCommentEdit}><PiTerminalPrContext.Provider value={{ prKey: props.review.pr.key, headSha: props.review.pr.headSha, onDraftReview: (draftReview) => props.setDrafts(draftReview.comments) }}><FocusResolutionContext.Provider value={{ viewedIds: props.piPanel.viewedFocusIds, saving: savingFocusResolution, toggle: toggleFocusResolution }}><FocusCommentContext.Provider value={{ currentScanId, files: props.review.files, addDraft: draft => props.setDrafts(current => [...current, draft]) }}><GitHubDraftContext.Provider value={props.githubDrafts}><div className={`review-page${sideFocused ? " panel-focused" : ""}`}>
+  return <UnfinishedCommentsProvider key={props.review.pr.key} prKey={props.review.pr.key}><CommentEditContext.Provider value={props.recordCommentEdit}><PiTerminalPrContext.Provider value={{ prKey: props.review.pr.key, headSha: props.review.pr.headSha, onDraftReview: props.receiveDraftReview }}><FocusResolutionContext.Provider value={{ viewedIds: props.piPanel.viewedFocusIds, saving: savingFocusResolution, toggle: toggleFocusResolution }}><FocusCommentContext.Provider value={{ currentScanId, files: props.review.files, addDraft: draft => props.setDrafts(current => [...current, draft]) }}><GitHubDraftContext.Provider value={props.githubDrafts}><div className={`review-page${sideFocused ? " panel-focused" : ""}`}>
     <div className={`review-layout${sideCollapsed ? " side-collapsed" : ""}${sideFocused ? " side-focused" : ""}`} style={{ gridTemplateColumns }}>
       <div className="review-main">
         <PrHeaderStrip pr={props.review.pr} refreshingActivity={props.refreshingActivity} refresh={() => props.refreshGithubActivity(true)} />
@@ -1822,9 +1875,11 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
               <Button variant="muted" className="small-muted-button panel-launch-button" onClick={() => openSidePanel("pi")}>Pi review{piBadge != null ? ` ${piBadge}` : ""}</Button>
               <Button className="review-changes-button panel-launch-button" onClick={() => openSidePanel("review")}>Review changes{draftCount > 0 ? ` (${draftCount})` : ""}</Button>
             </>}
+            {herdrPi != null && <OpenPiButton pi={herdrPi} />}
             {props.barMenu}
           </div>
         </div>
+        {herdrPi?.error != null && <Flash variant="danger" role="alert">Could not open Pi in Herdr: {herdrPi.error}</Flash>}
         {reviewMode === "guide" ? <GuideReview key={props.review.guideReview?.id ?? pr.headSha} review={props.review} chapters={guideChapters} guideReview={props.piPanel.guideReview} runGuideReview={props.piPanel.runGuideReview} overview={props.overview} runOverview={props.runOverview} explain={props.explain} runExplain={props.runExplain} onProgress={props.saveGuideProgress} renderDiff={renderGuideDiff} /> : <main className="files">
           <UnplacedComments comments={unsentComments.filter(({ unplaced }) => unplaced)} />
           <PrSummary pr={props.review.pr} />
@@ -2071,7 +2126,8 @@ function GuideReview({ review, chapters, guideReview, runGuideReview, overview, 
             <TabList className="overview-format" aria-label="Overview format">
               {(["text", "visual"] as const).map(format => <Tab key={format} value={format} className={`side-tab${overviewFormat === format ? " active" : ""}`}>{format === "text" ? "Text" : "Visual"}</Tab>)}
             </TabList>
-            {showVisual && overviewHtml && !overview.running && <Button variant="muted" className="small-muted-button" onClick={() => openOverviewInTab(overview.text)}>Open in new tab</Button>}
+            {/* Herdr's web pane opens no blob: address. */}
+            {herdrPage == null && showVisual && overviewHtml && !overview.running && <Button variant="muted" className="small-muted-button" onClick={() => openOverviewInTab(overview.text)}>Open in new tab</Button>}
             {showVisual
               ? <Button variant="muted" className="small-muted-button" onClick={() => void runOverview()} disabled={overview.running}>{overview.running ? "Building…" : overviewHtml ? "Refresh overview" : "Build overview"}</Button>
               : <Button variant="muted" className="small-muted-button" onClick={() => void runExplain()} disabled={explain.running}>{explain.running ? "Writing…" : explain.text ? "Refresh explanation" : "Explain"}</Button>}
@@ -2228,7 +2284,7 @@ type RowPlumbingProps = {
   fileFocusAreas: FocusArea[];
   setThreads: DiffProps["setThreads"];
   drafts: DraftComment[];
-  setDrafts: (drafts: DraftComment[]) => void;
+  setDrafts: DiffProps["setDrafts"];
   dragSelection: DragSelection | null;
   beginDrag: (target: Target) => void;
   updateDrag: (target: Target) => void;
@@ -2422,14 +2478,14 @@ function hasSelectedDiffCode(event: React.MouseEvent<HTMLElement>): boolean {
 }
 
 /** A draft card; the inline diff and the Review panel each edit their own card, so one Edit opens one editor. */
-function DraftView({ draft, index, invalid = false, drafts, setDrafts, onJump }: { draft: DraftComment; index?: number; invalid?: boolean; drafts: DraftComment[]; setDrafts: (drafts: DraftComment[]) => void; onJump?: () => void }) {
+function DraftView({ draft, index, invalid = false, setDrafts, onJump }: { draft: DraftComment; index?: number; invalid?: boolean; setDrafts: DiffProps["setDrafts"]; onJump?: () => void }) {
   const [editing, setEditing] = useState(false);
   const copy = useCopyAction(() => writeClipboard(draft.body));
   const [removing, setRemoving] = useState(false);
   function removeDraft(): void {
     if (removing) return;
     setRemoving(true);
-    window.setTimeout(() => setDrafts(drafts.filter((item) => item.id !== draft.id)), 160);
+    window.setTimeout(() => setDrafts((current) => current.filter((item) => item.id !== draft.id)), 160);
   }
   return <div className={`draft-card${editing ? " editing" : ""}${removing ? " removing" : ""}${invalid ? " invalid" : ""}`}>
     <div className="draft-card-head">
@@ -2445,7 +2501,7 @@ function DraftView({ draft, index, invalid = false, drafts, setDrafts, onJump }:
       </div>
     </div>
     {copy.error != null && <Flash variant="danger" role="alert">Copy failed: {copy.error}</Flash>}
-    <div className="draft-card-body">{editing ? <MarkdownEditor autoFocus value={draft.body} onChange={(body) => setDrafts(drafts.map((item) => item.id === draft.id ? { ...item, body } : item))} ariaLabel="Edit draft comment" /> : <MarkdownText text={draft.body} />}</div>
+    <div className="draft-card-body">{editing ? <MarkdownEditor autoFocus value={draft.body} onChange={(body) => setDrafts((current) => current.map((item) => item.id === draft.id ? { ...item, body } : item))} ariaLabel="Edit draft comment" /> : <MarkdownText text={draft.body} />}</div>
   </div>;
 }
 
@@ -2479,7 +2535,7 @@ function DiffRowView({ row, target, guideStep, fileFocusAreas, languagePath, set
   </span>;
   const unifiedCells = <><span className="num old-num">{row.oldLine ?? ""}</span><span className="num new-num">{row.newLine ?? ""}</span>{codeCell()}{threadPill}{hoverActions}</>;
   const splitCells = <><span className="num old-num">{row.oldLine ?? ""}</span><div className="split-code old-code">{row.newLine == null || rowHasKind(row, "context") || rowHasKind(row, "hunk") || rowHasKind(row, "meta") ? codeCell("code-cell split-code-cell") : null}</div><span className="num new-num">{row.newLine ?? ""}</span><div className="split-code new-code">{row.oldLine == null || rowHasKind(row, "context") || rowHasKind(row, "hunk") || rowHasKind(row, "meta") ? codeCell("code-cell split-code-cell") : null}</div>{threadPill}{hoverActions}</>;
-  return <><div className={`diff-row ${diffViewMode} ${row.kind} ${inGuideStep ? "guide-step-highlight" : ""} ${focusHighlight} ${lineThreads.some((thread) => !thread.collapsed) ? "selected" : ""} ${selecting ? "range-selecting" : ""} ${inThreadRange ? "in-thread-range" : ""}`} data-path={target?.path} data-line={target?.line ?? undefined} data-side={target?.side} data-hunk={target?.hunk} role={target != null ? "button" : undefined} tabIndex={target != null ? 0 : undefined} aria-label={location == null ? undefined : `Review ${location}: ${codeText}`} onKeyDown={(event) => { if (target != null && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); handleRowClick(target, event.shiftKey); } }} onMouseDown={(event) => { if (target != null && event.button === 0) { if (isDiffCodeTarget(event.target)) return; event.preventDefault(); beginDrag(target); } }} onMouseEnter={() => { if (target != null && dragSelection != null) updateDrag(target); }} onMouseUp={() => { if (target != null) finishDrag(target); }} onClick={(event) => { if (target != null && !hasSelectedDiffCode(event)) handleRowClick(target, event.shiftKey); }}>{diffViewMode === "split" ? splitCells : unifiedCells}</div>{inlineCommentThreads.map((commentThread) => <ExistingReviewThread key={commentThread[0].id} comments={commentThread} prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} askPi={askThreadPi} />)}{rowFocusAreas.map((area) => <FocusAreaInline key={area.id} prUrl={prUrl} area={area} active={area.id === activeFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} />)}{inlineDrafts.map((draft) => <div className="inline-thread draft" id={`draft-${draft.id}`} key={draft.id}><DraftView draft={draft} drafts={drafts} setDrafts={setDrafts} /></div>)}{lineThreads.map((thread) => <ThreadBox key={thread.key} thread={thread} prUrl={prUrl} setThread={(updatedThread) => setThreads((current) => ({ ...current, [thread.key]: updatedThread }))} removeThread={() => setThreads((current) => { const next = { ...current }; delete next[thread.key]; return next; })} addDraft={(body) => setDrafts([...drafts, { id: newId(), path: thread.target.path, line: thread.target.line, startLine: thread.target.startLine, side: thread.target.side, body }])} />)}</>;
+  return <><div className={`diff-row ${diffViewMode} ${row.kind} ${inGuideStep ? "guide-step-highlight" : ""} ${focusHighlight} ${lineThreads.some((thread) => !thread.collapsed) ? "selected" : ""} ${selecting ? "range-selecting" : ""} ${inThreadRange ? "in-thread-range" : ""}`} data-path={target?.path} data-line={target?.line ?? undefined} data-side={target?.side} data-hunk={target?.hunk} role={target != null ? "button" : undefined} tabIndex={target != null ? 0 : undefined} aria-label={location == null ? undefined : `Review ${location}: ${codeText}`} onKeyDown={(event) => { if (target != null && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); handleRowClick(target, event.shiftKey); } }} onMouseDown={(event) => { if (target != null && event.button === 0) { if (isDiffCodeTarget(event.target)) return; event.preventDefault(); beginDrag(target); } }} onMouseEnter={() => { if (target != null && dragSelection != null) updateDrag(target); }} onMouseUp={() => { if (target != null) finishDrag(target); }} onClick={(event) => { if (target != null && !hasSelectedDiffCode(event)) handleRowClick(target, event.shiftKey); }}>{diffViewMode === "split" ? splitCells : unifiedCells}</div>{inlineCommentThreads.map((commentThread) => <ExistingReviewThread key={commentThread[0].id} comments={commentThread} prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} askPi={askThreadPi} />)}{rowFocusAreas.map((area) => <FocusAreaInline key={area.id} prUrl={prUrl} area={area} active={area.id === activeFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} />)}{inlineDrafts.map((draft) => <div className="inline-thread draft" id={`draft-${draft.id}`} key={draft.id}><DraftView draft={draft} setDrafts={setDrafts} /></div>)}{lineThreads.map((thread) => <ThreadBox key={thread.key} thread={thread} prUrl={prUrl} setThread={(updatedThread) => setThreads((current) => ({ ...current, [thread.key]: updatedThread }))} removeThread={() => setThreads((current) => { const next = { ...current }; delete next[thread.key]; return next; })} addDraft={(body) => setDrafts((current) => [...current, { id: newId(), path: thread.target.path, line: thread.target.line, startLine: thread.target.startLine, side: thread.target.side, body }])} />)}</>;
 }
 
 /** Inline findings use persisted resolution state and disable writes while saving. */
@@ -2657,7 +2713,7 @@ function GitHubDraftReviewPanel({ files, localDraftCount, onJumpToTarget }: { fi
   </details>;
 }
 
-function ReviewSummary({ pr, files, drafts, setDrafts, event, setEvent, body, setBody, draftSaveStatus, draftSaveError, retryDraftSave, archiveReview, discardReview, submitReview, submitting, invalidDraftIds, copyFeedbackPrompt, onJumpToTarget }: { pr: StoredPullRequest; files: PullFile[]; drafts: DraftComment[]; setDrafts: (drafts: DraftComment[]) => void; event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES"; setEvent: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES") => void; body: string; setBody: (body: string) => void; draftSaveStatus: "idle" | "saving" | "saved" | "error"; draftSaveError: string | null; retryDraftSave: () => void; archiveReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<void>; discardReview: () => Promise<void>; submitReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<void>; submitting: boolean; invalidDraftIds: Record<string, boolean>; copyFeedbackPrompt: (overallBody?: string) => Promise<boolean>; onJumpToTarget?: (target: Target) => void }) {
+function ReviewSummary({ pr, files, drafts, setDrafts, event, setEvent, body, setBody, draftSaveStatus, draftSaveError, retryDraftSave, archiveReview, discardReview, submitReview, submitting, invalidDraftIds, copyFeedbackPrompt, onJumpToTarget }: { pr: StoredPullRequest; files: PullFile[]; drafts: DraftComment[]; setDrafts: DiffProps["setDrafts"]; event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES"; setEvent: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES") => void; body: string; setBody: (body: string) => void; draftSaveStatus: "idle" | "saving" | "saved" | "error"; draftSaveError: string | null; retryDraftSave: () => void; archiveReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<void>; discardReview: () => Promise<void>; submitReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<void>; submitting: boolean; invalidDraftIds: Record<string, boolean>; copyFeedbackPrompt: (overallBody?: string) => Promise<boolean>; onJumpToTarget?: (target: Target) => void }) {
   const [finished, setFinished] = useState<"archived" | "published" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -2733,7 +2789,7 @@ function ReviewSummary({ pr, files, drafts, setDrafts, event, setEvent, body, se
       <label className="review-event-field"><span>Outcome</span><Select className={`review-event outcome-${event.toLowerCase().replace("_", "-")}`} value={event} onChange={(change) => { setEvent(change.target.value as typeof event); noteEdit(); }}><option value="COMMENT">Comment</option><option value="APPROVE">Approve</option><option value="REQUEST_CHANGES">Request changes</option></Select></label>
       <div className="review-body"><MarkdownEditor rows={2} value={body} onChange={(value) => { setBody(value); noteEdit(); }} placeholder="Overall review body" ariaLabel="Overall review body" /></div>
     </div>
-    {hasDrafts ? <div className="review-draft-list">{drafts.map((draft, index) => <DraftView key={draft.id} draft={draft} index={index} invalid={invalidDraftIds[draft.id] === true} drafts={drafts} setDrafts={setDrafts} onJump={onJumpToTarget != null ? () => onJumpToTarget({ ...draft, hunk: "" }) : undefined} />)}</div> : <p className="muted review-no-drafts">No inline draft comments.</p>}
+    {hasDrafts ? <div className="review-draft-list">{drafts.map((draft, index) => <DraftView key={draft.id} draft={draft} index={index} invalid={invalidDraftIds[draft.id] === true} setDrafts={setDrafts} onJump={onJumpToTarget != null ? () => onJumpToTarget({ ...draft, hunk: "" }) : undefined} />)}</div> : <p className="muted review-no-drafts">No inline draft comments.</p>}
     {actionError != null && <Flash variant="danger" className="review-action-error" role="alert">{actionError}</Flash>}
     <div className="review-actions">
       <div className="review-publish-group">
@@ -2805,7 +2861,7 @@ function FocusFindingsList({ prUrl, areas, viewedIds, activeId, jump }: { prUrl:
   </details>;
 }
 
-function AiReviewPanel({ prKey, prUrl, panelFocused, setPanelFocused, review, aiReviewHistory, aiReviewId, showAiReviewRecord, runReview, copyFeedbackPrompt, focusReview, focusScanHistory, focusScanId, showFocusScanRecord, runFocusReview, stopReview, focusAreas, viewedFocusIds, activeFocusAreaId, jumpToFocusArea }: PiPanelProps & { prKey: string; prUrl: string; panelFocused: boolean; setPanelFocused: (focused: boolean) => void; focusAreas: FocusArea[]; activeFocusAreaId: string | null; jumpToFocusArea: (area: FocusArea) => void }) {
+function AiReviewPanel({ prKey, prUrl, herdrPi, panelFocused, setPanelFocused, review, aiReviewHistory, aiReviewId, showAiReviewRecord, runReview, copyFeedbackPrompt, focusReview, focusScanHistory, focusScanId, showFocusScanRecord, runFocusReview, stopReview, focusAreas, viewedFocusIds, activeFocusAreaId, jumpToFocusArea }: PiPanelProps & { prKey: string; prUrl: string; herdrPi: HerdrPi | null; panelFocused: boolean; setPanelFocused: (focused: boolean) => void; focusAreas: FocusArea[]; activeFocusAreaId: string | null; jumpToFocusArea: (area: FocusArea) => void }) {
   const terminalReview = useContext(PiTerminalPrContext);
   const feedbackCopy = useCopyAction(async () => { await copyFeedbackPrompt(); });
   const [terminalFocused, setTerminalFocused] = useState(false);
@@ -2831,7 +2887,9 @@ function AiReviewPanel({ prKey, prUrl, panelFocused, setPanelFocused, review, ai
   }
   const messages = review.messages.length > 0 ? review.messages : review.text.trim().length > 0 ? [generalReviewMessage(review.text)] : [];
   const reviewMessages = generalReviewMessages(messages);
-  const terminal = <section className="pi-terminal-session" aria-label="Pi terminal session">
+  const terminal = herdrPi != null ? <section className="pi-terminal-session in-herdr" aria-label="Pi terminal session">
+    <div className="pi-terminal-session-head"><strong>Pi terminal · in Herdr</strong><OpenPiButton pi={herdrPi} /></div>
+  </section> : <section className="pi-terminal-session" aria-label="Pi terminal session">
     <div className="pi-terminal-session-head">
       <strong>Pi terminal</strong>
       <Button variant="muted" className="small-muted-button" onClick={toggleTerminalFocus} aria-pressed={terminalFocused}>{terminalFocused ? "Show review context" : "Focus terminal"}</Button>

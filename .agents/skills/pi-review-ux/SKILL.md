@@ -37,6 +37,8 @@ Assume a server on the default ports belongs to the user or another agent. For i
 PI_PR_REVIEW_PORT=43135 PI_REVIEW_WEB_PORT=5175 PI_REVIEW_STATE_PATH=/tmp/pi-review-$USER-43135.json npm run dev
 ```
 
+Such an instance never touches the real Herdr window: with `?embed=herdr`, **Open Pi** refuses unless `HERDR_APP_HOME` and `HC_SESSION` name a test window, or `PI_REVIEW_HERDR_BIN=$PWD/tests/e2e/herdr-stub` and `PI_REVIEW_HERDR_STUB_LOG=<existing file>` select the stand-in.
+
 Choose unused ports for each agent, keep the process in a dedicated terminal, and stop only the process tree you launched. Never use broad `pkill` or `killall` cleanup commands.
 
 ### HMR gotcha (rolldown-vite)
@@ -71,7 +73,7 @@ npm run validate
 
 `npm run test:e2e` cold-starts a freshly-built server every invocation (~30s of overhead before tests even start). For iteration, use the fast path instead:
 
-1. Start a long-running test server in a separate terminal (vite-builds once, then runs the server via `tsx` so no `tsc` step):
+1. Start a long-running test server in a separate terminal (vite-builds once, then runs the server via `tsx` so no `tsc` step; it runs the Herdr stand-in, never the real one):
 
    ```bash
    npm run test:server

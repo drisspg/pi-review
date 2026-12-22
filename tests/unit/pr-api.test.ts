@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { PiOpenInHerdrError } from "../../src/herdr-terminals.js";
 import { createPrApi } from "../../src/pr-api.js";
 import type { AiReviewRecord, DraftReview, FileReviewState, FocusScanRecord, GuideReviewRecord, PullRequestRef, PullRequestReviewData, StoredPullRequest } from "../../src/types.js";
 
@@ -116,6 +117,7 @@ function fakeDeps() {
         calls.push(`parse:${input}`);
         return ref;
       },
+      async requirePiClosedInHerdr() {},
       async preparePrWorktree(requestRef: PullRequestRef, cloneUrl: string, headSha: string, mode?: "reuse" | "reset") {
         calls.push(`prepare:${requestRef.number}:${cloneUrl}:${headSha}:${mode}`);
         return "/tmp/worktree";
@@ -471,6 +473,24 @@ test("implicit activity never resets a checkout on another revision", async () =
   };
   await assert.rejects(createPrApi(deps).activity("url"), { code: "CHECKOUT_RESET_REQUIRED" });
   assert.equal(calls.some((call) => /^(dispose|fetch-fresh|upsert|context):/.test(call) || call.endsWith(":reset")), false);
+});
+
+test("Pi open in a Herdr terminal keeps its checkout: nothing advances, resets, or deletes it, or stops other Pi work", async () => {
+  for (const action of ["open", "refresh", "deleteCheckout", "cleanup"] as const) {
+    const { deps, calls } = fakeDeps();
+    staleCheckout(deps, calls, "older");
+    deps.requirePiClosedInHerdr = async () => { throw new PiOpenInHerdrError(false); };
+    await assert.rejects(createPrApi(deps)[action]("url"), /open in a Herdr terminal/, action);
+    assert.equal(calls.some((call) => /^(dispose|cleanup|delete|upsert|context|remove):/.test(call) || /:(advance|reset)$/.test(call)), false, action);
+  }
+});
+
+test("a PR open in a Herdr terminal still opens and updates while its checkout is current", async () => {
+  for (const action of ["open", "activity"] as const) {
+    const { deps } = fakeDeps();
+    deps.requirePiClosedInHerdr = async () => { throw new PiOpenInHerdrError(false); };
+    assert.equal((await createPrApi(deps)[action]("url")).pr.headSha, "head", action);
+  }
 });
 
 test("refresh uses the fresh snapshot rather than cached open data", async () => {

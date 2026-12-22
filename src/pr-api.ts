@@ -22,6 +22,8 @@ export type PrApiDeps = {
   listExplains: (prKey: string) => Promise<GuideReviewRecord[]>;
   parsePullRequestRef: (input: string) => PullRequestRef;
   preparePrWorktree: (ref: PullRequestRef, cloneUrl: string, headSha: string, mode?: PrepareMode) => Promise<string>;
+  /** Throws while Pi is open on the PR in a Herdr terminal, which only the person may close, so the checkout must stay as it is. */
+  requirePiClosedInHerdr: (prKey: string) => Promise<void>;
   /** Optional: begin fetching the PR head while GitHub is queried (must never reject). */
   prefetchPrHead?: (ref: PullRequestRef) => Promise<void>;
   prewarmPiSession: (prKey: string, purposes: string[]) => void;
@@ -88,6 +90,7 @@ export function createPrApi(deps: PrApiDeps): PrApi {
     const ref = deps.parsePullRequestRef(input);
     const key = prKey(ref);
     return transition(ref, async () => {
+      await deps.requirePiClosedInHerdr(key);
       const worktreeDir = await deps.cleanupPrWorktree(ref);
       registeredHeads.delete(key);
       await deps.disposePiSession(key);
@@ -101,6 +104,7 @@ export function createPrApi(deps: PrApiDeps): PrApi {
     const ref = deps.parsePullRequestRef(input);
     const key = prKey(ref);
     return transition(ref, async () => {
+      await deps.requirePiClosedInHerdr(key);
       registeredHeads.delete(key);
       await deps.disposePiSession(key);
       const worktreeDir = await deps.deletePrWorktree(ref);
@@ -122,6 +126,8 @@ export function createPrApi(deps: PrApiDeps): PrApi {
       const key = prKey(ref);
       const prepare = (prepareMode: PrepareMode) => deps.preparePrWorktree(ref, snapshot.raw.base.repo.clone_url, snapshot.pr.headSha, prepareMode);
       const disposeAndPrepare = async (prepareMode: PrepareMode): Promise<string> => {
+        // Before stopping the Pi work this server does own.
+        await deps.requirePiClosedInHerdr(key);
         registeredHeads.delete(key);
         await deps.disposePiSession(key);
         return prepare(prepareMode);

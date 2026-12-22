@@ -1,11 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, sep } from "node:path";
 import type { AnalysisKind, AnalysisResult, AnalysisRun } from "../../src/analysis-types";
 import { parseFocusAreas } from "../../src/focus";
 import { parseGuideChapters } from "../../src/guide";
+import { herdrArgv } from "../../src/herdr-terminals";
 
 test.describe.configure({ mode: "serial" });
 
@@ -132,7 +135,10 @@ async function mockNativeTerminal(page: Page, { autoReady = true } = {}): Promis
         this.dispatchEvent(new CloseEvent("close"));
       }
     }
-    Object.defineProperty(window, "WebSocket", { configurable: true, value: MockTerminalWebSocket });
+    // The page's other connection, its draft watch, still goes to the server.
+    const RealWebSocket = window.WebSocket;
+    const value = new Proxy(MockTerminalWebSocket, { construct: (mock, [url]) => new URL(String(url)).pathname === "/api/pi/terminal" ? new mock(String(url)) : new RealWebSocket(String(url)) });
+    Object.defineProperty(window, "WebSocket", { configurable: true, value });
   }, autoReady);
   return () => page.evaluate(() => (window as unknown as { __terminalMessages: string[] }).__terminalMessages);
 }
@@ -208,6 +214,8 @@ test.afterEach(async ({ page, request }) => {
   // Background refreshes (e.g. a follow-up after a comment write) may still be in a test's route
   // handler when the page closes; they are not part of what the test asserts.
   await page.unrouteAll({ behavior: "ignoreErrors" });
+  // A page left open would still autosave what the test just typed, after the reset below.
+  await page.goto("about:blank");
   if (openedPr == null) return;
   await request.post("/api/draft-review/save", { data: { prKey: openedPr.key, headSha: openedPr.headSha, event: "COMMENT", body: "", comments: [] } });
 });
@@ -654,11 +662,11 @@ test("can cancel a slow pull request open", async ({ page }) => {
 
   await page.locator("input").first().fill("https://github.com/example/repo/pull/999");
   await page.getByRole("button", { name: "Open", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
-  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
 
   await expect(page.getByRole("heading", { name: "Review a pull request" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Cancel" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(0);
 });
 
 test("inbox keyboard triage ignores arrow keys aimed at the Your PRs board", async ({ page }) => {
@@ -3467,6 +3475,8 @@ test("hover actions on a diff row: + opens a comment, π opens Pi inline", async
   const thread = page.locator(".local-thread");
   await expect(thread).toHaveClass(/comment-open/);
   await expect(thread.getByRole("textbox", { name: "Review comment" })).toBeFocused();
+  // The blame line loads late and moves the next row out from under the pointer.
+  await expect(thread.getByText(/^Last changed/)).toBeVisible();
 
   await rows.nth(1).hover();
   await rows.nth(1).getByRole("button", { name: /^Ask Pi about / }).click();
@@ -3581,4 +3591,321 @@ test("Jarvis on the start page opens an inbox Pi terminal on request and remembe
   await jarvis.getByRole("button", { name: "Hide" }).click();
   await expect(jarvis.locator(".pi-native-terminal")).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem("pi-review-jarvis-open"))).toBe("0");
+});
+
+test.describe("beside a Pi that runs elsewhere", () => {
+  // Landed PRs, so they never change.
+  const prUrls = [3395, 3384, 3375].map((number) => `https://github.com/Dao-AILab/flash-attention/pull/${number}`);
+  const explanation = "## What this changes\n\nA fixed explanation for the embed test.";
+
+  type HerdrCommand = { command?: string; args: { argv?: string[]; pane?: string; terminal?: string }; terminal?: string };
+  type OpenedPr = { key: string; headSha: string; /** Sessions of the terminals this page showed itself. */ inPage: string[] };
+
+  /** What the stubbed Herdr (tests/e2e/herdr-stub) was sent; its terminals live as long as this file. */
+  const herdrLog = (page: Page): string => resolve(tmpdir(), `pi-review-e2e-herdr-${new URL(page.url()).port}.jsonl`);
+  async function herdrCommands(page: Page): Promise<HerdrCommand[]> {
+    const log = await readFile(herdrLog(page), "utf8");
+    return log.split("\n").filter(Boolean).map((line) => JSON.parse(line) as HerdrCommand).filter(({ command }) => command != null);
+  }
+
+  /** Forget earlier commands. Fails unless this server was started with the stand-in: a click may never reach a real Herdr. */
+  const resetHerdr = (page: Page): Promise<void> => truncate(herdrLog(page));
+
+  const openEmbedded = (page: Page, prUrl: string, params = ""): Promise<OpenedPr> => openIn(page, prUrl, `?embed=herdr${params}`);
+
+  /** Open a PR in a page of its own. Analyses and in-page terminals never reach live Pi. */
+  async function openIn(page: Page, prUrl: string, search = ""): Promise<OpenedPr> {
+    await page.route("**/api/analysis/start", (route) => {
+      const { prKey, headSha, kind } = route.request().postDataJSON() as { prKey: string; headSha: string; kind: string };
+      if (kind !== "explain" && kind !== "code-walk") return route.fulfill({ status: 500, json: { error: "Unmocked analysis request" } });
+      const answer = kind === "explain" ? explanation : "<!doctype html><html><body>A fixed visual page.</body></html>";
+      const record = { id: kind, prKey, headSha, answer, createdAt: "now", updatedAt: "now" };
+      return route.fulfill({ json: { run: { id: kind, prKey, headSha, kind, status: "complete", startedAt: "now", result: { kind, record } } } });
+    });
+    const inPage: string[] = [];
+    await page.routeWebSocket((url) => url.pathname === "/api/pi/terminal", (socket) => {
+      inPage.push(new URL(socket.url()).searchParams.get("session") ?? "");
+      socket.send(JSON.stringify({ type: "ready", pid: 42 }));
+      socket.send(JSON.stringify({ type: "output", data: "Inline Pi ready\r\n" }));
+    });
+    await page.addInitScript(() => {
+      localStorage.setItem("pi-review-terminal-renderer", "dom");
+      localStorage.setItem("pi-review-overview-format-v2", "text");
+    });
+    const opened = page.waitForResponse((response) => response.url().endsWith("/api/pr/open"));
+    await page.goto(`/${search}#/review?pr=${encodeURIComponent(prUrl)}`);
+    const { pr } = await (await opened).json() as { pr: { key: string; headSha: string } };
+    await expect(page.locator(".review-layout")).toBeVisible({ timeout: 60_000 });
+    return { ...pr, inPage };
+  }
+
+  test("several pull requests open at once each launch, then focus, their own Pi", async ({ context }) => {
+    test.setTimeout(120_000);
+    const opened: Array<{ page: Page; pr: OpenedPr }> = [];
+    for (const [index, prUrl] of prUrls.entries()) {
+      const page = await context.newPage();
+      opened.push({ page, pr: await openEmbedded(page, prUrl, index === 0 ? "&pane=p-page" : "") });
+    }
+    await resetHerdr(opened[0].page);
+    const open = async ({ page }: { page: Page }) => {
+      const answered = page.waitForResponse((response) => response.url().endsWith("/api/pi/terminal/herdr"));
+      await page.locator(".review-bar").getByRole("button", { name: "Open Pi", exact: true }).click();
+      expect((await answered).ok()).toBe(true);
+    };
+    for (const entry of opened) await open(entry);
+    await open(opened[1]);
+
+    const commands = await herdrCommands(opened[0].page);
+    expect(commands.map(({ command }) => command)).toEqual(["pane.split", "terminal.open", "terminal.open", "pane.focus"]);
+    expect(commands[0].args.pane).toBe("p-page");
+    expect(commands[3].args.terminal).toBe(commands[1].terminal);
+    const launches = commands.slice(0, 3).map(({ args }) => args.argv!);
+    for (const [index, argv] of launches.entries()) expect(argv).toContain(`PI_REVIEW_PR_KEY=${opened[index].pr.key}`);
+    expect(new Set(launches.map((argv) => argv[argv.indexOf("--session-dir") + 1])).size).toBe(3);
+  });
+
+  test("only the main terminal leaves the page: inline Pi, drafts, guide and feedback work beside it", async ({ context }) => {
+    const page = await context.newPage();
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const pr = await openEmbedded(page, prUrls[2]);
+
+    await page.locator(".files-toolbar").getByRole("button", { name: /Pi review/ }).click();
+    const panel = page.locator(".ai-review");
+    await expect(panel.getByRole("button", { name: "Open Pi", exact: true })).toBeVisible();
+    await expect(panel.locator(".pi-native-terminal")).toHaveCount(0);
+
+    const row = page.locator(".diff-row.added").first();
+    await row.hover();
+    await row.getByRole("button", { name: /^Ask Pi about / }).click();
+    await expect(page.locator(".local-thread .pi-native-terminal")).toContainText("Inline Pi ready");
+
+    // Pi in Herdr drafts through the server while the page holds a draft of its own.
+    const other = page.locator(".diff-row.added").nth(1);
+    await other.hover();
+    await other.getByRole("button", { name: /^Comment on / }).click();
+    await page.getByRole("textbox", { name: "Review comment" }).fill("Written in the page.");
+    await page.getByRole("button", { name: "Add draft comment" }).click();
+    const { path, line } = await row.evaluate((element) => ({ path: (element as HTMLElement).dataset.path, line: Number((element as HTMLElement).dataset.line) }));
+    const drafted = await page.request.post("/api/pi/draft-comment", { data: { prKey: pr.key, headSha: pr.headSha, path, line, side: "RIGHT", body: "Written by Pi in Herdr." } });
+    expect(drafted.ok()).toBe(true);
+    await page.getByRole("tab", { name: /^Review/ }).click();
+    const cards = page.locator(".side .draft-card");
+    await expect(cards).toHaveCount(2);
+    await expect.poll(async () => (await (await page.request.post("/api/draft-review/get", { data: { prKey: pr.key } })).json()).draftReview.comments.length).toBe(2);
+
+    await page.locator(".side").getByRole("button", { name: "Copy feedback prompt" }).click();
+    await expect(cards).toHaveCount(0);
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toContain("Written in the page.");
+    expect(copied).toContain("Written by Pi in Herdr.");
+
+    await page.getByRole("button", { name: /^Guide/ }).click();
+    await expect(page.getByText("A fixed explanation for the embed test.")).toBeVisible();
+    await page.getByRole("tab", { name: "Visual" }).click();
+    await expect(page.frameLocator("iframe.overview-page-frame").getByText("A fixed visual page.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Refresh overview" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Open in new tab" })).toHaveCount(0);
+    expect(pr.inPage).toEqual([expect.stringMatching(/^inline-/)]);
+  });
+
+  type Drafts = { body: string; comments: Array<{ id: string; body: string }> };
+  async function savedDrafts(page: Page, { key }: OpenedPr): Promise<string[]> {
+    const { draftReview } = await (await page.request.post("/api/draft-review/get", { data: { prKey: key } })).json() as { draftReview: Drafts | null };
+    // Pi's drafts start with a disclosure line.
+    return (draftReview?.comments ?? []).map(({ body }) => body.split("\n").at(-1)!).sort();
+  }
+  const draftFromPi = async (page: Page, pr: OpenedPr, body: string): Promise<void> => {
+    const { path, line } = await page.locator(".diff-row.added").first().evaluate((element) => ({ path: (element as HTMLElement).dataset.path, line: Number((element as HTMLElement).dataset.line) }));
+    expect((await page.request.post("/api/pi/draft-comment", { data: { prKey: pr.key, headSha: pr.headSha, path, line, side: "RIGHT", body } })).ok()).toBe(true);
+  };
+  async function comment(page: Page, body: string): Promise<void> {
+    const row = page.locator(".diff-row.added").nth(2);
+    await row.hover();
+    await row.getByRole("button", { name: /^Comment on / }).click();
+    await page.getByRole("textbox", { name: "Review comment" }).fill(body);
+    await page.getByRole("button", { name: "Add draft comment" }).click();
+  }
+  const cards = (page: Page) => page.locator(".side .draft-card");
+  const card = (page: Page, text: string) => cards(page).filter({ hasText: text });
+  /** A browser page on the second PR, without drafts and with its Review panel open. */
+  async function reviewInBrowser(page: Page): Promise<OpenedPr> {
+    await page.request.post("/api/draft-review/discard", { data: { prKey: "github.com/Dao-AILab/flash-attention#3384" } });
+    const pr = await openIn(page, prUrls[1]);
+    await page.locator(".review-bar").getByRole("button", { name: /^Review changes/ }).click();
+    await expect(cards(page)).toHaveCount(0);
+    return pr;
+  }
+
+  test("a browser page shows drafts Pi writes elsewhere, and its next save keeps them", async ({ context }) => {
+    const page = await context.newPage();
+    const pr = await reviewInBrowser(page);
+    await draftFromPi(page, pr, "PI-DRAFT");
+    await expect(card(page, "PI-DRAFT")).toBeVisible();
+    await comment(page, "PAGE-DRAFT");
+    await expect.poll(() => savedDrafts(page, pr)).toEqual(["PAGE-DRAFT", "PI-DRAFT"]);
+    await expect(cards(page)).toHaveCount(2);
+  });
+
+  test("typing, editing and removing drafts hold when announcements arrive late", async ({ context }) => {
+    test.setTimeout(120_000);
+    const page = await context.newPage();
+    await page.routeWebSocket((url) => url.pathname === "/api/draft-review/watch", (socket) => {
+      const server = socket.connectToServer();
+      server.onMessage((message) => { setTimeout(() => socket.send(message), 700); });
+    });
+    const pr = await reviewInBrowser(page);
+    await page.waitForTimeout(1_000);
+    await comment(page, "start");
+    await card(page, "start").getByRole("button", { name: "Edit draft" }).click();
+    const editor = page.locator(".side").getByRole("textbox", { name: "Edit draft comment" });
+    const body = page.getByPlaceholder("Overall review body");
+    await editor.press("End");
+    // Pauses longer than the autosave delay, so several saves and their late echoes fall between the keys.
+    await editor.pressSequentially(" one two", { delay: 350 });
+    await expect(editor).toHaveValue("start one two");
+    for (let i = 0; i < 4; i++) await editor.press("Backspace", { delay: 350 });
+    await body.pressSequentially("Summary", { delay: 350 });
+    await page.waitForTimeout(1_500);
+    await expect(editor).toHaveValue("start one");
+    await expect(body).toHaveValue("Summary");
+    await expect.poll(() => savedDrafts(page, pr)).toEqual(["start one"]);
+
+    // Pi drafts while the last save's echo is under way; both survive, and a removed draft stays removed.
+    await comment(page, "short-lived");
+    await draftFromPi(page, pr, "PI-DRAFT");
+    await expect.poll(() => savedDrafts(page, pr)).toEqual(["PI-DRAFT", "short-lived", "start one"]);
+    await card(page, "short-lived").getByRole("button", { name: "Remove draft" }).click();
+    await expect(card(page, "short-lived")).toHaveCount(0);
+    for (let i = 0; i < 20; i++) {
+      await page.waitForTimeout(100);
+      expect(await card(page, "short-lived").count()).toBe(0);
+    }
+    await expect.poll(() => savedDrafts(page, pr)).toEqual(["PI-DRAFT", "start one"]);
+    await page.reload();
+    await page.locator(".review-bar").getByRole("button", { name: /^Review changes/ }).click();
+    await expect(cards(page)).toHaveCount(2);
+    await expect(body).toHaveValue("Summary");
+  });
+
+  test("two tabs on one PR follow each other and then go quiet", async ({ context }) => {
+    test.setTimeout(120_000);
+    const [first, second] = [await context.newPage(), await context.newPage()];
+    const pr = await reviewInBrowser(first);
+    await reviewInBrowser(second);
+    let saves = 0;
+    for (const page of [first, second]) page.on("request", (request) => { if (request.url().endsWith("/api/draft-review/save")) saves++; });
+
+    await Promise.all([comment(first, "from first"), comment(second, "from second")]);
+    for (const page of [first, second]) await expect(cards(page)).toHaveCount(2);
+    await expect.poll(() => savedDrafts(first, pr)).toEqual(["from first", "from second"]);
+
+    await card(second, "from first").getByRole("button", { name: "Edit draft" }).click();
+    await second.locator(".side").getByRole("textbox", { name: "Edit draft comment" }).fill("edited in second");
+    await expect(card(first, "edited in second")).toBeVisible();
+    await card(first, "from second").getByRole("button", { name: "Remove draft" }).click();
+    await expect(card(second, "from second")).toHaveCount(0);
+    await first.getByPlaceholder("Overall review body").fill("Summary");
+    await expect(second.getByPlaceholder("Overall review body")).toHaveValue("Summary");
+
+    await first.waitForTimeout(1_000);
+    const settled = saves;
+    await first.waitForTimeout(2_000);
+    expect(saves, "neither tab answers the other's save with one of its own").toBe(settled);
+
+    await first.getByRole("button", { name: "More review actions" }).click();
+    await first.getByRole("menuitem", { name: "Archive locally" }).click();
+    for (const page of [first, second]) {
+      await expect(cards(page)).toHaveCount(0);
+      await expect(page.getByPlaceholder("Overall review body")).toHaveValue("");
+    }
+    // The other tab does not save the archived review back.
+    await second.waitForTimeout(1_000);
+    expect(await savedDrafts(second, pr)).toEqual([]);
+  });
+
+  test("a draft being edited survives Pi deleting it, also with a second tab open", async ({ context }) => {
+    const [first, second] = [await context.newPage(), await context.newPage()];
+    const pr = await reviewInBrowser(first);
+    await reviewInBrowser(second);
+    await comment(first, "mine");
+    await expect(card(second, "mine")).toBeVisible();
+    await card(first, "mine").getByRole("button", { name: "Edit draft" }).click();
+    const { draftReview } = await (await first.request.post("/api/draft-review/get", { data: { prKey: pr.key } })).json() as { draftReview: Drafts };
+    const editor = first.locator(".side").getByRole("textbox", { name: "Edit draft comment" });
+    await editor.press("End");
+    const typing = editor.pressSequentially(" and more to say", { delay: 60 });
+    await first.waitForTimeout(300);
+    expect((await first.request.post("/api/pi/draft-comment/delete", { data: { prKey: pr.key, id: draftReview.comments[0].id } })).ok()).toBe(true);
+    await typing;
+    await expect(card(second, "mine and more to say")).toBeVisible();
+    await expect(editor).toHaveValue("mine and more to say");
+    await expect.poll(() => savedDrafts(first, pr)).toEqual(["mine and more to say"]);
+  });
+
+  test("Pi open in Herdr keeps the checkout as it is until one click closes it and opens the PR", async ({ context }, testInfo) => {
+    test.setTimeout(120_000);
+    const embedded = await context.newPage();
+    const pr = await openEmbedded(embedded, prUrls[2]);
+    await resetHerdr(embedded);
+    const openPi = async (): Promise<HerdrCommand> => {
+      const answered = embedded.waitForResponse((response) => response.url().endsWith("/api/pi/terminal/herdr"));
+      await embedded.locator(".review-bar").getByRole("button", { name: "Open Pi", exact: true }).click();
+      expect((await answered).ok()).toBe(true);
+      return (await herdrCommands(embedded)).at(-1)!;
+    };
+    const { args: { argv }, terminal } = await openPi();
+    const sessionDir = argv![argv!.indexOf("--session-dir") + 1];
+
+    // Something that is not Pi holds that session's lock the way Pi does.
+    const [command, ...args] = herdrArgv({ cwd: tmpdir(), sessionDir, command: "/bin/sh", args: ["-c", "echo up; exec sleep 600"], env: {}, unset: [] });
+    const running = spawn(command, args, { stdio: ["ignore", "pipe", "inherit"] });
+    try {
+      await once(running.stdout, "data");
+      const says = (status: string) => appendFile(herdrLog(embedded), `${JSON.stringify({ terminal, pid: running.pid, status })}\n`);
+      await says("idle");
+      const refreshed = await embedded.request.post("/api/pr/refresh", { data: { input: prUrls[2] } });
+      expect([refreshed.status(), (await refreshed.json()).code]).toEqual([409, "PI_OPEN_IN_HERDR"]);
+
+      // An older revision stands for a checkout that new commits have overtaken.
+      const { worktreeDir } = await (await embedded.request.post("/api/pr/open", { data: { input: prUrls[2] } })).json() as { worktreeDir: string };
+      const git = (...gitArgs: string[]) => execFileSync("git", ["-C", worktreeDir, ...gitArgs], { encoding: "utf8" }).trim();
+      git("checkout", "--quiet", "--detach", "HEAD~1");
+
+      const page = await context.newPage();
+      await page.goto(`/#/review?pr=${encodeURIComponent(prUrls[2])}`);
+      const alert = page.getByRole("alert");
+      await expect(alert).toContainText("Pi is open in a Herdr terminal", { timeout: 60_000 });
+      await expect(alert).not.toContainText("working right now");
+      // Pi starts working after the page was told that it is idle: the first click only says so.
+      await says("working");
+      await alert.getByRole("button", { name: "Close Pi and open" }).click();
+      await expect(alert).toContainText("Pi is working right now");
+      await page.screenshot({ path: testInfo.outputPath("refusal.png") });
+      expect(running.exitCode ?? running.signalCode).toBeNull();
+      expect(git("rev-parse", "HEAD")).not.toBe(pr.headSha);
+
+      await alert.getByRole("button", { name: "Close Pi and open" }).click();
+      await expect(page.locator(".review-layout")).toBeVisible({ timeout: 60_000 });
+      expect(running.signalCode).toBe("SIGHUP");
+      expect(git("rev-parse", "HEAD")).toBe(pr.headSha);
+      expect((await herdrCommands(embedded)).filter(({ command }) => command === "kill").map(({ terminal }) => terminal)).toEqual([terminal]);
+
+      // The next Open Pi continues the same conversation.
+      await resetHerdr(embedded);
+      const again = (await openPi()).args.argv!;
+      expect(again[again.indexOf("--session-dir") + 1]).toBe(sessionDir);
+      expect(again).toContain("--continue");
+    } finally {
+      running.kill("SIGKILL");
+    }
+  });
+
+  test("a failed launch says why beside the review", async ({ context }) => {
+    const page = await context.newPage();
+    await openEmbedded(page, prUrls[0]);
+    await page.route("**/api/pi/terminal/herdr", (route) => route.fulfill({ status: 500, json: { error: "no Herdr window" } }));
+    await page.locator(".review-bar").getByRole("button", { name: "Open Pi", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText("Could not open Pi in Herdr: no Herdr window");
+    await expect(page.locator(".review-bar").getByRole("button", { name: "Open Pi", exact: true })).toBeEnabled();
+  });
 });
