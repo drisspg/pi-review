@@ -3877,8 +3877,7 @@ test.describe("beside a Pi that runs elsewhere", () => {
     await page.route("**/api/draft-review/save", async (route) => { await held; await route.continue().catch(() => undefined); });
     await card(page, "Mine").getByRole("button", { name: "Edit draft" }).click();
     const editor = page.locator(".side").getByRole("textbox", { name: "Edit draft comment" });
-    await editor.press("End");
-    await editor.pressSequentially(", not saved yet");
+    await editor.fill("Mine, not saved yet");
     await draftFromPi(page, pr, "PI-DRAFT");
     await expect(card(page, "PI-DRAFT")).toBeVisible();
     await expect(editor).toBeFocused();
