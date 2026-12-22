@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { draftWatchUrl, mergeDrafts, resumeDrafts } from "../../web/src/lib/draft-sync.js";
+import { draftWatchUrl, mergeDrafts, mergeField, resumeDrafts } from "../../web/src/lib/draft-sync.js";
 import type { DraftComment, DraftReview } from "../../web/src/types.js";
 
 const draft = (id: string, body = id): DraftComment => ({ id, path: "a.ts", line: 1, side: "RIGHT", body });
@@ -33,6 +33,15 @@ test("an announcement of what the page already shows changes nothing; any differ
   const missing = mergeDrafts([[]], local, [], seen("a"));
   assert.deepEqual(missing, local);
   assert.notEqual(missing, local);
+});
+
+test("an ended review takes the drafts it published, saved or not, and leaves newer wording", () => {
+  const ended = [draft("saved"), draft("not saved"), draft("edited since")];
+  const local = [...ended.slice(0, 2), draft("edited since", "reworded"), draft("added since")];
+  assert.deepEqual(mergeDrafts([[draft("saved"), draft("edited since")]], local, [], seen(...local.map(({ id }) => id)), ended), [draft("edited since", "reworded"), draft("added since")]);
+  assert.deepEqual(mergeDrafts([[draft("saved")]], [draft("saved")], [draft("saved")], seen("saved"), ended), [], "also when a save that crossed it brought one back");
+  assert.equal(mergeField(["", "Sum"], "Summary", "", "Summary"), "");
+  assert.equal(mergeField(["Summary"], "Summary for the next review", "", "Summary"), "Summary for the next review");
 });
 
 test("a reopened PR takes up what the last page had not saved, and otherwise shows the server's drafts", () => {

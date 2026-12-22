@@ -1640,6 +1640,26 @@ test("archives local drafts without publishing them", async ({ page }) => {
   expect((archivePayload?.comments as unknown[] | undefined)?.length).toBe(1);
 });
 
+test("going Home while a review is being published does not bring it back", async ({ page }) => {
+  let publish!: () => void;
+  const answered = new Promise<void>((resolve) => { publish = resolve; });
+  await page.route("**/api/review/submit", async (route) => { await answered; await route.fulfill({ json: { result: { ok: true } } }); });
+  await openReviewForm(page);
+  await page.getByPlaceholder("Overall review body").fill("Published once");
+  await page.getByRole("button", { name: "Publish to GitHub" }).click();
+  await page.getByRole("link", { name: "Home" }).click();
+  await expect(page.locator(".review-layout")).toHaveCount(0);
+  const response = page.waitForResponse("**/api/review/submit");
+  publish();
+  await (await response).finished();
+  await page.goBack();
+  await expect(page.locator(".review-layout")).toBeVisible();
+  await openReviewForm(page);
+  await expect(page.getByPlaceholder("Overall review body")).toHaveValue("");
+  await page.waitForTimeout(1_000);
+  await expect(page.getByPlaceholder("Overall review body")).toHaveValue("");
+});
+
 test("discards the active local review from the action menu", async ({ page }) => {
   await openReviewForm(page);
   await page.getByPlaceholder("Overall review body").fill("Throw this away");
@@ -3895,6 +3915,49 @@ test.describe("beside a Pi that runs elsewhere", () => {
     // The other tab does not save the archived review back, not even as an empty one.
     await second.waitForTimeout(1_000);
     expect(await (await second.request.post("/api/draft-review/get", { data: { prKey: pr.key } })).json()).toEqual({ draftReview: null });
+  });
+
+  test("what is written while a review is being published stays, and what was published does not come back", async ({ context }) => {
+    test.setTimeout(120_000);
+    const [page, other] = [await context.newPage(), await context.newPage()];
+    const pr = await reviewInBrowser(page);
+    await reviewInBrowser(other);
+    let publish!: () => void;
+    const answered = new Promise<void>((resolve) => { publish = resolve; });
+    let published: { body: string; comments: { body: string }[] } | undefined;
+    // Archiving stands in for GitHub: it ends the review in the same way.
+    await page.route("**/api/review/submit", async (route) => {
+      published = route.request().postDataJSON();
+      await answered;
+      const { draftReview } = await (await page.request.post("/api/review/archive", { data: published })).json();
+      await route.fulfill({ json: { result: { ok: true }, pr: null, draftReview } });
+    });
+    await comment(page, "Published");
+    await comment(page, "Reworded", 3);
+    await expect(cards(other)).toHaveCount(2);
+    const summary = page.getByPlaceholder("Overall review body");
+    await summary.fill("Published at once");
+    await page.getByRole("button", { name: "Publish to GitHub (2)" }).click();
+    await comment(page, "Added meanwhile", 0);
+    await card(page, "Reworded").getByRole("button", { name: "Edit draft" }).click();
+    await page.locator(".side").getByRole("textbox", { name: "Edit draft comment" }).fill("Worded better meanwhile");
+    await expect.poll(() => savedDrafts(page, pr)).toEqual(["Added meanwhile", "Published", "Worded better meanwhile"]);
+    publish();
+
+    await expect(page.locator(".side")).toContainText("Review published to GitHub.");
+    expect([published?.body, published?.comments.map(({ body }) => body)]).toEqual(["Published at once", ["Published", "Reworded"]]);
+    async function expectOnlyNew(target: Page) {
+      await expect(card(target, "Published")).toHaveCount(0);
+      await expect(card(target, "Added meanwhile")).toBeVisible();
+      await expect(cards(target)).toHaveCount(2);
+      await expect(target.getByPlaceholder("Overall review body")).toHaveValue("");
+    }
+    for (const target of [page, other]) await expectOnlyNew(target);
+    await page.waitForTimeout(1_000);
+    expect(await savedDrafts(page, pr)).toEqual(["Added meanwhile", "Worded better meanwhile"]);
+    await page.reload();
+    await page.locator(".review-bar").getByRole("button", { name: /^Review changes/ }).click();
+    await expectOnlyNew(page);
   });
 
   test("typing in a saved draft goes on while Pi writes another", async ({ context }) => {

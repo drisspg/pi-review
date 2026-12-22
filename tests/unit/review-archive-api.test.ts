@@ -15,12 +15,15 @@ const reviewData: PullRequestReviewData = {
   fileReviews: [],
 };
 
+const left = { prKey: "github.com/pytorch/pytorch#1", headSha: "head", event: "COMMENT" as const, body: "", comments: [], updatedAt: "now" };
+
 test("review archive saves a local snapshot and clears the active draft", async () => {
   const calls: string[] = [];
   const api = createReviewArchiveApi({
     async listArchivedReviews() { return []; },
-    async clearDraftReview(prKey) {
-      calls.push(`clear:${prKey}`);
+    async endDraftReview(prKey) {
+      calls.push(`end:${prKey}`);
+      return left;
     },
     async fetchPullRequestReviewData(requestRef) {
       calls.push(`fetch:${requestRef.number}`);
@@ -46,15 +49,16 @@ test("review archive saves a local snapshot and clears the active draft", async 
   assert.equal(response.memory.disposition, "archived");
   assert.equal(response.memory.body, "local");
   assert.deepEqual(response.memory.changeSet?.files.map((file) => file.path), ["a.ts"]);
-  assert.deepEqual(calls, ["ref", "fetch:1", "save:archived:1", "reviewed:github.com/pytorch/pytorch#1:head:COMMENT", "clear:github.com/pytorch/pytorch#1"]);
+  assert.deepEqual(calls, ["ref", "fetch:1", "save:archived:1", "reviewed:github.com/pytorch/pytorch#1:head:COMMENT", "end:github.com/pytorch/pytorch#1"]);
 });
 
 test("review archive validates the review event before clearing drafts", async () => {
   let cleared = false;
   const api = createReviewArchiveApi({
     async listArchivedReviews() { return []; },
-    async clearDraftReview() {
+    async endDraftReview() {
       cleared = true;
+      return left;
     },
     async fetchPullRequestReviewData() {
       return reviewData;
@@ -78,7 +82,7 @@ test("review archive stores nothing without feedback but still finishes the revi
   const calls: string[] = [];
   const api = createReviewArchiveApi({
     async listArchivedReviews() { return []; },
-    async clearDraftReview() { calls.push("clear"); },
+    async endDraftReview() { calls.push("end"); return left; },
     async fetchPullRequestReviewData() { return reviewData; },
     async markPullRequestReviewed() { calls.push("reviewed"); return null; },
     refFromBody() { return ref; },
@@ -88,7 +92,7 @@ test("review archive stores nothing without feedback but still finishes the revi
   const response = await api.archive({ prUrl: reviewData.pr.url, headSha: "head", event: "COMMENT", body: "  ", comments: [{ path: "a.ts", line: 4, side: "RIGHT", body: " \n" }] });
 
   assert.equal(response.memory, null);
-  assert.deepEqual(calls, ["reviewed", "clear"]);
+  assert.deepEqual(calls, ["reviewed", "end"]);
 });
 
 test("archive history lists compact pages and retrieves original feedback without restoring or publishing", async () => {
@@ -99,7 +103,7 @@ test("archive history lists compact pages and retrieves original feedback withou
   }));
   const api = createReviewArchiveApi({
     async listArchivedReviews(prKey) { return prKey === "pr" ? records : []; },
-    async clearDraftReview() { assert.fail("history must not clear drafts"); },
+    async endDraftReview() { return assert.fail("history must not clear drafts"); },
     async fetchPullRequestReviewData() { throw new Error("history must not fetch GitHub"); },
     async markPullRequestReviewed() { throw new Error("history must not mark reviewed"); },
     refFromBody() { throw new Error("history uses the PR key"); },

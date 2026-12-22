@@ -1,15 +1,18 @@
-import type { DraftReview, DraftReviewComment, DraftReviewSave } from "./types.js";
+import type { DraftReview, DraftReviewComment, DraftReviewSave, DraftReviewUpdate, ReviewEnd } from "./types.js";
+import { reviewSubmitCommentsFromPayload } from "./review-submit-api.js";
 
 export type DraftReviewApiDeps = {
   clearDraftReview: (prKey: string) => Promise<void>;
+  endDraftReview: (prKey: string, end: ReviewEnd) => Promise<DraftReviewUpdate>;
   getDraftReview: (prKey: string) => Promise<DraftReview | null>;
   /** Tell the PR's open pages; every change goes through here, so no page keeps, and later saves back, an older version. */
-  notifyDraftReview: (prKey: string, draftReview: DraftReview) => Promise<void>;
+  notifyDraftReview: (prKey: string, draftReview: DraftReviewUpdate) => Promise<void>;
   saveDraftReview: (review: DraftReviewSave) => Promise<DraftReview>;
 };
 
 export type DraftReviewApi = {
-  clear: (prKey: string) => Promise<void>;
+  /** After a review was published or archived. */
+  end: (prKey: string, end: ReviewEnd) => Promise<DraftReviewUpdate>;
   discard: (payload: Record<string, unknown>) => Promise<{ ok: true }>;
   get: (payload: Record<string, unknown>) => Promise<{ draftReview: DraftReview | null }>;
   save: (payload: Record<string, unknown>) => Promise<{ draftReview: DraftReview }>;
@@ -30,21 +33,32 @@ function draftReviewFromPayload(payload: Record<string, unknown>): DraftReviewSa
   return { prKey: payload.prKey, headSha: payload.headSha, event: payload.event, body: payload.body, comments: payload.comments.map(draftCommentFromPayload), deletedIds };
 }
 
+/** What a publish or archive request takes. Its comments name their draft in `draft_id`; a page from before an upgrade sends no `known`. */
+export function reviewEndFromPayload(payload: Record<string, unknown>): ReviewEnd {
+  if (payload.event !== "COMMENT" && payload.event !== "APPROVE" && payload.event !== "REQUEST_CHANGES") throw new Error("Expected review event");
+  const comments = reviewSubmitCommentsFromPayload(payload.comments).filter(({ draft_id }) => typeof draft_id === "string").map(({ draft_id, start_line, ...comment }) => ({ ...comment, id: draft_id, startLine: start_line }));
+  const known = Array.isArray(payload.known) ? payload.known : [];
+  return { ended: draftReviewFromPayload({ body: "", ...payload, prKey: "", headSha: "", comments, deletedIds: undefined }), known: known.map(draftReviewFromPayload) };
+}
+
 /** What pages are told about a PR without drafts. */
 export function noDrafts(prKey: string): DraftReview {
   return { prKey, headSha: "", event: "COMMENT", body: "", comments: [], updatedAt: new Date().toISOString() };
 }
 
 export function createDraftReviewApi(deps: DraftReviewApiDeps): DraftReviewApi {
-  /** Only after the drafts are gone, so no page can autosave them back. */
-  async function clear(prKey: string): Promise<void> {
-    await deps.clearDraftReview(prKey);
-    await deps.notifyDraftReview(prKey, noDrafts(prKey));
+  async function end(prKey: string, review: ReviewEnd): Promise<DraftReviewUpdate> {
+    const draftReview = await deps.endDraftReview(prKey, review);
+    await deps.notifyDraftReview(prKey, draftReview);
+    return draftReview;
   }
 
   async function discard(payload: Record<string, unknown>): Promise<{ ok: true }> {
     if (typeof payload.prKey !== "string" || payload.prKey.trim().length === 0) throw new Error("Expected prKey");
-    await clear(payload.prKey.trim());
+    const prKey = payload.prKey.trim();
+    await deps.clearDraftReview(prKey);
+    // Only once the drafts are gone, so no page can autosave them back.
+    await deps.notifyDraftReview(prKey, noDrafts(prKey));
     return { ok: true };
   }
 
@@ -59,5 +73,5 @@ export function createDraftReviewApi(deps: DraftReviewApiDeps): DraftReviewApi {
     return { draftReview };
   }
 
-  return { clear, discard, get, save };
+  return { discard, end, get, save };
 }

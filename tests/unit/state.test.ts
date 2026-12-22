@@ -211,6 +211,28 @@ test("a page that does not say what it deleted, as before an upgrade, deletes no
   assert.deepEqual([saved.body, saved.comments], ["Summary", [draft("shown", "edited"), draft("written elsewhere")]]);
 });
 
+test("ending a review removes what it took, and keeps what was written since", async () => {
+  const draft = (id: string, body = id, startLine: number | null = null) => ({ id, path: "a.ts", line: 4, startLine, side: "RIGHT" as const, body });
+  const page = { prKey: "pr", headSha: "head", event: "COMMENT" as const, body: "", comments: [draft("sent"), draft("unsaved edit"), draft("edited since"), draft("one-line range", "x", 4)] };
+  const { runtime } = fakeRuntime(emptyState());
+  const store = createStateStore(runtime, paths);
+  await store.saveDraftReview(page);
+  // The page publishes an edit and a summary it has not saved. The drafts it knows the server to have say so.
+  const ended = { event: "APPROVE" as const, body: "Summary", comments: [draft("sent"), draft("unsaved edit", "newer"), draft("edited since"), draft("one-line range", "x")] };
+  await store.saveDraftReview({ ...page, comments: [draft("sent"), draft("unsaved edit"), draft("edited since", "reworded"), draft("one-line range", "x", 4), draft("added since")] });
+
+  const left = await store.endDraftReview("pr", { ended, known: [page] });
+  assert.deepEqual(left, { ...page, comments: [draft("edited since", "reworded"), draft("added since")], updatedAt: runtime.now(), ended });
+  const { ended: _ended, ...stored } = left;
+  assert.deepEqual(await store.getDraftReview("pr"), stored);
+
+  await store.saveDraftReview({ ...page, comments: [], body: "Another summary", deletedIds: ["edited since", "added since", "sent", "unsaved edit", "one-line range"] });
+  assert.equal((await store.endDraftReview("pr", { ended, known: [page] })).body, "Another summary", "written on another page, which the ending one had not seen");
+  const nothing = await store.endDraftReview("pr", { ended: { ...ended, body: "Another summary", comments: [] }, known: [] });
+  assert.deepEqual([nothing.headSha, nothing.body, nothing.comments], ["", "", []]);
+  assert.equal(await store.getDraftReview("pr"), null);
+});
+
 test("appendDraftReviewComment preserves review fields, avoids duplicates, and rejects mismatched draft heads", async () => {
   const existing = { prKey: "pr", headSha: "head", event: "REQUEST_CHANGES" as const, body: "overall", comments: [{ id: "local-1", path: "a.ts", line: 4, side: "RIGHT" as const, body: "existing" }], updatedAt: "first" };
   const { runtime } = fakeRuntime({ ...emptyState(), draftReviews: [existing] });

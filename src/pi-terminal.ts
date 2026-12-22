@@ -12,7 +12,7 @@ import { reviewSessionRoot } from "./storage-paths.js";
 import { piLaunch, piModelArgs, readPiReviewLocalConfig } from "./pi-launch.js";
 import { reviewWorkspaceEnvironment } from "./pi-review-workspace.js";
 export { resolvePiTerminalCommand } from "./pi-launch.js";
-import type { DraftReview } from "./types.js";
+import type { DraftReview, DraftReviewUpdate } from "./types.js";
 
 const DEFAULT_COLS = 100;
 const DEFAULT_ROWS = 30;
@@ -86,7 +86,7 @@ function replayCut(buffer: string, max: number): number {
 export type PiTerminalServerMessage =
   | { type: "ready"; pid: number }
   | { type: "output"; data: string }
-  | { type: "draftReview"; draftReview: DraftReview }
+  | { type: "draftReview"; draftReview: DraftReviewUpdate }
   | { type: "exit"; exitCode: number; signal: number }
   | { type: "error"; message: string };
 
@@ -648,7 +648,7 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
   }
 
   /** Tell the PR's open pages. */
-  async function announceDraftReview(prKey: string, draftReview: DraftReview): Promise<void> {
+  async function announceDraftReview(prKey: string, draftReview: DraftReviewUpdate): Promise<void> {
     for (const [peer, watched] of draftWatchers) if (watched === prKey) peer.send({ type: "draftReview", draftReview });
   }
 

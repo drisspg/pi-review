@@ -142,6 +142,18 @@ export type DraftReview = {
   updatedAt: string;
 };
 
+/** What the reviewer wrote or chose in a review. */
+export type ReviewText = Pick<DraftReview, "event" | "body" | "comments">;
+
+/**
+ * A review being published or archived. `known` is every version of it the page knows the server may hold: a stored
+ * draft or summary that is none of these was written since, and stays.
+ */
+export type ReviewEnd = { ended: ReviewText; known: ReviewText[] };
+
+/** What pages hear about a PR's drafts. They drop their own copy of what `ended` holds, even one they have not saved. */
+export type DraftReviewUpdate = DraftReview & { ended?: ReviewText };
+
 export type GitHubDraftCommentInput = InlineReviewComment;
 
 export type GitHubDraftComment = {

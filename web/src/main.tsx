@@ -39,11 +39,11 @@ import { languageForPath } from "./lib/highlight";
 import { compactDuration, newId, prUrlFromKey, relativeTime, shortSha } from "./lib/pr";
 import { ReviewPipeline } from "./components/ReviewPipeline";
 import { OpenPiButton, useHerdrPi, type HerdrPi } from "./components/HerdrPi";
-import { loadUnsavedDrafts, mergeDrafts, mergeField, noDrafts, resumeDrafts, sameDrafts, storeUnsavedDrafts, useDraftWatch } from "./lib/draft-sync";
+import { endUnsavedDrafts, loadUnsavedDrafts, mergeDrafts, mergeField, noDrafts, resumeDrafts, sameDrafts, storeUnsavedDrafts, useDraftWatch } from "./lib/draft-sync";
 import { herdrPageFromSearch } from "./lib/herdr";
 import { isLightTheme, themes } from "./lib/theme";
 import { textHash } from "./lib/hash";
-import type { AiReview, AiReviewMessage, AiReviewRecord, BlameInfo, CommitChecks, DiffRow, DraftComment, DraftReview, DragSelection, FileReviewState, FlowDag, FocusArea, FocusAreaReviewState, FocusReview, FocusScanRecord, GitHubDraftComment, GitHubPendingReview, GpuWorkspace, GpuWorkspaceContract, GpuWorkspaceExecResult, GuideReviewRecord, InterdiffResponse, LogEntry, OpenResponse, PiAgentActivity, PullFile, PullIssueComment, PullRequestListItem, PullRequestReviewSummary, PullReviewComment, ReviewMemoryRecord, ReviewMemoryResponse, StoredPullRequest, Target, ThemeName, Thread } from "./types";
+import type { AiReview, AiReviewMessage, AiReviewRecord, BlameInfo, CommitChecks, DiffRow, DraftComment, DraftReview, DraftReviewUpdate, DragSelection, FileReviewState, FlowDag, FocusArea, FocusAreaReviewState, FocusReview, FocusScanRecord, GitHubDraftComment, GitHubPendingReview, GpuWorkspace, GpuWorkspaceContract, GpuWorkspaceExecResult, GuideReviewRecord, InterdiffResponse, LogEntry, OpenResponse, PiAgentActivity, PullFile, PullIssueComment, PullRequestListItem, PullRequestReviewSummary, PullReviewComment, ReviewMemoryRecord, ReviewMemoryResponse, ReviewText, StoredPullRequest, Target, ThemeName, Thread } from "./types";
 import "@primer/primitives/dist/css/primitives.css";
 import "@primer/primitives/dist/css/functional/themes/dark.css";
 import "@primer/primitives/dist/css/functional/themes/dark-dimmed.css";
@@ -543,13 +543,14 @@ function draftIdsFromSubmitError(message: string, drafts: DraftComment[]): Recor
   return Object.fromEntries(drafts.filter((draft) => message.includes(draftLocation(draft)) || message.includes(draft.body.trim().slice(0, 80))).map((draft) => [draft.id, true]));
 }
 
-function reviewActionPayload(pr: StoredPullRequest, drafts: DraftComment[], event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string): Record<string, unknown> {
+function reviewActionPayload(pr: StoredPullRequest, { event, body, comments }: ReviewText, known: DraftReview[]): Record<string, unknown> {
   return {
     prUrl: pr.url,
     headSha: pr.headSha,
     event,
     body,
-    comments: drafts.filter((draft) => draft.line != null).map(({ id, path, line, startLine, side, body: commentBody }) => ({ draft_id: id, path, line, side, body: commentBody, ...(startLine != null && startLine !== line ? { start_line: startLine, start_side: side } : {}) })),
+    known,
+    comments: comments.map(({ id, path, line, startLine, side, body: commentBody }) => ({ draft_id: id, path, line, side, body: commentBody, ...(startLine != null && startLine !== line ? { start_line: startLine, start_side: side } : {}) })),
   };
 }
 
@@ -892,7 +893,8 @@ function App() {
   }
 
   useEffect(() => {
-    if (review == null || (review.draftReview == null && reviewEvent === "COMMENT" && reviewBody.length === 0 && drafts.length === 0)) {
+    // An unanswered save may still put something there, which only a newer save takes back.
+    if (review == null || (review.draftReview == null && reviewEvent === "COMMENT" && reviewBody.length === 0 && drafts.length === 0 && serverDraftsRef.current.length === 1)) {
       if (review != null) storeUnsavedDrafts(review.pr.key, null);
       setDraftSaveStatus("idle");
       setDraftSaveError(null);
@@ -1141,30 +1143,31 @@ function App() {
     toggleThread(target, extend);
   }
 
-  function clearActiveDraftReview(prKey: string): void {
-    draftSaveAbortRef.current?.abort();
-    draftSaveRequestIdRef.current += 1;
-    updateCachedReview(prKey, (current) => ({ ...current, draftReview: null }));
-    serverDraftsRef.current = [noDrafts(prKey)];
-    setDrafts([]);
-    setReviewBody("");
-    setReviewEvent("COMMENT");
-    setDraftSaveStatus("idle");
-    setDraftSaveError(null);
-    setInvalidDraftIds({});
+  /** The server's answer to a review that ended. One that does not say what is left, as a discard, left nothing. */
+  function dropEndedReview(prKey: string, ended: ReviewText, left: DraftReviewUpdate = { ...noDrafts(prKey), updatedAt: serverDraftsRef.current[0].updatedAt, ended }): void {
+    receiveDraftReview(left);
+    if (activeReviewKeyRef.current === prKey) setInvalidDraftIds({});
+    else endUnsavedDrafts(prKey, ended);
+  }
+
+  /** Publish or archive what the page shows now. What is written until the server answers stays for the next review. */
+  async function endReview(path: "/api/review/submit" | "/api/review/archive", pr: StoredPullRequest, event: ReviewText["event"], body: string): Promise<{ pr?: StoredPullRequest | null }> {
+    const ended = { event, body, comments: drafts.filter((draft) => draft.line != null) };
+    const answer = await api<{ pr?: StoredPullRequest | null; draftReview?: DraftReviewUpdate }>(path, { method: "POST", body: JSON.stringify(reviewActionPayload(pr, ended, serverDraftsRef.current)) });
+    dropEndedReview(pr.key, ended, answer.draftReview);
+    return answer;
   }
 
   // The review actions throw on failure so the Review panel can show the error beside the action.
   async function archiveReview(event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string): Promise<void> {
     if (review == null) throw new Error("Open a pull request before archiving its review.");
-    await api("/api/review/archive", { method: "POST", body: JSON.stringify(reviewActionPayload(review.pr, drafts, event, body)) });
-    clearActiveDraftReview(review.pr.key);
+    await endReview("/api/review/archive", review.pr, event, body);
   }
 
   async function discardReview(): Promise<void> {
     if (review == null) throw new Error("Open a pull request before discarding its review.");
     await api("/api/draft-review/discard", { method: "POST", body: JSON.stringify({ prKey: review.pr.key }) });
-    clearActiveDraftReview(review.pr.key);
+    dropEndedReview(review.pr.key, { event: reviewEvent, body: reviewBody, comments: drafts });
   }
 
   async function submitReview(event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string): Promise<void> {
@@ -1178,11 +1181,9 @@ function App() {
     setInvalidDraftIds({});
     setSubmitting(true);
     try {
-      const { pr } = await api<{ pr: StoredPullRequest | null }>("/api/review/submit", { method: "POST", body: JSON.stringify(reviewActionPayload(review.pr, drafts, event, body)) });
-      clearActiveDraftReview(review.pr.key);
-      const nextReview = updateCachedReview(review.pr.key, (current) => ({ ...current, pr: pr ?? current.pr, draftReview: null }));
-      if (nextReview != null) setReview(nextReview);
-      await refreshGithubActivity();
+      const { pr } = await endReview("/api/review/submit", review.pr, event, body);
+      updateCachedReview(review.pr.key, (current) => ({ ...current, pr: pr ?? current.pr }));
+      if (activeReviewKeyRef.current === review.pr.key) await refreshGithubActivity();
     } catch (err) {
       setInvalidDraftIds(draftIdsFromSubmitError(errorMessage(err), drafts));
       throw err;
@@ -1202,18 +1203,20 @@ function App() {
   }
 
   /** The server's drafts, after a save here or a change by Pi or another page. What changed here since then stays. */
-  function receiveDraftReview(incoming: DraftReview, answersSave = false): void {
+  function receiveDraftReview({ ended, ...update }: DraftReviewUpdate, answersSave = false): void {
+    let incoming: DraftReview = update;
     if (activeReviewKeyRef.current === incoming.prKey) {
       const known = serverDraftsRef.current;
       // Announcements and save answers arrive on two connections, so an older one can come last.
       const outdated = incoming.updatedAt < known[0].updatedAt;
-      serverDraftsRef.current = [outdated ? known[0] : incoming, ...(answersSave ? [] : known.slice(1))];
-      if (outdated) return;
+      if (outdated) incoming = known[0];
+      serverDraftsRef.current = [incoming, ...(answersSave ? [] : known.slice(1))];
+      if (outdated && ended == null) return;
       // Removed by the server, not here: if another page keeps one it is editing, this page takes it back.
       for (const { id } of known[0].comments) if (!incoming.comments.some((draft) => draft.id === id)) seenDraftIdsRef.current.delete(id);
-      setDrafts((current) => mergeDrafts(known.map(({ comments }) => comments), current, incoming.comments, seenDraftIdsRef.current));
-      setReviewBody((current) => mergeField(known.map(({ body }) => body), current, incoming.body));
-      setReviewEvent((current) => mergeField(known.map(({ event }) => event), current, incoming.event));
+      setDrafts((current) => mergeDrafts(known.map(({ comments }) => comments), current, incoming.comments, seenDraftIdsRef.current, ended?.comments));
+      setReviewBody((current) => mergeField(known.map(({ body }) => body), current, incoming.body, ended?.body));
+      setReviewEvent((current) => mergeField(known.map(({ event }) => event), current, incoming.event, ended?.event));
     }
     // Without a head there is no stored review, and an empty page must not save one.
     updateCachedReview(incoming.prKey, (current) => ({ ...current, draftReview: incoming.headSha === "" ? null : incoming }));
@@ -2732,7 +2735,7 @@ function ReviewSummary({ pr, files, drafts, setDrafts, event, setEvent, body, se
   const [copied, setCopied] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [discarding, setDiscarding] = useState(false);
-  const feedbackCopy = useCopyAction(async () => { if (await copyFeedbackPrompt(body)) clearForm("archived"); });
+  const feedbackCopy = useCopyAction(async () => { if (await copyFeedbackPrompt(body)) setFinished("archived"); });
   const hasDrafts = drafts.length > 0;
   const hasReviewContent = body.trim().length > 0 || hasDrafts;
   const canPublish = hasReviewContent || event === "APPROVE";
@@ -2744,18 +2747,12 @@ function ReviewSummary({ pr, files, drafts, setDrafts, event, setEvent, body, se
     setFinished(null);
     setActionError(null);
   }
-  function clearForm(nextFinished: "archived" | "published" | null): void {
-    setDrafts([]);
-    setBody("");
-    setEvent("COMMENT");
-    setFinished(nextFinished);
-  }
   /** Runs a publish/archive/discard action; its failure stays beside the actions instead of off-screen. */
   async function runAction(action: () => Promise<void>, nextFinished: "archived" | "published" | null): Promise<void> {
     setActionError(null);
     try {
       await action();
-      clearForm(nextFinished);
+      setFinished(nextFinished);
     } catch (err) {
       setActionError(errorMessage(err));
     }

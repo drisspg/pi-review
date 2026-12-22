@@ -1,10 +1,11 @@
+import { reviewEndFromPayload } from "./draft-review-api.js";
 import { refFromBody } from "./http.js";
 import { prKey } from "./pr.js";
 import { reviewSubmitMemoryRecord } from "./review-memory-api.js";
-import type { PullRequestRef, PullRequestReviewData, ReviewMemoryRecord, StoredPullRequest } from "./types.js";
+import type { DraftReviewUpdate, PullRequestRef, PullRequestReviewData, ReviewEnd, ReviewMemoryRecord, StoredPullRequest } from "./types.js";
 
 export type ReviewArchiveApiDeps = {
-  clearDraftReview: (prKey: string) => Promise<void>;
+  endDraftReview: (prKey: string, end: ReviewEnd) => Promise<DraftReviewUpdate>;
   listArchivedReviews: (prKey: string) => Promise<ReviewMemoryRecord[]>;
   fetchPullRequestReviewData: (ref: PullRequestRef) => Promise<PullRequestReviewData>;
   markPullRequestReviewed: (prKey: string, headSha: string, event: StoredPullRequest["lastReviewEvent"]) => Promise<StoredPullRequest | null>;
@@ -22,8 +23,9 @@ export type ArchiveHistoryResponse = { archives: ArchivedReviewSummary[]; nextOf
 /** Save and retrieve local review snapshots without publishing or restoring drafts. */
 export function createReviewArchiveApi(deps: ReviewArchiveApiDeps) {
   /** Only reviews with feedback (a body or a nonblank inline comment) are stored; empty ones still finish the review. */
-  async function archive(payload: Record<string, unknown>): Promise<{ memory: ReviewMemoryRecord | null }> {
+  async function archive(payload: Record<string, unknown>): Promise<{ memory: ReviewMemoryRecord | null; draftReview: DraftReviewUpdate }> {
     const ref = deps.refFromBody(payload);
+    const end = reviewEndFromPayload(payload);
     const key = prKey(ref);
     const reviewData = await deps.fetchPullRequestReviewData(ref);
     const record = reviewSubmitMemoryRecord(payload, reviewData, key);
@@ -31,8 +33,7 @@ export function createReviewArchiveApi(deps: ReviewArchiveApiDeps) {
     const memory = hasFeedback ? await deps.saveReviewMemory({ ...record, disposition: "archived" }) : null;
     // An archived review still means "I finished looking at this head" — record it so re-opens offer the interdiff.
     await deps.markPullRequestReviewed(key, reviewData.pr.headSha, record.event);
-    await deps.clearDraftReview(key);
-    return { memory };
+    return { memory, draftReview: await deps.endDraftReview(key, end) };
   }
 
   /** List compact PR-scoped history; retrieve original feedback only when explicitly requested. */
