@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 
 import type { IPty } from "node-pty";
 
+import { noDrafts } from "./draft-review-api.js";
 import { ghstackWorkspaceInstructions } from "./ghstack-guidance.js";
 import { MAX_TERMINAL_CONTEXT_CHARS } from "./pi-terminal-context.js";
 import { reviewSessionRoot } from "./storage-paths.js";
@@ -271,7 +272,7 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
   // Keep failed cleanup independent of session/disposal promise eviction. A retry must never
   // forget an unverified process group merely because the PTY leader already exited.
   const terminationFailures = new Map<string, { session: TerminalSession; error: Error; signal?: string; reported?: boolean }>();
-  /** Pages of a PR whose Pi runs in Herdr: they show no terminal here but still need the drafts Pi writes. */
+  /** Open pages of each PR, with or without a terminal here: they need the drafts Pi and other pages write. */
   const draftWatchers = new Map<PiTerminalPeer, string>();
   const sessionRoot = deps.sessionRoot ?? defaultTerminalSessionRoot();
   const idleTimeoutMs = deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
@@ -639,15 +640,20 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
       const draftReview = await deps.getDraftReview?.(prKey);
       if (closed) return;
       draftWatchers.set(peer, prKey);
-      if (draftReview != null) peer.send({ type: "draftReview", draftReview });
+      peer.send({ type: "draftReview", draftReview: draftReview ?? noDrafts(prKey) });
     } catch (error) {
       deps.logger?.error("pi-terminal", "draft watch failed", { prKey, error: error instanceof Error ? error.message : String(error) });
       peer.close(1011, "Could not read drafts");
     }
   }
 
-  async function broadcastDraftReview(prKey: string, draftReview: DraftReview): Promise<void> {
+  /** Tell the PR's open pages. */
+  async function announceDraftReview(prKey: string, draftReview: DraftReview): Promise<void> {
     for (const [peer, watched] of draftWatchers) if (watched === prKey) peer.send({ type: "draftReview", draftReview });
+  }
+
+  async function broadcastDraftReview(prKey: string, draftReview: DraftReview): Promise<void> {
+    await announceDraftReview(prKey, draftReview);
     const matching = [...sessions.entries()].filter(([key]) => key.startsWith(`${prKey}\0`));
     const settled = await Promise.allSettled(matching.map(([, session]) => session));
     for (const result of settled) {
@@ -701,7 +707,7 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
     return [...sessions.keys()].some((key) => key.startsWith(`${prKey}\0`));
   }
 
-  return { attach, broadcastDraftReview, deleteSession, dispose, disposePr, hasLiveSession, herdrLaunch, watchDrafts };
+  return { announceDraftReview, attach, broadcastDraftReview, deleteSession, dispose, disposePr, hasLiveSession, herdrLaunch, watchDrafts };
 }
 
 export type PiTerminalManager = ReturnType<typeof createPiTerminalManager>;

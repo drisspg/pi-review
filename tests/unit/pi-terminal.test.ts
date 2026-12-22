@@ -735,5 +735,6 @@ test("a page without a terminal here gets its PR's drafts: the current ones, the
   first.closeListener();
   await manager.broadcastDraftReview("pr1", review("pr1", "after close"));
   assert.deepEqual(first.messages, ["saved", "new"].map((body) => ({ type: "draftReview", draftReview: review("pr1", body) })));
-  assert.deepEqual(second.messages, []);
+  // A page that slept through its drafts being submitted elsewhere must drop them, not save them back.
+  assert.deepEqual(second.messages.map((message) => message.type === "draftReview" && [message.draftReview.prKey, message.draftReview.comments]), [["pr2", []]]);
 });

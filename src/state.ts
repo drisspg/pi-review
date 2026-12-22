@@ -4,7 +4,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-import type { AiReviewRecord, AppState, DraftReview, FileReviewState, FocusScanRecord, GuideReviewRecord, ReviewMemoryProfile, ReviewMemoryRecord, StoredPullRequest } from "./types.js";
+import type { AiReviewRecord, AppState, DraftReview, DraftReviewSave, FileReviewState, FocusScanRecord, GuideReviewRecord, ReviewMemoryProfile, ReviewMemoryRecord, StoredPullRequest } from "./types.js";
 
 import { hasAiDraftDisclosure } from "./review-draft-disclosure.js";
 import { reviewNotesRoot, reviewStatePath } from "./storage-paths.js";
@@ -50,7 +50,7 @@ export type StateStore = {
   listFileReviews: (prKey: string) => Promise<FileReviewState[]>;
   setFileViewed: (review: FileReviewState) => Promise<FileReviewState>;
   getDraftReview: (prKey: string) => Promise<DraftReview | null>;
-  saveDraftReview: (review: DraftReview) => Promise<DraftReview>;
+  saveDraftReview: (save: DraftReviewSave) => Promise<DraftReview>;
   appendDraftReviewComment: (prKey: string, headSha: string, comment: Omit<DraftReview["comments"][number], "id">) => Promise<{ draftReview: DraftReview; comment: DraftReview["comments"][number]; created: boolean }>;
   updateDraftReviewComment: (prKey: string, id: string, body: string) => Promise<{ draftReview: DraftReview; comment: DraftReview["comments"][number] }>;
   deleteDraftReviewComment: (prKey: string, id: string) => Promise<{ draftReview: DraftReview; comment: DraftReview["comments"][number] }>;
@@ -308,8 +308,12 @@ export function createStateStore(runtime: StateStoreRuntime = defaultRuntime, pa
     return (await readState()).draftReviews.find((review) => review.prKey === prKey) ?? null;
   }
 
-  async function saveDraftReview(review: DraftReview): Promise<DraftReview> {
+  async function saveDraftReview({ deletedIds, ...save }: DraftReviewSave): Promise<DraftReview> {
     return mutateState(async (state) => {
+      const stored = deletedIds == null ? [] : state.draftReviews.find((review) => review.prKey === save.prKey)?.comments ?? [];
+      const settled = new Set([...deletedIds ?? [], ...save.comments.map(({ id }) => id)]);
+      // Stamped in write order: pages ignore an older version that reaches them late.
+      const review: DraftReview = { ...save, comments: [...save.comments, ...stored.filter(({ id }) => !settled.has(id))], updatedAt: runtime.now() };
       const currentHead = state.prs.find((pr) => pr.key === review.prKey)?.headSha;
       if (currentHead != null && currentHead !== review.headSha) throw new Error("Stale draft save: refresh the PR before saving this review");
       state.draftReviews = [review, ...state.draftReviews.filter((stored) => stored.prKey !== review.prKey)];

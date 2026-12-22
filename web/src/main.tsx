@@ -37,8 +37,9 @@ import { nextUnreviewedStop, parseGuideChapters, type GuideChapter } from "./lib
 import { languageForPath } from "./lib/highlight";
 import { compactDuration, newId, prUrlFromKey, relativeTime, shortSha } from "./lib/pr";
 import { ReviewPipeline } from "./components/ReviewPipeline";
-import { OpenPiButton, useDraftWatch, useHerdrPi, type HerdrPi } from "./components/HerdrPi";
-import { herdrPageFromSearch, mergeDrafts } from "./lib/herdr";
+import { OpenPiButton, useHerdrPi, type HerdrPi } from "./components/HerdrPi";
+import { mergeDrafts, noDrafts, sameDrafts, useDraftWatch } from "./lib/draft-sync";
+import { herdrPageFromSearch } from "./lib/herdr";
 import { isLightTheme, themes } from "./lib/theme";
 import type { AiReview, AiReviewMessage, AiReviewRecord, BlameInfo, CommitChecks, DiffRow, DraftComment, DraftReview, DragSelection, FileReviewState, FlowDag, FocusArea, FocusAreaReviewState, FocusReview, FocusScanRecord, GitHubDraftComment, GitHubPendingReview, GpuWorkspace, GpuWorkspaceContract, GpuWorkspaceExecResult, GuideReviewRecord, InterdiffResponse, LogEntry, OpenResponse, PiAgentActivity, PullFile, PullIssueComment, PullRequestListItem, PullRequestReviewSummary, PullReviewComment, ReviewMemoryRecord, ReviewMemoryResponse, StoredPullRequest, Target, ThemeName, Thread } from "./types";
 import "@primer/primitives/dist/css/primitives.css";
@@ -598,6 +599,11 @@ function App() {
   const [draftSaveError, setDraftSaveError] = useState<string | null>(null);
   const [draftSaveRetry, setDraftSaveRetry] = useState(0);
   const draftSaveRequestIdRef = useRef(0);
+  /** The open PR's drafts as the server last sent them, then every save it has not answered: one of these is what it has now. */
+  const serverDraftsRef = useRef<DraftReview[]>([noDrafts("")]);
+  /** The open PR's drafts this page has shown and the server has not removed, so one that is gone here was removed here. */
+  const seenDraftIdsRef = useRef(new Set<string>());
+  for (const { id } of drafts) seenDraftIdsRef.current.add(id);
   const draftSaveAbortRef = useRef<AbortController | null>(null);
   const [invalidDraftIds, setInvalidDraftIds] = useState<Record<string, boolean>>({});
   const [logs, setLogs] = useState<LogEntry[]>([]);
@@ -798,13 +804,16 @@ function App() {
     setActiveTarget(null);
     dragSelectionRef.current = null;
     setDragSelection(null);
-    setDrafts(data.draftReview?.comments ?? []);
+    const draftReview = data.draftReview ?? noDrafts(data.pr.key);
+    serverDraftsRef.current = [draftReview];
+    seenDraftIdsRef.current = new Set();
+    setDrafts(draftReview.comments);
     setGithubDraftReview(null);
     setGithubDraftLoaded(false);
     setGithubDraftLoading(false);
     setGithubDraftError(null);
-    setReviewEvent(data.draftReview?.event ?? "COMMENT");
-    setReviewBody(data.draftReview?.body ?? "");
+    setReviewEvent(draftReview.event);
+    setReviewBody(draftReview.body);
     setDraftSaveStatus("idle");
     setDraftSaveError(null);
     setExpandedNeighborRows({});
@@ -879,6 +888,13 @@ function App() {
       setDraftSaveError(null);
       return;
     }
+    // Saving what another page or Pi just wrote back to them would overwrite what they do next.
+    const [server, ...unanswered] = serverDraftsRef.current;
+    if (unanswered.length === 0 && server.headSha === review.pr.headSha && server.event === reviewEvent && server.body === reviewBody && sameDrafts(server.comments, drafts)) {
+      setDraftSaveStatus("saved");
+      setDraftSaveError(null);
+      return;
+    }
     draftSaveAbortRef.current?.abort();
     const controller = new AbortController();
     draftSaveAbortRef.current = controller;
@@ -886,10 +902,14 @@ function App() {
     setDraftSaveStatus("saving");
     setDraftSaveError(null);
     const timeout = window.setTimeout(() => {
-      void api<{ draftReview: OpenResponse["draftReview"] }>("/api/draft-review/save", { method: "POST", body: JSON.stringify({ prKey: review.pr.key, headSha: review.pr.headSha, event: reviewEvent, body: reviewBody, comments: drafts }), signal: controller.signal })
+      const save = { prKey: review.pr.key, headSha: review.pr.headSha, event: reviewEvent, body: reviewBody, comments: drafts };
+      const deletedIds = [...seenDraftIdsRef.current].filter((id) => !drafts.some((draft) => draft.id === id));
+      serverDraftsRef.current = [...serverDraftsRef.current, { ...save, updatedAt: "" }];
+      void api<{ draftReview: DraftReview }>("/api/draft-review/save", { method: "POST", body: JSON.stringify({ ...save, deletedIds }), signal: controller.signal })
         .then(({ draftReview }) => {
-          updateCachedReview(review.pr.key, (current) => ({ ...current, draftReview }));
-          if (requestId === draftSaveRequestIdRef.current) setDraftSaveStatus("saved");
+          const latest = requestId === draftSaveRequestIdRef.current;
+          receiveDraftReview(draftReview, latest);
+          if (latest) setDraftSaveStatus("saved");
         })
         .catch((err: unknown) => {
           if (requestId !== draftSaveRequestIdRef.current || (err instanceof DOMException && err.name === "AbortError")) return;
@@ -977,7 +997,7 @@ function App() {
       const response = await api<{ review: GitHubPendingReview }>("/api/github-draft-review/comments", { method: "POST", body: JSON.stringify({ prUrl: review.pr.url, comments }) });
       setGithubDraftReview(response.review);
       setGithubDraftLoaded(true);
-      setDrafts([]);
+      setDrafts((current) => current.filter((draft) => !drafts.some((moved) => moved.id === draft.id)));
     } catch (err) {
       setGithubDraftError(errorMessage(err));
     } finally {
@@ -1105,6 +1125,7 @@ function App() {
     draftSaveAbortRef.current?.abort();
     draftSaveRequestIdRef.current += 1;
     updateCachedReview(prKey, (current) => ({ ...current, draftReview: null }));
+    serverDraftsRef.current = [noDrafts(prKey)];
     setDrafts([]);
     setReviewBody("");
     setReviewEvent("COMMENT");
@@ -1160,24 +1181,32 @@ function App() {
     return await api<{ prompt: string; purpose: string }>("/api/pi/prompt", { method: "POST", body: JSON.stringify(payload) });
   }
 
-  /** Drafts Pi or another page wrote. In a browser they replace the page's; beside Herdr they join its unsaved edits. */
-  function receiveDraftReview(incoming: DraftReview): void {
-    if (herdrPage == null) return setDrafts(incoming.comments);
-    const saved = reviewCacheRef.current.get(incoming.prKey)?.draftReview?.comments ?? [];
+  /** The server's drafts, after a save here or a change by Pi or another page. What changed here since then stays. */
+  function receiveDraftReview(incoming: DraftReview, answersSave = false): void {
+    if (activeReviewKeyRef.current === incoming.prKey) {
+      const known = serverDraftsRef.current;
+      // Announcements and save answers arrive on two connections, so an older one can come last.
+      const outdated = incoming.updatedAt < known[0].updatedAt;
+      serverDraftsRef.current = [outdated ? known[0] : incoming, ...(answersSave ? [] : known.slice(1))];
+      if (outdated) return;
+      // Removed by the server, not here: if another page keeps one it is editing, this page takes it back.
+      for (const { id } of known[0].comments) if (!incoming.comments.some((draft) => draft.id === id)) seenDraftIdsRef.current.delete(id);
+      setDrafts((current) => mergeDrafts(known.map(({ comments }) => comments), current, incoming.comments, seenDraftIdsRef.current));
+      setReviewBody((current) => known.every(({ body }) => body === current) ? incoming.body : current);
+      setReviewEvent((current) => known.every(({ event }) => event === current) ? incoming.event : current);
+    }
     updateCachedReview(incoming.prKey, (current) => ({ ...current, draftReview: incoming }));
-    if (activeReviewKeyRef.current === incoming.prKey) setDrafts((current) => mergeDrafts(saved, current, incoming.comments));
   }
 
   /**
-   * Handing feedback to another agent is how a review usually ends (paste it, close this chat), so it
-   * also archives the local review once `deliver` succeeds: snapshot in Review memory, head marked
-   * reviewed, drafts cleared. Returns whether it archived; nothing to archive just delivers.
-   * `deliver` is the seam for other destinations than the clipboard, e.g. a Herdr thread.
+   * Copying feedback is how a review usually ends (paste it into another agent, close this chat), so
+   * it also archives the local review once the clipboard write succeeds: snapshot in Review memory,
+   * head marked reviewed, drafts cleared. Returns whether it archived; nothing to archive just copies.
    */
-  async function handOffFeedback(deliver: (feedback: { prKey: string; prUrl: string; headSha: string; prompt: string }) => Promise<void>, body = reviewBody): Promise<boolean> {
+  async function copyReviewFeedbackPrompt(body = reviewBody): Promise<boolean> {
     if (review == null) return false;
     const { prompt } = await buildPiPrompt(reviewFeedbackPromptPayload(review, drafts, body, aiReviewId, focusScanId, viewedFocusAreaIds));
-    await deliver({ prKey: review.pr.key, prUrl: review.pr.url, headSha: review.pr.headSha, prompt });
+    await writeClipboard(prompt);
     const hasFeedback = body.trim().length > 0 || drafts.some((draft) => draft.line != null && draft.body.trim().length > 0);
     if (!hasFeedback) return false;
     logUsage("review:copy-feedback-archive", { comments: drafts.length });
@@ -1188,8 +1217,6 @@ function App() {
     }
     return true;
   }
-
-  const copyReviewFeedbackPrompt = (body?: string): Promise<boolean> => handOffFeedback(({ prompt }) => writeClipboard(prompt), body);
 
   /** The backend decides freshness and joins existing work, including after navigation/reload. */
   async function runAutomaticPiReviews(nextReview: OpenResponse) {
@@ -1621,7 +1648,7 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
   const reviewMode = props.reviewMode;
   const pr = props.review.pr;
   const herdrPi = useHerdrPi(herdrPage, pr.key, pr.headSha);
-  useDraftWatch(herdrPage == null ? null : pr.key, props.receiveDraftReview);
+  useDraftWatch(pr.key, props.receiveDraftReview);
   const [sideTab, setSideTab] = useState<SideTab>("review");
   const [sideCollapsed, setSideCollapsed] = useState(true);
   const [sideFocused, setSideFocused] = useState(false);
@@ -2226,7 +2253,7 @@ type RowPlumbingProps = {
   fileFocusAreas: FocusArea[];
   setThreads: DiffProps["setThreads"];
   drafts: DraftComment[];
-  setDrafts: (drafts: DraftComment[]) => void;
+  setDrafts: DiffProps["setDrafts"];
   dragSelection: DragSelection | null;
   beginDrag: (target: Target) => void;
   updateDrag: (target: Target) => void;
@@ -2420,14 +2447,14 @@ function hasSelectedDiffCode(event: React.MouseEvent<HTMLElement>): boolean {
 }
 
 /** A draft card; the inline diff and the Review panel each edit their own card, so one Edit opens one editor. */
-function DraftView({ draft, index, invalid = false, drafts, setDrafts, onJump }: { draft: DraftComment; index?: number; invalid?: boolean; drafts: DraftComment[]; setDrafts: (drafts: DraftComment[]) => void; onJump?: () => void }) {
+function DraftView({ draft, index, invalid = false, setDrafts, onJump }: { draft: DraftComment; index?: number; invalid?: boolean; setDrafts: DiffProps["setDrafts"]; onJump?: () => void }) {
   const [editing, setEditing] = useState(false);
   const copy = useCopyAction(() => writeClipboard(draft.body));
   const [removing, setRemoving] = useState(false);
   function removeDraft(): void {
     if (removing) return;
     setRemoving(true);
-    window.setTimeout(() => setDrafts(drafts.filter((item) => item.id !== draft.id)), 160);
+    window.setTimeout(() => setDrafts((current) => current.filter((item) => item.id !== draft.id)), 160);
   }
   return <div className={`draft-card${editing ? " editing" : ""}${removing ? " removing" : ""}${invalid ? " invalid" : ""}`}>
     <div className="draft-card-head">
@@ -2443,7 +2470,7 @@ function DraftView({ draft, index, invalid = false, drafts, setDrafts, onJump }:
       </div>
     </div>
     {copy.error != null && <Flash variant="danger" role="alert">Copy failed: {copy.error}</Flash>}
-    <div className="draft-card-body">{editing ? <MarkdownEditor autoFocus value={draft.body} onChange={(body) => setDrafts(drafts.map((item) => item.id === draft.id ? { ...item, body } : item))} ariaLabel="Edit draft comment" /> : <MarkdownText text={draft.body} />}</div>
+    <div className="draft-card-body">{editing ? <MarkdownEditor autoFocus value={draft.body} onChange={(body) => setDrafts((current) => current.map((item) => item.id === draft.id ? { ...item, body } : item))} ariaLabel="Edit draft comment" /> : <MarkdownText text={draft.body} />}</div>
   </div>;
 }
 
@@ -2477,7 +2504,7 @@ function DiffRowView({ row, target, guideStep, fileFocusAreas, languagePath, set
   </span>;
   const unifiedCells = <><span className="num old-num">{row.oldLine ?? ""}</span><span className="num new-num">{row.newLine ?? ""}</span>{codeCell()}{threadPill}{hoverActions}</>;
   const splitCells = <><span className="num old-num">{row.oldLine ?? ""}</span><div className="split-code old-code">{row.newLine == null || rowHasKind(row, "context") || rowHasKind(row, "hunk") || rowHasKind(row, "meta") ? codeCell("code-cell split-code-cell") : null}</div><span className="num new-num">{row.newLine ?? ""}</span><div className="split-code new-code">{row.oldLine == null || rowHasKind(row, "context") || rowHasKind(row, "hunk") || rowHasKind(row, "meta") ? codeCell("code-cell split-code-cell") : null}</div>{threadPill}{hoverActions}</>;
-  return <><div className={`diff-row ${diffViewMode} ${row.kind} ${inGuideStep ? "guide-step-highlight" : ""} ${focusHighlight} ${thread != null && !thread.collapsed ? "selected" : ""} ${selecting ? "range-selecting" : ""} ${inThreadRange ? "in-thread-range" : ""}`} data-path={target?.path} data-line={target?.line ?? undefined} data-side={target?.side} data-hunk={target?.hunk} role={target != null ? "button" : undefined} tabIndex={target != null ? 0 : undefined} aria-label={location == null ? undefined : `Review ${location}: ${codeText}`} onKeyDown={(event) => { if (target != null && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); handleRowClick(target, event.shiftKey); } }} onMouseDown={(event) => { if (target != null && event.button === 0) { if (isDiffCodeTarget(event.target)) return; event.preventDefault(); beginDrag(target); } }} onMouseEnter={() => { if (target != null && dragSelection != null) updateDrag(target); }} onMouseUp={() => { if (target != null) finishDrag(target); }} onClick={(event) => { if (target != null && !hasSelectedDiffCode(event)) handleRowClick(target, event.shiftKey); }}>{diffViewMode === "split" ? splitCells : unifiedCells}</div>{inlineCommentThreads.map((commentThread) => <ExistingReviewThread key={commentThread[0].id} comments={commentThread} prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} askPi={askThreadPi} />)}{rowFocusAreas.map((area) => <FocusAreaInline key={area.id} prUrl={prUrl} area={area} active={area.id === activeFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} />)}{inlineDrafts.map((draft) => <div className="inline-thread draft" id={`draft-${draft.id}`} key={draft.id}><DraftView draft={draft} drafts={drafts} setDrafts={setDrafts} /></div>)}{thread != null && <ThreadBox thread={thread} prUrl={prUrl} setThread={(updatedThread) => setThreads((current) => { const next = { ...current }; delete next[thread.key]; next[updatedThread.key] = updatedThread; return next; })} removeThread={() => setThreads((current) => { const next = { ...current }; delete next[thread.key]; return next; })} addDraft={(body) => setDrafts([...drafts, { id: newId(), path: thread.target.path, line: thread.target.line, startLine: thread.target.startLine, side: thread.target.side, body }])} />}</>;
+  return <><div className={`diff-row ${diffViewMode} ${row.kind} ${inGuideStep ? "guide-step-highlight" : ""} ${focusHighlight} ${thread != null && !thread.collapsed ? "selected" : ""} ${selecting ? "range-selecting" : ""} ${inThreadRange ? "in-thread-range" : ""}`} data-path={target?.path} data-line={target?.line ?? undefined} data-side={target?.side} data-hunk={target?.hunk} role={target != null ? "button" : undefined} tabIndex={target != null ? 0 : undefined} aria-label={location == null ? undefined : `Review ${location}: ${codeText}`} onKeyDown={(event) => { if (target != null && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); handleRowClick(target, event.shiftKey); } }} onMouseDown={(event) => { if (target != null && event.button === 0) { if (isDiffCodeTarget(event.target)) return; event.preventDefault(); beginDrag(target); } }} onMouseEnter={() => { if (target != null && dragSelection != null) updateDrag(target); }} onMouseUp={() => { if (target != null) finishDrag(target); }} onClick={(event) => { if (target != null && !hasSelectedDiffCode(event)) handleRowClick(target, event.shiftKey); }}>{diffViewMode === "split" ? splitCells : unifiedCells}</div>{inlineCommentThreads.map((commentThread) => <ExistingReviewThread key={commentThread[0].id} comments={commentThread} prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} askPi={askThreadPi} />)}{rowFocusAreas.map((area) => <FocusAreaInline key={area.id} prUrl={prUrl} area={area} active={area.id === activeFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} />)}{inlineDrafts.map((draft) => <div className="inline-thread draft" id={`draft-${draft.id}`} key={draft.id}><DraftView draft={draft} setDrafts={setDrafts} /></div>)}{thread != null && <ThreadBox thread={thread} prUrl={prUrl} setThread={(updatedThread) => setThreads((current) => { const next = { ...current }; delete next[thread.key]; next[updatedThread.key] = updatedThread; return next; })} removeThread={() => setThreads((current) => { const next = { ...current }; delete next[thread.key]; return next; })} addDraft={(body) => setDrafts((current) => [...current, { id: newId(), path: thread.target.path, line: thread.target.line, startLine: thread.target.startLine, side: thread.target.side, body }])} />}</>;
 }
 
 /** Inline findings use persisted resolution state and disable writes while saving. */
@@ -2648,7 +2675,7 @@ function GitHubDraftReviewPanel({ files, localDraftCount, onJumpToTarget }: { fi
   </details>;
 }
 
-function ReviewSummary({ pr, files, drafts, setDrafts, event, setEvent, body, setBody, draftSaveStatus, draftSaveError, retryDraftSave, archiveReview, discardReview, submitReview, submitting, invalidDraftIds, copyFeedbackPrompt, onJumpToTarget }: { pr: StoredPullRequest; files: PullFile[]; drafts: DraftComment[]; setDrafts: (drafts: DraftComment[]) => void; event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES"; setEvent: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES") => void; body: string; setBody: (body: string) => void; draftSaveStatus: "idle" | "saving" | "saved" | "error"; draftSaveError: string | null; retryDraftSave: () => void; archiveReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<void>; discardReview: () => Promise<void>; submitReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<void>; submitting: boolean; invalidDraftIds: Record<string, boolean>; copyFeedbackPrompt: (overallBody?: string) => Promise<boolean>; onJumpToTarget?: (target: Target) => void }) {
+function ReviewSummary({ pr, files, drafts, setDrafts, event, setEvent, body, setBody, draftSaveStatus, draftSaveError, retryDraftSave, archiveReview, discardReview, submitReview, submitting, invalidDraftIds, copyFeedbackPrompt, onJumpToTarget }: { pr: StoredPullRequest; files: PullFile[]; drafts: DraftComment[]; setDrafts: DiffProps["setDrafts"]; event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES"; setEvent: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES") => void; body: string; setBody: (body: string) => void; draftSaveStatus: "idle" | "saving" | "saved" | "error"; draftSaveError: string | null; retryDraftSave: () => void; archiveReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<void>; discardReview: () => Promise<void>; submitReview: (event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body: string) => Promise<void>; submitting: boolean; invalidDraftIds: Record<string, boolean>; copyFeedbackPrompt: (overallBody?: string) => Promise<boolean>; onJumpToTarget?: (target: Target) => void }) {
   const [finished, setFinished] = useState<"archived" | "published" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -2724,7 +2751,7 @@ function ReviewSummary({ pr, files, drafts, setDrafts, event, setEvent, body, se
       <label className="review-event-field"><span>Outcome</span><Select className={`review-event outcome-${event.toLowerCase().replace("_", "-")}`} value={event} onChange={(change) => { setEvent(change.target.value as typeof event); noteEdit(); }}><option value="COMMENT">Comment</option><option value="APPROVE">Approve</option><option value="REQUEST_CHANGES">Request changes</option></Select></label>
       <div className="review-body"><MarkdownEditor rows={2} value={body} onChange={(value) => { setBody(value); noteEdit(); }} placeholder="Overall review body" ariaLabel="Overall review body" /></div>
     </div>
-    {hasDrafts ? <div className="review-draft-list">{drafts.map((draft, index) => <DraftView key={draft.id} draft={draft} index={index} invalid={invalidDraftIds[draft.id] === true} drafts={drafts} setDrafts={setDrafts} onJump={onJumpToTarget != null ? () => onJumpToTarget({ ...draft, hunk: "" }) : undefined} />)}</div> : <p className="muted review-no-drafts">No inline draft comments.</p>}
+    {hasDrafts ? <div className="review-draft-list">{drafts.map((draft, index) => <DraftView key={draft.id} draft={draft} index={index} invalid={invalidDraftIds[draft.id] === true} setDrafts={setDrafts} onJump={onJumpToTarget != null ? () => onJumpToTarget({ ...draft, hunk: "" }) : undefined} />)}</div> : <p className="muted review-no-drafts">No inline draft comments.</p>}
     {actionError != null && <Flash variant="danger" className="review-action-error" role="alert">{actionError}</Flash>}
     <div className="review-actions">
       <div className="review-publish-group">

@@ -178,15 +178,27 @@ test("AI drafts remain archived but do not crowd personal notes out of review pr
 test("saveDraftReview replaces the PR draft and persists empty drafts", async () => {
   const { runtime } = fakeRuntime(emptyState());
   const store = createStateStore(runtime, paths);
-  const first = { prKey: "pr", headSha: "head", event: "COMMENT" as const, body: "overall", comments: [{ id: "1", path: "a.ts", line: 4, side: "RIGHT" as const, body: "note" }], updatedAt: "first" };
-  const empty = { ...first, event: "APPROVE" as const, body: "", comments: [], updatedAt: "second" };
+  const first = { prKey: "pr", headSha: "head", event: "COMMENT" as const, body: "overall", comments: [{ id: "1", path: "a.ts", line: 4, side: "RIGHT" as const, body: "note" }] };
+  const empty = { ...first, event: "APPROVE" as const, body: "", comments: [] };
 
-  await store.saveDraftReview(first);
-  assert.deepEqual(await store.getDraftReview("pr"), first);
+  assert.deepEqual(await store.saveDraftReview(first), { ...first, updatedAt: runtime.now() });
+  assert.deepEqual(await store.getDraftReview("pr"), { ...first, updatedAt: runtime.now() });
   await store.saveDraftReview(empty);
 
-  assert.deepEqual(await store.getDraftReview("pr"), empty);
+  assert.deepEqual(await store.getDraftReview("pr"), { ...empty, updatedAt: runtime.now() });
   assert.equal((await store.readState()).draftReviews.length, 1);
+});
+
+test("a page's save keeps drafts it has not seen, and deletes the ones it removed", async () => {
+  const draft = (id: string, body = id) => ({ id, path: "a.ts", line: 4, side: "RIGHT" as const, body });
+  const page = { prKey: "pr", headSha: "head", event: "COMMENT" as const, body: "" };
+  const store = createStateStore(fakeRuntime(emptyState()).runtime, paths);
+  await store.saveDraftReview({ ...page, comments: [draft("mine"), draft("removed")] });
+  const { comment: fromPi } = await store.appendDraftReviewComment("pr", "head", { path: "a.ts", line: 9, side: "RIGHT", body: "Pi's" });
+
+  const saved = await store.saveDraftReview({ ...page, comments: [draft("mine", "edited")], deletedIds: ["removed"] });
+  assert.deepEqual(saved.comments, [draft("mine", "edited"), fromPi]);
+  assert.deepEqual((await store.saveDraftReview({ ...page, comments: [], deletedIds: ["mine", "removed", fromPi.id] })).comments, []);
 });
 
 test("appendDraftReviewComment preserves review fields, avoids duplicates, and rejects mismatched draft heads", async () => {
@@ -381,13 +393,13 @@ test("draft append checks current HEAD after queued PR and human draft mutations
   const store = createStateStore(runtime, paths);
   const current = pr({ headSha: "new" });
   const input = { path: "a.ts", line: 1, side: "RIGHT" as const, body: "stale model" };
-  const draft = { prKey: current.key, headSha: "new", event: "APPROVE" as const, body: "human", comments: [{ ...input, body: "human", id: "human" }], updatedAt: "human time" };
+  const draft = { prKey: current.key, headSha: "new", event: "APPROVE" as const, body: "human", comments: [{ ...input, body: "human", id: "human" }] };
   const writes = [store.upsertPullRequest(current), store.saveDraftReview(draft)];
   await assert.rejects(store.appendDraftReviewComment(current.key, "old", input), /stale/i);
   await Promise.all(writes);
-  assert.deepEqual(await store.getDraftReview(current.key), draft);
+  assert.deepEqual(await store.getDraftReview(current.key), { ...draft, updatedAt: runtime.now() });
   await assert.rejects(store.saveDraftReview({ ...draft, headSha: "old", body: "delayed autosave" }), /Stale draft save/);
-  assert.deepEqual(await store.getDraftReview(current.key), draft);
+  assert.deepEqual(await store.getDraftReview(current.key), { ...draft, updatedAt: runtime.now() });
   await store.clearDraftReview(current.key);
   await assert.rejects(store.appendDraftReviewComment(current.key, "old", input), /stale/i);
   assert.equal(await store.getDraftReview(current.key), null);

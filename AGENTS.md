@@ -114,7 +114,11 @@ src/                    Node server (TypeScript, ESM, run via tsx)
                         whether Pi is running, and while it is held nothing may advance, reset or delete the
                         checkout. The `pi-review.session` label only finds the terminal to focus; check its
                         argv too, since Herdr restarts a crashed terminal as a shell with the same labels.
-                        Drafts reach the page over `/api/draft-review/watch`
+  draft-review-api.ts   Private drafts. Every page of a PR, in a browser or in Herdr, watches
+                        `/api/draft-review/watch` and merges what Pi or another page changed
+                        (web/src/lib/draft-sync.ts). A page's save lists the drafts it removed (`deletedIds`), so
+                        the server keeps stored drafts the page has not seen; route every save and clear through this
+                        module so open pages hear of it
   types.ts              Shared backend types
 web/src/                React frontend (Vite)
   main.tsx              Almost all screens/components: App, AppToolbar, StartPage/PrCard,

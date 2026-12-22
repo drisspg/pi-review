@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { api, errorMessage } from "../api";
-import { draftWatchUrl, type HerdrPage } from "../lib/herdr";
-import type { DraftReview } from "../types";
+import type { HerdrPage } from "../lib/herdr";
 import { Button } from "./Button";
 
 export type HerdrPi = { open: () => Promise<void>; opening: boolean; error: string | null };
@@ -27,33 +26,6 @@ export function useHerdrPi(page: HerdrPage | null, prKey: string, headSha: strin
   return { open, opening, error };
 }
 
-export function OpenPiButton({ pi, className }: { pi: HerdrPi; className?: string }) {
-  return <Button variant="muted" className={`small-muted-button ${className ?? ""}`} title="Open this pull request's Pi in a Herdr terminal beside this page, or go to it" disabled={pi.opening} onClick={() => void pi.open()}>{pi.opening ? "Opening Pi…" : "Open Pi"}</Button>;
-}
-
-const RECONNECT_MS = 2_000;
-
-/** Receive the drafts Pi writes while it runs in Herdr, where no terminal connection carries them to this page. */
-export function useDraftWatch(prKey: string | null, onDraftReview: (draftReview: DraftReview) => void): void {
-  const onDraftReviewRef = useRef(onDraftReview);
-  useEffect(() => { onDraftReviewRef.current = onDraftReview; }, [onDraftReview]);
-  useEffect(() => {
-    if (prKey == null) return;
-    let socket: WebSocket;
-    let reconnect: number | undefined;
-    let stopped = false;
-    function connect(watched: string): void {
-      socket = new WebSocket(draftWatchUrl(window.location.href, watched));
-      socket.addEventListener("message", (event) => {
-        if (!stopped) onDraftReviewRef.current((JSON.parse(String(event.data)) as { draftReview: DraftReview }).draftReview);
-      });
-      socket.addEventListener("close", () => { if (!stopped) reconnect = window.setTimeout(() => connect(watched), RECONNECT_MS); });
-    }
-    connect(prKey);
-    return () => {
-      stopped = true;
-      window.clearTimeout(reconnect);
-      socket.close();
-    };
-  }, [prKey]);
+export function OpenPiButton({ pi }: { pi: HerdrPi }) {
+  return <Button variant="muted" className="small-muted-button" title="Open this pull request's Pi in a Herdr terminal beside this page, or go to it" disabled={pi.opening} onClick={() => void pi.open()}>{pi.opening ? "Opening Pi…" : "Open Pi"}</Button>;
 }
