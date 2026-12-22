@@ -1087,6 +1087,10 @@ test("a reload while writing a comment returns to its open box", async ({ page }
   await reloadReview(page);
   await expect(editor).toHaveValue("Half a sent");
   await expect(editor).toBeInViewport();
+  for (const width of [776, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(page.getByRole("button", { name: "Unsent 1" })).toBeInViewport({ ratio: 1 });
+  }
 });
 
 test("an unsent comment that was added or discarded does not come back", async ({ page }) => {

@@ -123,3 +123,11 @@ test("new commits close only the comment boxes whose lines changed", () => {
   const threads = { 1: box(1), 2: box(2), 3: box(3, true) };
   assert.deepEqual(Object.keys(keepUnmovedThreads(threads, added("one", "two", "three"), added("one", "new", "two"))), ["1", "3"]);
 });
+
+test("a comment on a line outside the patch stays where it is written, and is unplaced once that line is not open", () => {
+  const files = added("one");
+  const thread: Thread = { key: "src/a.ts:RIGHT:40:40", target: at(40), collapsed: false };
+  const key = lineCommentKey(at(40), files);
+  assert.deepEqual(placedLines({ [thread.key]: thread }, [key], files), { lines: [[40, 40, key, false]], unplaced: [] });
+  assert.deepEqual(placedLines({}, [key], files), { lines: [], unplaced: [key] });
+});

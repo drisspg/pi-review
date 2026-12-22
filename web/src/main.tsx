@@ -1870,8 +1870,9 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
             <button type="button" className={reviewMode === "diff" ? "active" : ""} aria-pressed={reviewMode === "diff"} onClick={() => selectReviewMode("diff")}>Diff</button>
           </nav>
           {reviewMode === "diff" && <FileNavigator files={diffFiles} fileReviews={props.review.fileReviews} openFiles={props.openFiles} setOpenFiles={props.setOpenFiles} />}
+          {/* Beside the actions, which scroll out of a narrow bar. */}
+          <UnsentCommentsMenu prKey={pr.key} comments={unsentComments} />
           <div className="files-toolbar-actions">
-            <UnsentCommentsMenu prKey={pr.key} comments={unsentComments} />
             {reviewMode === "diff" && <>
               <ActionMenu trigger={<Button variant="muted" className="small-muted-button view-menu-button">View{diffScope === "since-review" ? " · since review" : ""} <ChevronDownIcon size={14} /></Button>}>
                 {canInterdiff && <ActionMenuItem onSelect={() => { const scope = diffScope === "all" ? "since-review" : "all"; logUsage("ui:diff-scope", { scope }); setInterdiffError(null); setDiffScope(scope); }}>{diffScope === "all" ? "Changes since last review" : "All changes"}</ActionMenuItem>}

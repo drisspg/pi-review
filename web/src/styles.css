@@ -7638,7 +7638,8 @@ summary:has(.disclosure-chevron)::-webkit-details-marker {
   .pr-header-strip { display: grid; }
   .files-toolbar { align-items: center; flex-direction: row; flex-wrap: wrap; width: 100%; max-width: calc(100vw - 16px); box-sizing: border-box; height: auto; min-height: var(--sticky-toolbar-h); }
   .files-toolbar-actions { width: 100%; max-width: 100%; flex: 1 1 100%; gap: 2px; margin-left: auto; justify-content: flex-end; overflow-x: auto; }
-  .files-toolbar-actions .small-muted-button { padding-inline: var(--space-1); font-size: 0.75rem; }
+  .files-toolbar-actions .small-muted-button,
+  .unsent-comments-button.small-muted-button { padding-inline: var(--space-1); font-size: 0.75rem; }
   .files-toolbar-actions .review-changes-button { padding-inline: 6px; font-size: 0.75rem; }
   .diff-row { --diff-gutter: 42px; }
   .guide-active-stop > div { display: grid; gap: var(--space-1); }
