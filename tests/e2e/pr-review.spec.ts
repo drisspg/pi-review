@@ -3206,6 +3206,8 @@ test("hover actions on a diff row: + opens a comment, π opens Pi inline", async
   const thread = page.locator(".local-thread");
   await expect(thread).toHaveClass(/comment-open/);
   await expect(thread.getByRole("textbox", { name: "Review comment" })).toBeFocused();
+  // The blame line loads late and moves the next row out from under the pointer.
+  await expect(thread.getByText(/^Last changed/)).toBeVisible();
 
   await rows.nth(1).hover();
   await rows.nth(1).getByRole("button", { name: /^Ask Pi about / }).click();
