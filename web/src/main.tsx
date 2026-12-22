@@ -42,6 +42,7 @@ import { OpenPiButton, useHerdrPi, type HerdrPi } from "./components/HerdrPi";
 import { loadUnsavedDrafts, mergeDrafts, mergeField, noDrafts, resumeDrafts, sameDrafts, storeUnsavedDrafts, useDraftWatch } from "./lib/draft-sync";
 import { herdrPageFromSearch } from "./lib/herdr";
 import { isLightTheme, themes } from "./lib/theme";
+import { textHash } from "./lib/hash";
 import type { AiReview, AiReviewMessage, AiReviewRecord, BlameInfo, CommitChecks, DiffRow, DraftComment, DraftReview, DragSelection, FileReviewState, FlowDag, FocusArea, FocusAreaReviewState, FocusReview, FocusScanRecord, GitHubDraftComment, GitHubPendingReview, GpuWorkspace, GpuWorkspaceContract, GpuWorkspaceExecResult, GuideReviewRecord, InterdiffResponse, LogEntry, OpenResponse, PiAgentActivity, PullFile, PullIssueComment, PullRequestListItem, PullRequestReviewSummary, PullReviewComment, ReviewMemoryRecord, ReviewMemoryResponse, StoredPullRequest, Target, ThemeName, Thread } from "./types";
 import "@primer/primitives/dist/css/primitives.css";
 import "@primer/primitives/dist/css/functional/themes/dark.css";
@@ -88,9 +89,7 @@ function localFileTextAvailable(): Promise<boolean> {
 }
 
 function terminalSessionId(prefix: string, value: string): string {
-  let hash = 2166136261;
-  for (const character of value) hash = Math.imul(hash ^ character.charCodeAt(0), 16777619);
-  return `${prefix}-${(hash >>> 0).toString(36)}`;
+  return `${prefix}-${textHash(value)}`;
 }
 
 /** Escape belongs to Pi's terminal, text fields, and whatever already handled it (a menu closing); otherwise it may restore a maximized or focused view. */

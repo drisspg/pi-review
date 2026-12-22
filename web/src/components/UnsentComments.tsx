@@ -28,7 +28,7 @@ export function UnsentCommentsMenu({ prKey, comments }: { prKey: string; comment
 
 function UnplacedComment({ comment: { key, label } }: { comment: UnsentComment }) {
   const [body, setBody] = useUnfinishedComment(key);
-  const code = commentedLines(key)?.code?.split("\n").at(-1)?.trim();
+  const code = commentedLines(key)?.code?.[2]?.trim();
   return <div className="inline-thread review-thread unplaced-comment">
     <div className="thread-head">
       <div className="thread-title"><strong>Unsent comment</strong><span>{label}</span></div>
@@ -42,7 +42,7 @@ function UnplacedComment({ comment: { key, label } }: { comment: UnsentComment }
 export function UnplacedComments({ comments }: { comments: UnsentComment[] }) {
   if (comments.length === 0) return null;
   return <section id={UNPLACED_ID} aria-label="Unsent comments without a line">
-    <div className="fold neighbor">The place of these unsent comments is not in this diff. Copy a text to where it belongs now, or discard it.</div>
+    <div className="fold neighbor">The place of these unsent comments is gone from this diff, or no longer certain. Copy a text to where it belongs now, or discard it.</div>
     {comments.map((comment) => <UnplacedComment key={comment.key} comment={comment} />)}
   </section>;
 }

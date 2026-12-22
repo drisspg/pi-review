@@ -120,8 +120,42 @@ test("opening the line an unsent comment moved to shows its text, unless that li
 
 test("new commits close only the comment boxes whose lines changed", () => {
   const box = (line: number, terminalOpen = false): Thread => ({ key: String(line), target: at(line), collapsed: false, terminalOpen });
-  const threads = { 1: box(1), 2: box(2), 3: box(3, true) };
-  assert.deepEqual(Object.keys(keepUnmovedThreads(threads, added("one", "two", "three"), added("one", "new", "two"))), ["1", "3"]);
+  const threads = { 1: box(1), 2: box(2), 4: box(4), 5: box(5, true), 40: box(40) };
+  const before = added("one", "two", "three", "four", "five");
+  assert.deepEqual(Object.keys(keepUnmovedThreads(threads, before, before)), ["1", "2", "4", "5", "40"]);
+  // Line 40 is outside the patch, so nothing tells whether it is still the same line.
+  assert.deepEqual(Object.keys(keepUnmovedThreads(threads, before, added("one", "two", "three", "new", "four", "five"))), ["1", "2", "5"]);
+});
+
+test("an unsent line comment goes to the line with its surroundings, not to the same text at its old number", () => {
+  const g = ["def g(x):", "    return x", "g(1)"];
+  const key = lineCommentKey(at(5), added("import os", "", "", ...g));
+  const after = added("import os", "", "", "def f(x):", "    return x", "f(1)", ...g);
+  assert.deepEqual(placedLines({}, [key], after), { lines: [[8, 8, key, true]], unplaced: [] });
+  // The box that was open on line 5 does not stay there with the text.
+  const open = { "src/a.ts:RIGHT:5:5": { key: "src/a.ts:RIGHT:5:5", target: at(5), collapsed: false } };
+  assert.deepEqual(keepUnmovedThreads(open, added("import os", "", "", ...g), after), {});
+});
+
+test("an unsent line comment is unplaced when its surroundings do not single out one line", () => {
+  const block = ["if x:", "    return x", "end"];
+  const once = added("top", ...block, "bottom");
+  const twice = added("top", ...block, ...block);
+  const written = lineCommentKey(at(3), once);
+  assert.deepEqual(placedLines({}, [written], twice).unplaced, [written], "copied: the old number is only one of two places");
+  assert.deepEqual(placedLines({}, [written], added("top", "if x:", "    return x", "other")).unplaced, [written], "a line next to it changed");
+
+  const repeated = lineCommentKey(at(3), twice);
+  assert.deepEqual(placedLines({}, [repeated], twice), { lines: [[3, 3, repeated, true]], unplaced: [] }, "nothing changed, so its number is right");
+  assert.deepEqual(placedLines({}, [repeated], once).unplaced, [repeated], "either copy may be the one that is left");
+});
+
+test("an unsent comment on a removed line is told apart by the lines around it in the old file", () => {
+  const file = (...lines: string[]) => [{ filename: "src/a.ts", patch: ["@@ -1,9 +1,9 @@", ...lines].join("\n") } as PullFile];
+  const left = (line: number) => ({ ...at(line), side: "LEFT" as const });
+  const [f, g] = [[" def f(x):", "-    return x", " f(1)"], [" def g(x):", "-    return x", " g(1)"]];
+  const key = lineCommentKey(left(5), file(...f, ...g));
+  assert.deepEqual(placedLines({}, [key], file(...f, " new", ...g)), { lines: [[6, 6, key, true]], unplaced: [] });
 });
 
 test("a comment on a line outside the patch stays where it is written, and is unplaced once that line is not open", () => {
