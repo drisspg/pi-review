@@ -128,8 +128,8 @@ type InlineReviewComment = {
 export type DraftReviewComment = InlineReviewComment & { id: string };
 
 /**
- * A page's save. With `deletedIds` (drafts it showed and removed), stored drafts it has not seen yet are kept;
- * without, its comments replace the stored ones.
+ * A page's save. Only the drafts in `deletedIds` (it showed and removed them) are deleted: a stored draft that is
+ * merely missing is one the page has not seen, and a page opened before an upgrade cannot tell which it removed.
  */
 export type DraftReviewSave = Omit<DraftReview, "updatedAt"> & { deletedIds?: string[] };
 

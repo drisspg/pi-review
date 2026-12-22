@@ -183,7 +183,7 @@ test("saveDraftReview replaces the PR draft and persists empty drafts", async ()
 
   assert.deepEqual(await store.saveDraftReview(first), { ...first, updatedAt: runtime.now() });
   assert.deepEqual(await store.getDraftReview("pr"), { ...first, updatedAt: runtime.now() });
-  await store.saveDraftReview(empty);
+  await store.saveDraftReview({ ...empty, deletedIds: ["1"] });
 
   assert.deepEqual(await store.getDraftReview("pr"), { ...empty, updatedAt: runtime.now() });
   assert.equal((await store.readState()).draftReviews.length, 1);
@@ -199,6 +199,16 @@ test("a page's save keeps drafts it has not seen, and deletes the ones it remove
   const saved = await store.saveDraftReview({ ...page, comments: [draft("mine", "edited")], deletedIds: ["removed"] });
   assert.deepEqual(saved.comments, [draft("mine", "edited"), fromPi]);
   assert.deepEqual((await store.saveDraftReview({ ...page, comments: [], deletedIds: ["mine", "removed", fromPi.id] })).comments, []);
+});
+
+test("a page that does not say what it deleted, as before an upgrade, deletes nothing", async () => {
+  const draft = (id: string, body = id) => ({ id, path: "a.ts", line: 4, side: "RIGHT" as const, body });
+  const page = { prKey: "pr", headSha: "head", event: "COMMENT" as const };
+  const store = createStateStore(fakeRuntime(emptyState()).runtime, paths);
+  await store.saveDraftReview({ ...page, body: "", comments: [draft("shown"), draft("written elsewhere")], deletedIds: [] });
+
+  const saved = await store.saveDraftReview({ ...page, body: "Summary", comments: [draft("shown", "edited")] });
+  assert.deepEqual([saved.body, saved.comments], ["Summary", [draft("shown", "edited"), draft("written elsewhere")]]);
 });
 
 test("appendDraftReviewComment preserves review fields, avoids duplicates, and rejects mismatched draft heads", async () => {

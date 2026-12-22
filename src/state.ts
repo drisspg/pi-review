@@ -308,10 +308,10 @@ export function createStateStore(runtime: StateStoreRuntime = defaultRuntime, pa
     return (await readState()).draftReviews.find((review) => review.prKey === prKey) ?? null;
   }
 
-  async function saveDraftReview({ deletedIds, ...save }: DraftReviewSave): Promise<DraftReview> {
+  async function saveDraftReview({ deletedIds = [], ...save }: DraftReviewSave): Promise<DraftReview> {
     return mutateState(async (state) => {
-      const stored = deletedIds == null ? [] : state.draftReviews.find((review) => review.prKey === save.prKey)?.comments ?? [];
-      const settled = new Set([...deletedIds ?? [], ...save.comments.map(({ id }) => id)]);
+      const stored = state.draftReviews.find((review) => review.prKey === save.prKey)?.comments ?? [];
+      const settled = new Set([...deletedIds, ...save.comments.map(({ id }) => id)]);
       // Stamped in write order: pages ignore an older version that reaches them late.
       const review: DraftReview = { ...save, comments: [...save.comments, ...stored.filter(({ id }) => !settled.has(id))], updatedAt: runtime.now() };
       const currentHead = state.prs.find((pr) => pr.key === review.prKey)?.headSha;

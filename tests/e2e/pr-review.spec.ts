@@ -217,7 +217,8 @@ test.afterEach(async ({ page, request }) => {
   // A page left open would still autosave what the test just typed, after the reset below.
   await page.goto("about:blank");
   if (openedPr == null) return;
-  await request.post("/api/draft-review/save", { data: { prKey: openedPr.key, headSha: openedPr.headSha, event: "COMMENT", body: "", comments: [] } });
+  const { draftReview } = await (await request.post("/api/draft-review/get", { data: { prKey: openedPr.key } })).json() as { draftReview: { comments: { id: string }[] } | null };
+  await request.post("/api/draft-review/save", { data: { prKey: openedPr.key, headSha: openedPr.headSha, event: "COMMENT", body: "", comments: [], deletedIds: draftReview?.comments.map(({ id }) => id) } });
 });
 
 test("browser tab identifies the open PR and resets on home", async ({ page }) => {
