@@ -43,6 +43,10 @@ test("an ended review takes the drafts it published, saved or not, and leaves ne
   assert.deepEqual(mergeDrafts([[], [draft("saved")]], [draft("saved")], [draft("saved", "reworded elsewhere")], seen("saved"), ended), [draft("saved", "reworded elsewhere")]);
   assert.equal(mergeField(["", "Sum"], "Summary", "", "Summary"), "");
   assert.equal(mergeField(["Summary"], "Summary for the next review", "", "Summary"), "Summary for the next review");
+  // A save that was on its way while the review was published brings the published summary once more.
+  assert.equal(mergeField(["Summary"], "Summary", "Summary", "Summary", ""), "");
+  assert.equal(mergeField(["Summary"], "Summary", "From another page", "Summary", ""), "From another page");
+  assert.equal(mergeField(["Summary"], "Summary", "Summary", undefined, ""), "Summary");
 });
 
 test("a reopened PR takes up what the last page had not saved, and otherwise shows the server's drafts", () => {

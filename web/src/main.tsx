@@ -1216,8 +1216,8 @@ function App() {
       // Removed by the server, not here: if another page keeps one it is editing, this page takes it back.
       for (const { id } of known[0].comments) if (!incoming.comments.some((draft) => draft.id === id)) seenDraftIdsRef.current.delete(id);
       setDrafts((current) => mergeDrafts(known.map(({ comments }) => comments), current, incoming.comments, seenDraftIdsRef.current, ended?.comments));
-      setReviewBody((current) => mergeField(known.map(({ body }) => body), current, incoming.body, ended?.body));
-      setReviewEvent((current) => mergeField(known.map(({ event }) => event), current, incoming.event, ended?.event));
+      setReviewBody((current) => mergeField(known.map(({ body }) => body), current, incoming.body, ended?.body, noDrafts(incoming.prKey).body));
+      setReviewEvent((current) => mergeField(known.map(({ event }) => event), current, incoming.event, ended?.event, noDrafts(incoming.prKey).event));
     }
     // Without a head there is no stored review, and an empty page must not save one.
     updateCachedReview(incoming.prKey, (current) => ({ ...current, draftReview: incoming.headSha === "" ? null : incoming }));

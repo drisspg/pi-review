@@ -28,8 +28,12 @@ export function mergeDrafts(known: DraftComment[][], local: DraftComment[], inco
   return sameDrafts(merged, incoming) && sameDrafts(merged, local) ? local : merged;
 }
 
-/** The page's summary or outcome after the server announced `incoming`, by the same rule: what changed here stays. */
-export function mergeField<T>(known: T[], local: T, incoming: T, ended?: T): T {
+/**
+ * The page's summary or outcome after the server announced `incoming`, by the same rule: what changed here stays. A late save can
+ * bring back what the `ended` review took; the page then goes on from `empty`.
+ */
+export function mergeField<T>(known: T[], local: T, incoming: T, ended?: T, empty = incoming): T {
+  if (ended !== undefined && local === ended && incoming === ended) return empty;
   return local === ended || known.every((value) => value === local) ? incoming : local;
 }
 
