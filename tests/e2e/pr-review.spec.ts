@@ -135,7 +135,10 @@ async function mockNativeTerminal(page: Page, { autoReady = true } = {}): Promis
         this.dispatchEvent(new CloseEvent("close"));
       }
     }
-    Object.defineProperty(window, "WebSocket", { configurable: true, value: MockTerminalWebSocket });
+    // The page's other connection, its draft watch, still goes to the server.
+    const RealWebSocket = window.WebSocket;
+    const value = new Proxy(MockTerminalWebSocket, { construct: (mock, [url]) => new URL(String(url)).pathname === "/api/pi/terminal" ? new mock(String(url)) : new RealWebSocket(String(url)) });
+    Object.defineProperty(window, "WebSocket", { configurable: true, value });
   }, autoReady);
   return () => page.evaluate(() => (window as unknown as { __terminalMessages: string[] }).__terminalMessages);
 }
