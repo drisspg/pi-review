@@ -10,6 +10,7 @@ test("Pi terminal API validates and deletes a persisted session", async () => {
       calls.push([prKey, session]);
     },
     async openInHerdr() { throw new Error("unused"); },
+    async closeInHerdr() { throw new Error("unused"); },
   });
 
   assert.deepEqual(await api.remove({ prKey: " github.com/org/repo#1 ", session: " inline-1 " }), { ok: true });
@@ -21,6 +22,7 @@ test("opening in Herdr takes a PR revision and pane, and rejects what a browser 
   const calls: unknown[] = [];
   const api = createPiTerminalApi({
     async deleteSession() {},
+    async closeInHerdr(...args) { calls.push(args); },
     async openInHerdr(request, pane) { calls.push([request, pane]); return { terminal: "t1", action: "launched" }; },
   });
   assert.deepEqual(await api.openInHerdr({ prKey: "github.com/org/repo#1", headSha: "abc1234", pane: "p1" }), { terminal: "t1", action: "launched" });
@@ -29,4 +31,7 @@ test("opening in Herdr takes a PR revision and pane, and rejects what a browser 
   await assert.rejects(api.openInHerdr({ prKey: "github.com/org/repo#1" }), /Expected prKey and headSha/);
   await assert.rejects(api.openInHerdr({ prKey: "github.com/org/repo#1", headSha: "abc1234", pane: 3 }), /pane id/);
   assert.equal(calls.length, 1);
+  await api.closeInHerdr({ input: "https://github.com/org/repo/pull/1" });
+  await api.closeInHerdr({ input: "https://github.com/org/repo/pull/1", whileWorking: true });
+  assert.deepEqual(calls.slice(1), [["github.com/org/repo#1", false], ["github.com/org/repo#1", true]]);
 });

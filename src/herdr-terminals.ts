@@ -3,6 +3,7 @@
 import { execFile } from "node:child_process";
 import { readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 
 import { HERDR_SESSION_PREFIX, type HerdrPiLaunch, type PiTerminalRequest } from "./pi-terminal.js";
@@ -45,6 +46,17 @@ export type HerdrTerminalsDeps = {
   run?: RunCommand;
   logger?: { info: (scope: string, message: string, data?: Record<string, unknown>) => void };
 };
+
+/** The PR's checkout has to change while Pi is open on it in Herdr. The page offers to close that Pi. */
+export class PiOpenInHerdrError extends Error {
+  readonly code: "PI_OPEN_IN_HERDR" | "PI_WORKING_IN_HERDR";
+
+  constructor(working: boolean) {
+    super("Pi is open in a Herdr terminal on this pull request's checkout, which has to change. Close that Pi first: its conversation is saved, and the next Open Pi continues it."
+      + (working ? " Pi is working right now, and closing it stops that work." : ""));
+    this.code = working ? "PI_WORKING_IN_HERDR" : "PI_OPEN_IN_HERDR";
+  }
+}
 
 export type HerdrTerminals = ReturnType<typeof createHerdrTerminals>;
 
@@ -106,13 +118,13 @@ export function createHerdrTerminals(deps: HerdrTerminalsDeps) {
     }
   }
 
-  async function liveTerminal(sessionDir: string): Promise<string | undefined> {
+  async function liveTerminal(sessionDir: string): Promise<{ address: string; working: boolean } | undefined> {
     const { terminals } = JSON.parse(await ask("hc", ["ls", "--json", "--label", `${SESSION_LABEL}=${sessionDir}`])) as { terminals: Array<{ address: string; state: string }> };
     for (const { address, state } of terminals) {
       if (state !== "live") continue;
       // After a crash Herdr restarts a terminal as a plain shell with the same labels; that one no longer runs Pi.
-      const { argv } = JSON.parse(await ask("hc", ["get", address, "--json"])) as { argv?: string[] | null };
-      if (argv?.includes(join(sessionDir, LOCK_FILE))) return address;
+      const { argv, status } = JSON.parse(await ask("hc", ["get", address, "--json"])) as { argv?: string[] | null; status?: { state: string } | null };
+      if (argv?.includes(join(sessionDir, LOCK_FILE))) return { address, working: status?.state === "working" };
     }
     return undefined;
   }
@@ -144,8 +156,8 @@ export function createHerdrTerminals(deps: HerdrTerminalsDeps) {
     const spec = await deps.launchSpec(request);
     const existing = await liveTerminal(spec.sessionDir);
     if (existing != null) {
-      await focus(existing);
-      return { terminal: existing, action: "focused" };
+      await focus(existing.address);
+      return { terminal: existing.address, action: "focused" };
     }
     if (await lockHeld(spec.sessionDir)) throw new Error("Pi already has this conversation open in a terminal Herdr does not list. Close that terminal first.");
     const terminal = await split(herdrArgv(spec), pane);
@@ -162,16 +174,43 @@ export function createHerdrTerminals(deps: HerdrTerminalsDeps) {
     return pending;
   }
 
-  /** Whether Pi is (or is about to be) open in Herdr on this PR's checkout. Starts no process for a PR never opened there. */
+  /** The PR's sessions that Pi has open in Herdr. Starts no process for a PR never opened there. */
+  async function openSessions(prKey: string): Promise<string[]> {
+    const root = deps.sessionsDir(prKey);
+    const dirs = (await readdir(root).catch(() => [])).filter((name) => name.startsWith(HERDR_SESSION_PREFIX)).map((name) => join(root, name));
+    const held = await Promise.all(dirs.map(lockHeld));
+    return dirs.filter((_dir, index) => held[index]);
+  }
+
+  /** Whether Pi is (or is about to be) open in Herdr on this PR's checkout. */
   async function inUse(prKey: string): Promise<boolean> {
     const isOpening = () => [...opening.keys()].some((key) => key.startsWith(`${prKey}\0`));
     if (isOpening()) return true;
-    const root = deps.sessionsDir(prKey);
-    const names = await readdir(root).catch(() => []);
-    const held = await Promise.all(names.filter((name) => name.startsWith(HERDR_SESSION_PREFIX)).map((name) => lockHeld(join(root, name))));
+    const open = await openSessions(prKey);
     // A click may have started Pi while the locks were read.
-    return held.includes(true) || isOpening();
+    return open.length > 0 || isOpening();
   }
 
-  return { inUse, open };
+  async function requireClosed(prKey: string): Promise<void> {
+    if (!await inUse(prKey)) return;
+    // Only the wording depends on this, so a Herdr that does not answer still gives the refusal.
+    const terminals = await Promise.all((await openSessions(prKey)).map(liveTerminal)).catch(() => []);
+    throw new PiOpenInHerdrError(terminals.some((terminal) => terminal?.working));
+  }
+
+  /** End the PR's Pi in Herdr and wait until it is gone. `whileWorking`: the person was told that it is working. */
+  async function close(prKey: string, whileWorking: boolean): Promise<void> {
+    for (const sessionDir of await openSessions(prKey)) {
+      const terminal = await liveTerminal(sessionDir);
+      if (terminal == null) throw new Error("Herdr does not list the terminal this Pi runs in, so Pi Review cannot close it. Close it yourself, then open the pull request again.");
+      if (terminal.working && !whileWorking) throw new PiOpenInHerdrError(true);
+      await ask("hc", ["kill", terminal.address]);
+      for (const deadline = Date.now() + COMMAND_TIMEOUT_SECONDS * 1_000; await lockHeld(sessionDir); await setTimeout(100)) {
+        if (Date.now() > deadline) throw new Error("Pi's terminal was closed, but something it started still runs. Stop that, then open the pull request again.");
+      }
+      deps.logger?.info("herdr", "terminal closed", { prKey, terminal: terminal.address });
+    }
+  }
+
+  return { close, inUse, open, requireClosed };
 }

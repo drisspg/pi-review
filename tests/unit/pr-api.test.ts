@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { PiOpenInHerdrError } from "../../src/herdr-terminals.js";
 import { createPrApi } from "../../src/pr-api.js";
 import type { AiReviewRecord, DraftReview, FileReviewState, FocusScanRecord, GuideReviewRecord, PullRequestRef, PullRequestReviewData, StoredPullRequest } from "../../src/types.js";
 
@@ -116,7 +117,7 @@ function fakeDeps() {
         calls.push(`parse:${input}`);
         return ref;
       },
-      async piOpenInHerdr() { return false; },
+      async requirePiClosedInHerdr() {},
       async preparePrWorktree(requestRef: PullRequestRef, cloneUrl: string, headSha: string, mode?: "reuse" | "reset") {
         calls.push(`prepare:${requestRef.number}:${cloneUrl}:${headSha}:${mode}`);
         return "/tmp/worktree";
@@ -478,7 +479,7 @@ test("Pi open in a Herdr terminal keeps its checkout: nothing advances, resets, 
   for (const action of ["open", "refresh", "deleteCheckout", "cleanup"] as const) {
     const { deps, calls } = fakeDeps();
     staleCheckout(deps, calls, "older");
-    deps.piOpenInHerdr = async () => true;
+    deps.requirePiClosedInHerdr = async () => { throw new PiOpenInHerdrError(false); };
     await assert.rejects(createPrApi(deps)[action]("url"), /open in a Herdr terminal/, action);
     assert.equal(calls.some((call) => /^(dispose|cleanup|delete|upsert|context|remove):/.test(call) || /:(advance|reset)$/.test(call)), false, action);
   }
@@ -487,7 +488,7 @@ test("Pi open in a Herdr terminal keeps its checkout: nothing advances, resets, 
 test("a PR open in a Herdr terminal still opens and updates while its checkout is current", async () => {
   for (const action of ["open", "activity"] as const) {
     const { deps } = fakeDeps();
-    deps.piOpenInHerdr = async () => true;
+    deps.requirePiClosedInHerdr = async () => { throw new PiOpenInHerdrError(false); };
     assert.equal((await createPrApi(deps)[action]("url")).pr.headSha, "head", action);
   }
 });

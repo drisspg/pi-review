@@ -114,6 +114,8 @@ src/                    Node server (TypeScript, ESM, run via tsx)
                         whether Pi is running, and while it is held nothing may advance, reset or delete the
                         checkout. The `pi-review.session` label only finds the terminal to focus; check its
                         argv too, since Herdr restarts a crashed terminal as a shell with the same labels.
+                        A PR that cannot open because of that lock (`PI_OPEN_IN_HERDR`, or `PI_WORKING_IN_HERDR`
+                        when Pi reports that it is working) offers **Close Pi and open**; nothing else ends that Pi.
                         A server with a custom `PI_REVIEW_STATE_PATH` never runs the real `hc` or `herdr-app` unless
                         HERDR_APP_HOME and HC_SESSION name its window
   draft-review-api.ts   Private drafts. Every page of a PR, in a browser or in Herdr, watches

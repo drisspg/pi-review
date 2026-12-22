@@ -62,6 +62,8 @@ type SaveGuideProgress = (stepId: string, reviewed: boolean) => Promise<void>;
 type OpenPrOptions = {
   syncLocation?: boolean;
   resetCheckout?: boolean;
+  /** First close the PR's Pi in Herdr; `whileWorking` once the person was told that it is working. */
+  closePi?: { whileWorking: boolean };
 };
 
 const PiTerminal = React.lazy(async () => ({ default: (await import("./components/PiTerminal")).PiTerminal }));
@@ -630,6 +632,8 @@ function App() {
   const [sideWidth, setSideWidth] = useState(420);
   const [error, setError] = useState<string | null>(null);
   const [checkoutResetInput, setCheckoutResetInput] = useState<string | null>(null);
+  /** An open refused because the PR's Pi is open in Herdr, as it can be repeated once that Pi is closed. */
+  const [closePiRetry, setClosePiRetry] = useState<{ input: string; options: OpenPrOptions } | null>(null);
   const [checkoutDeleteStatus, setCheckoutDeleteStatus] = useState<string | null>(null);
   const [checkoutDeleteFailures, setCheckoutDeleteFailures] = useState<Array<{ prKey: string; message: string }>>([]);
   const [deletingCheckouts, setDeletingCheckouts] = useState(false);
@@ -840,6 +844,7 @@ function App() {
     if (options.syncLocation !== false) navigateHash(reviewHash(nextInput));
     setError(null);
     setCheckoutResetInput(null);
+    setClosePiRetry(null);
     const cached = options.resetCheckout ? undefined : reviewCacheRef.current.get(nextInput);
     if (cached != null) {
       showReview(cached);
@@ -852,6 +857,7 @@ function App() {
     setBusy(true);
     let opened = false;
     try {
+      if (options.closePi != null) await api("/api/pi/terminal/herdr/close", { method: "POST", body: JSON.stringify({ input: nextInput, ...options.closePi }), signal: controller.signal });
       const data = await api<OpenResponse>(options.resetCheckout ? "/api/pr/refresh" : "/api/pr/open", { method: "POST", body: JSON.stringify({ input: nextInput }), signal: controller.signal });
       if (requestId !== openRequestIdRef.current) return false;
       cacheReview(data);
@@ -864,6 +870,7 @@ function App() {
       if (requestId === openRequestIdRef.current && !(err instanceof DOMException && err.name === "AbortError")) {
         setError(errorMessage(err));
         if (err instanceof ApiError && err.code === "CHECKOUT_RESET_REQUIRED") setCheckoutResetInput(nextInput);
+        if (err instanceof ApiError && (err.code === "PI_OPEN_IN_HERDR" || err.code === "PI_WORKING_IN_HERDR")) setClosePiRetry({ input: nextInput, options: { ...options, closePi: { whileWorking: err.code === "PI_WORKING_IN_HERDR" } } });
       }
     } finally {
       if (pendingOpenRef.current?.requestId === requestId) pendingOpenRef.current = null;
@@ -1467,7 +1474,7 @@ function App() {
       <summary>{checkoutDeleteFailures.length} checkout{checkoutDeleteFailures.length === 1 ? "" : "s"} kept — review protection reasons</summary>
       <ul>{checkoutDeleteFailures.map(({ prKey, message }) => <li key={prKey}><strong>{prKey}</strong>: {message}</li>)}</ul>
     </details><p>Saved reviews are unchanged. Local files or potentially unique commits still need preservation before these checkouts can be deleted.</p></Flash>}
-    {error != null && <Flash variant="danger" className="error" role="alert">{error}{checkoutResetInput != null && <div className="checkout-reset-recovery"><span>Reset discards local code edits and ordinary untracked files. Saved reviews and ignored environments are kept.</span><Button disabled={busy} onClick={() => void openPr(checkoutResetInput, { resetCheckout: true })}>Reset checkout and open</Button></div>}</Flash>}
+    {error != null && <Flash variant="danger" className="error" role="alert">{error}{checkoutResetInput != null && <div className="checkout-reset-recovery"><span>Reset discards local code edits and ordinary untracked files. Saved reviews and ignored environments are kept.</span><Button disabled={busy} onClick={() => void openPr(checkoutResetInput, { resetCheckout: true })}>Reset checkout and open</Button></div>}{closePiRetry != null && <div className="checkout-reset-recovery"><Button disabled={busy} onClick={() => void openPr(closePiRetry.input, closePiRetry.options)}>Close Pi and open</Button></div>}</Flash>}
     {busy && review == null ? <div className="loading-page"><svg className="loading-cog" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20a1 1 0 0 1-1-1v-1.07A7.002 7.002 0 0 1 5.07 12H4a1 1 0 1 1 0-2h1.07A7.002 7.002 0 0 1 11 4.07V3a1 1 0 1 1 2 0v1.07A7.002 7.002 0 0 1 18.93 10H20a1 1 0 1 1 0 2h-1.07A7.002 7.002 0 0 1 13 18.93V20a1 1 0 0 1-1 1Z" /><circle cx="12" cy="12" r="3" /></svg><p>Loading pull request…</p><Button variant="muted" onClick={cancelOpen}>Cancel</Button></div> : review == null ? <StartPage prs={prs} openPr={openPr} openActivity={() => setActivityOpen(true)} onPruned={applyPruneResult} deleteCheckouts={deleteCheckouts} deleting={deletingCheckouts} openInput={input} setOpenInput={setInput} busy={busy} /> : <ReviewPage review={review} reviewMode={reviewMode} setReviewMode={setReviewMode} overview={overview} runOverview={runOverview} explain={explain} runExplain={runExplain} saveGuideProgress={saveGuideProgress} openFiles={openFiles} setOpenFiles={setOpenFiles} diffViewMode={diffViewMode} setDiffViewMode={setDiffViewMode} expandedNeighborRows={expandedNeighborRows} expandNeighbor={expandNeighbor} threads={threads} setThreads={setThreads} setViewed={setViewed} drafts={drafts} setDrafts={setDrafts} receiveDraftReview={receiveDraftReview} sideWidth={sideWidth} setSideWidth={setSideWidth} dragSelection={dragSelection} beginDrag={beginDrag} updateDrag={updateDrag} finishDrag={finishDrag} handleRowClick={handleRowClick} openPiThread={openPiThread} commentCollapseSignal={commentCollapseSignal} commentsCollapsed={commentsCollapsed} toggleAllComments={toggleAllComments} focusAreas={focusAreas} activeFocusAreaId={activeFocusAreaId} setActiveFocusAreaId={setActiveFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} piPanel={{ review: aiReview, aiReviewHistory: review.aiReviews, aiReviewId, showAiReviewRecord, runReview: runAiReview, copyFeedbackPrompt: copyReviewFeedbackPrompt, guideReview, runGuideReview, focusReview, focusScanHistory: review.focusScans, focusScanId, showFocusScanRecord, runFocusReview, stopReview, viewedFocusIds: viewedFocusAreaIds, setViewedFocusIds: setViewedFocusAreaIds, saveFocusScan }} reviewEvent={reviewEvent} setReviewEvent={setReviewEvent} reviewBody={reviewBody} setReviewBody={setReviewBody} draftSaveStatus={draftSaveStatus} draftSaveError={draftSaveError} retryDraftSave={() => setDraftSaveRetry((retry) => retry + 1)} archiveReview={archiveReview} discardReview={discardReview} submitReview={submitReview} submitting={submitting} invalidDraftIds={invalidDraftIds} refreshGithubActivity={refreshGithubActivity} recordCommentEdit={(edit) => { activityRefresh.invalidate(); updateCachedReview(review.pr.key, (current) => applyCommentEdit(current, edit)); }} refreshingActivity={refreshingActivity} githubDrafts={{ review: githubDraftReview, loaded: githubDraftLoaded, loading: githubDraftLoading, moving: githubDraftMoving, error: githubDraftError, pull: pullGithubDraftReview, moveLocalDrafts: moveLocalDraftsToGithub, copyHandoff: copyGithubDraftHandoff }} barMenu={reviewBarMenu} goHome={goHome} />}    {diagnosticsOpen && diagnostics != null && <DiagnosticsModal diagnostics={diagnostics} aiReview={aiReview} focusReview={focusReview} focusAreaCount={focusAreas.length} refresh={loadDiagnostics} close={() => setDiagnosticsOpen(false)} />}
     {review != null && settingsOpen && <PiSettingsModal prKey={review.pr.key} diagnostics={diagnostics} setDiagnostics={setDiagnostics} openDiagnostics={openDiagnostics} close={() => setSettingsOpen(false)} />}
     {activityOpen && <ActivityModal close={() => setActivityOpen(false)} openPr={(url) => void openPr(url)} />}

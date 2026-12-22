@@ -22,8 +22,8 @@ export type PrApiDeps = {
   listExplains: (prKey: string) => Promise<GuideReviewRecord[]>;
   parsePullRequestRef: (input: string) => PullRequestRef;
   preparePrWorktree: (ref: PullRequestRef, cloneUrl: string, headSha: string, mode?: PrepareMode) => Promise<string>;
-  /** Whether Pi is open on the PR in a Herdr terminal, which this server cannot stop, so the checkout must stay as it is. */
-  piOpenInHerdr: (prKey: string) => Promise<boolean>;
+  /** Throws while Pi is open on the PR in a Herdr terminal, which only the person may close, so the checkout must stay as it is. */
+  requirePiClosedInHerdr: (prKey: string) => Promise<void>;
   /** Optional: begin fetching the PR head while GitHub is queried (must never reject). */
   prefetchPrHead?: (ref: PullRequestRef) => Promise<void>;
   prewarmPiSession: (prKey: string, purposes: string[]) => void;
@@ -75,11 +75,6 @@ export function createPrApi(deps: PrApiDeps): PrApi {
     return pending;
   }
 
-  /** Before anything that replaces or removes a checkout, and before stopping the Pi work this server does own. */
-  async function refuseWhileOpenInHerdr(key: string): Promise<void> {
-    if (await deps.piOpenInHerdr(key)) throw new Error("Pi is open in a Herdr terminal on this pull request's checkout. Close that terminal (its conversation is saved), then try again.");
-  }
-
   async function hydrateReviewResponse(data: PullRequestReviewData, pr: StoredPullRequest, extra: Partial<Pick<PullRequestReviewResponse, "worktreeDir">> = {}): Promise<PullRequestReviewResponse> {
     const [draftReview, focusScans, aiReviews, guideReviews, overviews, explains, storedFileReviews] = await Promise.all([deps.getDraftReview(pr.key), deps.listFocusScans(pr.key), deps.listAiReviews(pr.key), deps.listGuideReviews(pr.key), deps.listOverviews(pr.key), deps.listExplains(pr.key), deps.listFileReviews(pr.key)]);
     // Viewed flags live in local state and the PR fetch may be cached, so resolve them here; a fingerprint mismatch means the file changed and the viewed mark no longer applies.
@@ -95,7 +90,7 @@ export function createPrApi(deps: PrApiDeps): PrApi {
     const ref = deps.parsePullRequestRef(input);
     const key = prKey(ref);
     return transition(ref, async () => {
-      await refuseWhileOpenInHerdr(key);
+      await deps.requirePiClosedInHerdr(key);
       const worktreeDir = await deps.cleanupPrWorktree(ref);
       registeredHeads.delete(key);
       await deps.disposePiSession(key);
@@ -109,7 +104,7 @@ export function createPrApi(deps: PrApiDeps): PrApi {
     const ref = deps.parsePullRequestRef(input);
     const key = prKey(ref);
     return transition(ref, async () => {
-      await refuseWhileOpenInHerdr(key);
+      await deps.requirePiClosedInHerdr(key);
       registeredHeads.delete(key);
       await deps.disposePiSession(key);
       const worktreeDir = await deps.deletePrWorktree(ref);
@@ -131,7 +126,8 @@ export function createPrApi(deps: PrApiDeps): PrApi {
       const key = prKey(ref);
       const prepare = (prepareMode: PrepareMode) => deps.preparePrWorktree(ref, snapshot.raw.base.repo.clone_url, snapshot.pr.headSha, prepareMode);
       const disposeAndPrepare = async (prepareMode: PrepareMode): Promise<string> => {
-        await refuseWhileOpenInHerdr(key);
+        // Before stopping the Pi work this server does own.
+        await deps.requirePiClosedInHerdr(key);
         registeredHeads.delete(key);
         await deps.disposePiSession(key);
         return prepare(prepareMode);

@@ -244,7 +244,7 @@ const githubReader = createGithubReader({
 });
 const piApi = createPiApi({ askPi, piDiagnostics, setPiModel, piTranscript });
 const herdrTerminals = createHerdrTerminals({ launchSpec: piTerminalManager.herdrLaunch, sessionsDir: (key) => terminalSessionsDirFor(defaultTerminalSessionRoot(), key), logger });
-const piTerminalApi = createPiTerminalApi({ deleteSession: piTerminalManager.deleteSession, openInHerdr: herdrTerminals.open });
+const piTerminalApi = createPiTerminalApi({ deleteSession: piTerminalManager.deleteSession, openInHerdr: herdrTerminals.open, closeInHerdr: herdrTerminals.close });
 const piTerminalDraftApi = createPiTerminalDraftApi({ appendDraftReviewComment, getDraftReview, updateDraftReviewComment, deleteDraftReviewComment, contextForPr: piSessionReviewContext, notifyDraftReview: piTerminalManager.broadcastDraftReview });
 const prApi = createPrApi(defaultPrApiDeps({
   cleanupPrWorktree,
@@ -276,7 +276,7 @@ const prApi = createPrApi(defaultPrApiDeps({
   preparePrWorktree,
   prefetchPrHead,
   prewarmPiSession: process.env.PI_REVIEW_DISABLE_AUTO_REVIEWS === "1" ? () => undefined : prewarmPiSession,
-  piOpenInHerdr: herdrTerminals.inUse,
+  requirePiClosedInHerdr: herdrTerminals.requireClosed,
   registerPiSessionContext,
   removePullRequest,
   upsertPullRequest,

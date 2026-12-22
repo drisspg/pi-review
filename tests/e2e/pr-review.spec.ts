@@ -1,11 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, truncate, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, sep } from "node:path";
 import type { AnalysisKind, AnalysisResult, AnalysisRun } from "../../src/analysis-types";
 import { parseFocusAreas } from "../../src/focus";
 import { parseGuideChapters } from "../../src/guide";
+import { herdrArgv } from "../../src/herdr-terminals";
 
 test.describe.configure({ mode: "serial" });
 
@@ -3571,6 +3574,64 @@ test.describe("beside a Pi that runs elsewhere", () => {
     await expect(card(second, "mine and more to say")).toBeVisible();
     await expect(editor).toHaveValue("mine and more to say");
     await expect.poll(() => savedDrafts(first, pr)).toEqual(["mine and more to say"]);
+  });
+
+  test("Pi open in Herdr keeps the checkout as it is until one click closes it and opens the PR", async ({ context }, testInfo) => {
+    test.setTimeout(120_000);
+    const embedded = await context.newPage();
+    const pr = await openEmbedded(embedded, prUrls[2]);
+    await resetHerdr(embedded);
+    const openPi = async (): Promise<HerdrCommand> => {
+      const answered = embedded.waitForResponse((response) => response.url().endsWith("/api/pi/terminal/herdr"));
+      await embedded.locator(".review-bar").getByRole("button", { name: "Open Pi", exact: true }).click();
+      expect((await answered).ok()).toBe(true);
+      return (await herdrCommands(embedded)).at(-1)!;
+    };
+    const { args: { argv }, terminal } = await openPi();
+    const sessionDir = argv![argv!.indexOf("--session-dir") + 1];
+
+    // Something that is not Pi holds that session's lock the way Pi does.
+    const [command, ...args] = herdrArgv({ cwd: tmpdir(), sessionDir, command: "/bin/sh", args: ["-c", "echo up; exec sleep 600"], env: {}, unset: [] });
+    const running = spawn(command, args, { stdio: ["ignore", "pipe", "inherit"] });
+    try {
+      await once(running.stdout, "data");
+      const says = (status: string) => appendFile(herdrLog(embedded), `${JSON.stringify({ terminal, pid: running.pid, status })}\n`);
+      await says("idle");
+      const refreshed = await embedded.request.post("/api/pr/refresh", { data: { input: prUrls[2] } });
+      expect([refreshed.status(), (await refreshed.json()).code]).toEqual([409, "PI_OPEN_IN_HERDR"]);
+
+      // An older revision stands for a checkout that new commits have overtaken.
+      const { worktreeDir } = await (await embedded.request.post("/api/pr/open", { data: { input: prUrls[2] } })).json() as { worktreeDir: string };
+      const git = (...gitArgs: string[]) => execFileSync("git", ["-C", worktreeDir, ...gitArgs], { encoding: "utf8" }).trim();
+      git("checkout", "--quiet", "--detach", "HEAD~1");
+
+      const page = await context.newPage();
+      await page.goto(`/#/review?pr=${encodeURIComponent(prUrls[2])}`);
+      const alert = page.getByRole("alert");
+      await expect(alert).toContainText("Pi is open in a Herdr terminal", { timeout: 60_000 });
+      await expect(alert).not.toContainText("working right now");
+      // Pi starts working after the page was told that it is idle: the first click only says so.
+      await says("working");
+      await alert.getByRole("button", { name: "Close Pi and open" }).click();
+      await expect(alert).toContainText("Pi is working right now");
+      await page.screenshot({ path: testInfo.outputPath("refusal.png") });
+      expect(running.exitCode ?? running.signalCode).toBeNull();
+      expect(git("rev-parse", "HEAD")).not.toBe(pr.headSha);
+
+      await alert.getByRole("button", { name: "Close Pi and open" }).click();
+      await expect(page.locator(".review-layout")).toBeVisible({ timeout: 60_000 });
+      expect(running.signalCode).toBe("SIGHUP");
+      expect(git("rev-parse", "HEAD")).toBe(pr.headSha);
+      expect((await herdrCommands(embedded)).filter(({ command }) => command === "kill").map(({ terminal }) => terminal)).toEqual([terminal]);
+
+      // The next Open Pi continues the same conversation.
+      await resetHerdr(embedded);
+      const again = (await openPi()).args.argv!;
+      expect(again[again.indexOf("--session-dir") + 1]).toBe(sessionDir);
+      expect(again).toContain("--continue");
+    } finally {
+      running.kill("SIGKILL");
+    }
   });
 
   test("a failed launch says why beside the review", async ({ context }) => {

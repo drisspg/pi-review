@@ -21,11 +21,12 @@ async function fixture(t: TestContext, answers: Record<string, (args: Record<str
   const labels = new Map<string, string>();
   const commands: Array<[string, Record<string, unknown>]> = [];
   const argvs = new Map<string, unknown>();
-  const state = { locked: false, probes: 0, duringProbe: async () => {} };
+  const state = { locked: false, status: "idle", probes: 0, duringProbe: async () => {} };
   const fakeRun: RunCommand = async (command, args) => {
     await new Promise((resolve) => setImmediate(resolve));
     if (command === "hc" && args[0] === "label") { const [label, value] = args[2].split("="); assert.equal(label, "pi-review.session"); labels.set(args[1], value); return "{}"; }
-    if (command === "hc" && args[0] === "get") return JSON.stringify({ address: args[1], argv: argvs.get(args[1]) });
+    if (command === "hc" && args[0] === "get") return JSON.stringify({ address: args[1], argv: argvs.get(args[1]), status: { state: state.status } });
+    if (command === "hc" && args[0] === "kill") { commands.push(["kill", { terminal: args[1] }]); labels.delete(args[1]); state.locked = false; return "{}"; }
     if (command === "hc") return JSON.stringify({ terminals: [...labels].filter(([, value]) => args.at(-1) === `pi-review.session=${value}`).map(([address]) => ({ address, state: "live" })) });
     if (command === "/bin/sh") { state.probes++; await state.duringProbe(); if (state.locked) throw Object.assign(new Error("held"), { code: 75 }); return ""; }
     const [name, input] = args[0] === "status" ? ["status", {}] : [args[1], JSON.parse(args[2])];
@@ -165,6 +166,30 @@ test("a server with a state file of its own reaches only a Herdr it was given", 
   assert.deepEqual(await reached({ PI_REVIEW_STATE_PATH: "/tmp/state.json", HC_SESSION: "test" }), []);
   assert.deepEqual(await reached({ PI_REVIEW_STATE_PATH: "/tmp/state.json", HC_SESSION: "test", HERDR_APP_HOME: "/tmp/home" }), ["hc"]);
   assert.deepEqual(await reached({ PI_REVIEW_STATE_PATH: "/tmp/state.json", PI_REVIEW_HERDR_BIN: "/stand-ins" }), ["/stand-ins/hc"]);
+});
+
+test("closing ends only the terminal that runs the PR's Pi, and a working Pi only once that was said", async (t) => {
+  const { argvs, commands, create, state } = await fixture(t);
+  const terminals = create();
+  const key = pr(1).prKey;
+  await terminals.requireClosed(key);
+  await terminals.close(key, false);
+  await terminals.open(pr(1), "p1");
+  await terminals.open(pr(2), "p2");
+  commands.length = 0;
+  state.locked = true;
+  await assert.rejects(terminals.requireClosed(key), { code: "PI_OPEN_IN_HERDR" });
+  state.status = "working";
+  await assert.rejects(terminals.requireClosed(key), { code: "PI_WORKING_IN_HERDR", message: /working right now/ });
+  await assert.rejects(terminals.close(key, false), { code: "PI_WORKING_IN_HERDR" }, "it started working after the page was told it was idle");
+  const pi = argvs.get("t1");
+  argvs.set("t1", ["/bin/zsh", "-l"]);
+  await assert.rejects(terminals.close(key, true), /does not list the terminal/);
+  assert.deepEqual(commands, []);
+  argvs.set("t1", pi);
+  await terminals.close(key, true);
+  assert.deepEqual(commands, [["kill", { terminal: "t1" }]]);
+  await terminals.requireClosed(key);
 });
 
 test("the kernel lets one Pi run per session, until it exits, even when it is killed", async (t) => {

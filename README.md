@@ -16,7 +16,8 @@ Everything runs on your machine through your own `gh` login and Pi launcher.
   `http://127.0.0.1:43133/?embed=herdr#/review?pr=<PR URL>` in a web pane and **Open Pi** starts the PR's Pi in a
   native terminal beside it (or goes to it). Add `&pane=<pane id>` before the `#` to name the pane to open beside;
   otherwise it is the focused one. This Pi has its own conversation, separate from the browser's. Close its terminal
-  before refreshing the PR or deleting its checkout.
+  before refreshing the PR or deleting its checkout. When the PR has new commits, opening it offers **Close Pi and
+  open**; the next **Open Pi** continues the conversation.
 - Stacked PRs (sp/stack-pr and ghstack) show as a strip in the header: position, what landed,
   what you reviewed, one click to the PR below/above.
 

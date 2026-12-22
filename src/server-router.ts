@@ -25,6 +25,7 @@ import type { ReviewPromptApi } from "./review-prompt-api.js";
 import type { ReviewSubmitRouteApi } from "./review-submit-route-api.js";
 import type { SavedAnalysisApi } from "./saved-analysis-api.js";
 import type { ShellApi } from "./shell-api.js";
+import { PiOpenInHerdrError } from "./herdr-terminals.js";
 import { CheckoutResetRequiredError } from "./worktrees.js";
 
 export type ServerLogger = {
@@ -118,6 +119,7 @@ export function createServerRoute(deps: ServerRouteDeps): ServerRoute {
     "/api/pi/prompt": (payload) => deps.reviewPromptApi.build(payload),
     "/api/pi/terminal/delete": (payload) => deps.piTerminalApi.remove(payload),
     "/api/pi/terminal/herdr": (payload) => deps.piTerminalApi.openInHerdr(payload),
+    "/api/pi/terminal/herdr/close": (payload) => deps.piTerminalApi.closeInHerdr(payload),
     "/api/pr/checks": (payload) => deps.prApi.checks(payload),
     "/api/pr/interdiff": (payload) => deps.prApi.interdiff(payload),
     "/api/pytorch/modules": (payload) => deps.pytorchWorkflowApi.setModules(payload),
@@ -369,9 +371,10 @@ export function createRequestListener(route: ServerRoute, logger: ServerLogger, 
     });
     route(req, res).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      const status = error instanceof CheckoutResetRequiredError ? 409 : error instanceof MalformedJsonError ? 400 : 500;
+      const recoverable = error instanceof CheckoutResetRequiredError || error instanceof PiOpenInHerdrError;
+      const status = recoverable ? 409 : error instanceof MalformedJsonError ? 400 : 500;
       logger.error("http", "request failed", { method, url, error: message });
-      sendJson(res, status, { error: message, ...(error instanceof CheckoutResetRequiredError ? { code: error.code } : {}) });
+      sendJson(res, status, { error: message, ...(recoverable ? { code: error.code } : {}) });
     });
   };
 }
