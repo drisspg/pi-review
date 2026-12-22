@@ -20,7 +20,8 @@ export type DiffAnnotationIndex = {
   commentThreadsByTarget: Map<string, PullReviewComment[][]>;
   draftsByTarget: Map<string, DraftComment[]>;
   focusAreasByTarget: Map<string, FocusArea[]>;
-  threadsByTarget: Map<string, Thread>;
+  /** Every line thread ending on the row, oldest first: a range and its last line are separate threads. */
+  threadsByTarget: Map<string, Thread[]>;
   openThreadRangeTargets: Set<string>;
 };
 
@@ -100,11 +101,11 @@ export function buildDiffAnnotationIndex(comments: PullReviewComment[], drafts: 
     focusAreasByTarget.set(key, [...(focusAreasByTarget.get(key) ?? []), area]);
   }
 
-  const threadsByTarget = new Map<string, Thread>();
+  const threadsByTarget = new Map<string, Thread[]>();
   const openThreadRangeTargets = new Set<string>();
   for (const thread of Object.values(threads)) {
     const key = diffAnnotationTargetKey(thread.target);
-    if (!threadsByTarget.has(key)) threadsByTarget.set(key, thread);
+    threadsByTarget.set(key, [...(threadsByTarget.get(key) ?? []), thread]);
     if (thread.collapsed || thread.target.startLine == null || thread.target.line == null) continue;
     for (let line = thread.target.startLine; line <= thread.target.line; line += 1) openThreadRangeTargets.add(diffAnnotationTargetKey({ ...thread.target, line }));
   }

@@ -22,7 +22,7 @@ test("diff annotation index groups comments and indexes row annotations", () => 
   assert.deepEqual(index.commentThreadsByTarget.get(lineKey(10))?.map((group) => group.map((comment) => comment.id)), [[1, 2]]);
   assert.deepEqual(index.draftsByTarget.get(lineKey(10))?.map((draft) => draft.id), ["draft"]);
   assert.deepEqual(index.focusAreasByTarget.get(lineKey(10))?.map((area) => area.id), ["focus"]);
-  assert.equal(index.threadsByTarget.get(lineKey(11)), thread);
+  assert.deepEqual(index.threadsByTarget.get(lineKey(11)), [thread]);
   assert.deepEqual([9, 10, 11, 12].map((line) => index.openThreadRangeTargets.has(lineKey(line))), [true, true, true, false]);
 });
 
@@ -41,7 +41,7 @@ test("diff annotation index excludes collapsed thread ranges", () => {
 
   const index = buildDiffAnnotationIndex([], [], { thread }, []);
 
-  assert.equal(index.threadsByTarget.get(lineKey(11)), thread);
+  assert.deepEqual(index.threadsByTarget.get(lineKey(11)), [thread]);
   assert.equal(index.openThreadRangeTargets.size, 0);
 });
 

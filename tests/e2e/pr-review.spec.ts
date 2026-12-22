@@ -2222,6 +2222,39 @@ test("deletes a minimized line terminal", async ({ page }) => {
   expect(deletePayloads[0]?.session).toMatch(/^inline-/);
 });
 
+test("opening and deleting a line's Pi terminal keeps its unfinished comment", async ({ page }) => {
+  await mockNativeTerminal(page);
+  await page.route("**/api/pi/terminal/delete", (route) => route.fulfill({ json: { ok: true } }));
+  const rows = await openFileWithAddedRows(page, 1);
+  await rows.first().click();
+  const thread = page.locator(".local-thread");
+  const editor = thread.getByRole("textbox", { name: "Review comment" });
+  await editor.fill("Half-written thought");
+  await thread.getByRole("button", { name: "Open Pi terminal" }).click();
+  await expect(thread.locator(".pi-native-terminal")).toBeVisible();
+  await expect(editor).toHaveValue("Half-written thought");
+  // Deleting the terminal while the comment is hidden brings it back instead of discarding it.
+  await thread.getByRole("button", { name: "Hide comment" }).click();
+  await thread.getByRole("button", { name: "Delete terminal" }).click();
+  await expect(thread.locator(".pi-native-terminal")).toHaveCount(0);
+  await expect(editor).toHaveValue("Half-written thought");
+});
+
+test("Pi on a range's last line opens beside the range's unfinished comment", async ({ page }) => {
+  await mockNativeTerminal(page);
+  const rows = await openFileWithAddedRows(page, 2);
+  await rows.first().click();
+  await rows.nth(1).click({ modifiers: ["Shift"], position: { x: 5, y: 5 } });
+  const editor = page.getByRole("textbox", { name: "Review comment" });
+  await editor.fill("Half-written range comment");
+  await rows.nth(1).hover();
+  await rows.nth(1).getByRole("button", { name: /^Ask Pi about / }).click();
+  await expect(page.locator(".local-thread.terminal-open .pi-native-terminal")).toBeVisible();
+  await page.getByRole("button", { name: /^Comment · .*:\d+-\d+$/ }).click();
+  await expect(editor).toHaveValue("Half-written range comment");
+  await expect(page.locator(".local-thread.terminal-open .pi-native-terminal")).toBeVisible();
+});
+
 test("describes shared dialogs for assistive technology", async ({ page }) => {
   await openTools(page);
   await page.getByRole("menuitem", { name: "Session settings" }).click();

@@ -2428,7 +2428,7 @@ function DraftView({ draft, index, invalid = false, drafts, setDrafts, onJump }:
 function DiffRowView({ row, target, guideStep, fileFocusAreas, languagePath, setThreads, drafts, setDrafts, dragSelection, beginDrag, updateDrag, finishDrag, handleRowClick, openPiThread, prUrl, refreshGithubActivity, collapseSignal, commentsCollapsed, diffViewMode, activeFocusAreaId, collapsedFocusAreaIds, setCollapsedFocusAreaIds }: { row: DiffRow; target: Target | null; languagePath?: string } & RowPlumbingProps) {
   const annotations = useContext(DiffAnnotationsContext);
   const annotationKey = target == null ? null : diffAnnotationTargetKey(target);
-  const thread = annotationKey == null ? null : annotations.threadsByTarget.get(annotationKey) ?? null;
+  const lineThreads = annotationKey == null ? [] : annotations.threadsByTarget.get(annotationKey) ?? [];
   const inlineCommentThreads = annotationKey == null ? [] : annotations.commentThreadsByTarget.get(annotationKey) ?? [];
   const inlineDrafts = annotationKey == null ? [] : annotations.draftsByTarget.get(annotationKey) ?? [];
   const selecting = isTargetInSelection(target, dragSelection);
@@ -2439,8 +2439,8 @@ function DiffRowView({ row, target, guideStep, fileFocusAreas, languagePath, set
   const highlightingAreas = headLine == null ? [] : fileFocusAreas.filter((area) => !collapsedFocusAreaIds[area.id] && area.startLine <= headLine && headLine <= area.endLine);
   const focusHighlight = highlightingAreas.length === 0 ? "" : highlightingAreas.some((area) => area.id === activeFocusAreaId) ? "focus-highlight focus-highlight-active" : "focus-highlight";
   const language = rowHasKind(row, "hunk") || rowHasKind(row, "meta") ? "" : languageForPath(languagePath ?? target?.path);
-  const hasThreadPill = thread != null || inlineCommentThreads.length + inlineDrafts.length + rowFocusAreas.length > 0;
-  const threadPill = hasThreadPill ? <span className="pill">{(thread == null ? 0 : 1) + inlineCommentThreads.length + inlineDrafts.length + rowFocusAreas.length}</span> : null;
+  const threadCount = lineThreads.length + inlineCommentThreads.length + inlineDrafts.length + rowFocusAreas.length;
+  const threadPill = threadCount > 0 ? <span className="pill">{threadCount}</span> : null;
   const codeText = diffCodeText(row);
   const showMarker = !(rowHasKind(row, "hunk") || rowHasKind(row, "meta"));
   const lineKind = rowHasKind(row, "added") ? "added" : rowHasKind(row, "removed") ? "removed" : "context";
@@ -2455,7 +2455,7 @@ function DiffRowView({ row, target, guideStep, fileFocusAreas, languagePath, set
   </span>;
   const unifiedCells = <><span className="num old-num">{row.oldLine ?? ""}</span><span className="num new-num">{row.newLine ?? ""}</span>{codeCell()}{threadPill}{hoverActions}</>;
   const splitCells = <><span className="num old-num">{row.oldLine ?? ""}</span><div className="split-code old-code">{row.newLine == null || rowHasKind(row, "context") || rowHasKind(row, "hunk") || rowHasKind(row, "meta") ? codeCell("code-cell split-code-cell") : null}</div><span className="num new-num">{row.newLine ?? ""}</span><div className="split-code new-code">{row.oldLine == null || rowHasKind(row, "context") || rowHasKind(row, "hunk") || rowHasKind(row, "meta") ? codeCell("code-cell split-code-cell") : null}</div>{threadPill}{hoverActions}</>;
-  return <><div className={`diff-row ${diffViewMode} ${row.kind} ${inGuideStep ? "guide-step-highlight" : ""} ${focusHighlight} ${thread != null && !thread.collapsed ? "selected" : ""} ${selecting ? "range-selecting" : ""} ${inThreadRange ? "in-thread-range" : ""}`} data-path={target?.path} data-line={target?.line ?? undefined} data-side={target?.side} data-hunk={target?.hunk} role={target != null ? "button" : undefined} tabIndex={target != null ? 0 : undefined} aria-label={location == null ? undefined : `Review ${location}: ${codeText}`} onKeyDown={(event) => { if (target != null && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); handleRowClick(target, event.shiftKey); } }} onMouseDown={(event) => { if (target != null && event.button === 0) { if (isDiffCodeTarget(event.target)) return; event.preventDefault(); beginDrag(target); } }} onMouseEnter={() => { if (target != null && dragSelection != null) updateDrag(target); }} onMouseUp={() => { if (target != null) finishDrag(target); }} onClick={(event) => { if (target != null && !hasSelectedDiffCode(event)) handleRowClick(target, event.shiftKey); }}>{diffViewMode === "split" ? splitCells : unifiedCells}</div>{inlineCommentThreads.map((commentThread) => <ExistingReviewThread key={commentThread[0].id} comments={commentThread} prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} askPi={askThreadPi} />)}{rowFocusAreas.map((area) => <FocusAreaInline key={area.id} prUrl={prUrl} area={area} active={area.id === activeFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} />)}{inlineDrafts.map((draft) => <div className="inline-thread draft" id={`draft-${draft.id}`} key={draft.id}><DraftView draft={draft} drafts={drafts} setDrafts={setDrafts} /></div>)}{thread != null && <ThreadBox thread={thread} prUrl={prUrl} setThread={(updatedThread) => setThreads((current) => { const next = { ...current }; delete next[thread.key]; next[updatedThread.key] = updatedThread; return next; })} removeThread={() => setThreads((current) => { const next = { ...current }; delete next[thread.key]; return next; })} addDraft={(body) => setDrafts([...drafts, { id: newId(), path: thread.target.path, line: thread.target.line, startLine: thread.target.startLine, side: thread.target.side, body }])} />}</>;
+  return <><div className={`diff-row ${diffViewMode} ${row.kind} ${inGuideStep ? "guide-step-highlight" : ""} ${focusHighlight} ${lineThreads.some((thread) => !thread.collapsed) ? "selected" : ""} ${selecting ? "range-selecting" : ""} ${inThreadRange ? "in-thread-range" : ""}`} data-path={target?.path} data-line={target?.line ?? undefined} data-side={target?.side} data-hunk={target?.hunk} role={target != null ? "button" : undefined} tabIndex={target != null ? 0 : undefined} aria-label={location == null ? undefined : `Review ${location}: ${codeText}`} onKeyDown={(event) => { if (target != null && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); handleRowClick(target, event.shiftKey); } }} onMouseDown={(event) => { if (target != null && event.button === 0) { if (isDiffCodeTarget(event.target)) return; event.preventDefault(); beginDrag(target); } }} onMouseEnter={() => { if (target != null && dragSelection != null) updateDrag(target); }} onMouseUp={() => { if (target != null) finishDrag(target); }} onClick={(event) => { if (target != null && !hasSelectedDiffCode(event)) handleRowClick(target, event.shiftKey); }}>{diffViewMode === "split" ? splitCells : unifiedCells}</div>{inlineCommentThreads.map((commentThread) => <ExistingReviewThread key={commentThread[0].id} comments={commentThread} prUrl={prUrl} refreshGithubActivity={refreshGithubActivity} collapseSignal={collapseSignal} collapseComments={commentsCollapsed} askPi={askThreadPi} />)}{rowFocusAreas.map((area) => <FocusAreaInline key={area.id} prUrl={prUrl} area={area} active={area.id === activeFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} />)}{inlineDrafts.map((draft) => <div className="inline-thread draft" id={`draft-${draft.id}`} key={draft.id}><DraftView draft={draft} drafts={drafts} setDrafts={setDrafts} /></div>)}{lineThreads.map((thread) => <ThreadBox key={thread.key} thread={thread} prUrl={prUrl} setThread={(updatedThread) => setThreads((current) => ({ ...current, [thread.key]: updatedThread }))} removeThread={() => setThreads((current) => { const next = { ...current }; delete next[thread.key]; return next; })} addDraft={(body) => setDrafts([...drafts, { id: newId(), path: thread.target.path, line: thread.target.line, startLine: thread.target.startLine, side: thread.target.side, body }])} />)}</>;
 }
 
 /** Inline findings use persisted resolution state and disable writes while saving. */
@@ -2526,8 +2526,15 @@ function ThreadBox({ thread, prUrl, setThread, removeThread, addDraft }: { threa
     setDeleteError(null);
     try {
       await api("/api/pi/terminal/delete", { method: "POST", body: JSON.stringify({ prKey: review.prKey, session: terminalSessionId("inline", thread.key) }) });
-      setDraft(undefined);
-      removeThread();
+      // Only the terminal was asked to go: unfinished text stays, as an ordinary line comment.
+      if (draft.trim().length > 0) {
+        setDeleting(false);
+        setComposing(true);
+        setThread({ ...thread, terminalOpen: false });
+      } else {
+        setDraft(undefined);
+        removeThread();
+      }
     } catch (err) {
       setDeleteError(errorMessage(err));
       setDeleting(false);
@@ -2558,7 +2565,7 @@ ${thread.target.hunk.slice(0, 4_000)}`;
     <div className="thread-head">
       <div className="thread-title"><strong>{terminalOpen ? "Line review" : "Add review comment"}</strong><span>{location}</span></div>
       <div className="actions">
-        {terminalOpen ? <Button variant="muted" className="small-muted-button" onClick={() => setComposing((current) => !current)} aria-expanded={composing}>{composing ? "Hide comment" : "Add comment"}</Button> : <Button variant="muted" className="small-muted-button" onClick={() => { setThread({ ...thread, terminalOpen: true }); setComposing(false); }}>Open Pi terminal</Button>}
+        {terminalOpen ? <Button variant="muted" className="small-muted-button" onClick={() => setComposing((current) => !current)} aria-expanded={composing}>{composing ? "Hide comment" : "Add comment"}</Button> : <Button variant="muted" className="small-muted-button" onClick={() => { setThread({ ...thread, terminalOpen: true }); setComposing(draft.trim().length > 0); }}>Open Pi terminal</Button>}
         {terminalOpen && <MaximizeButton maximized={expanded} label="Expand line review" toggle={toggleExpanded} />}
         <Button variant="icon" aria-label="Collapse thread" onClick={() => setThread({ ...thread, collapsed: true })}><ChevronDownIcon size={16} /></Button>
         <Button variant="icon" className="close-thread-button" aria-label={terminalOpen ? "Delete terminal" : "Discard comment"} onClick={() => void deleteThread()} disabled={deleting}><XIcon size={16} /></Button>
