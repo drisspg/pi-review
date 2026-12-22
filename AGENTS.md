@@ -106,6 +106,15 @@ src/                    Node server (TypeScript, ESM, run via tsx)
                         Pi is launched with PI_IMAGE_PROTOCOL=iterm2 (the views draw inline images with
                         xterm's image addon); each image is one OSC string of base64, which the replay
                         trim drops whole, since a split one replays as text
+  herdr-terminals.ts    The PR's main Pi in a terminal of the Herdr app, for a page opened with
+                        `?embed=herdr[&pane=<pane id>]` (only a click launches it; inline Pi stays in the page).
+                        Its sessions are named `herdr-*` and no browser terminal may open them, so a page here
+                        and one in a browser never share a session file. Pi itself holds a kernel lock on
+                        `<session dir>/herdr.lock` until it exits: that lock, not a record of ours, decides
+                        whether Pi is running, and while it is held nothing may advance, reset or delete the
+                        checkout. The `pi-review.session` label only finds the terminal to focus; check its
+                        argv too, since Herdr restarts a crashed terminal as a shell with the same labels.
+                        Drafts reach the page over `/api/draft-review/watch`
   types.ts              Shared backend types
 web/src/                React frontend (Vite)
   main.tsx              Almost all screens/components: App, AppToolbar, StartPage/PrCard,
@@ -137,7 +146,10 @@ web/src/                React frontend (Vite)
   lib/                  diff parsing, comment helpers, guide steps, overview-page (frame/tab
                         documents for the overview), focus areas, highlight, dom
 tests/unit/             node:test suites for backend api modules (run via tsx)
-tests/e2e/              Playwright suite (pr-review.spec.ts, ~55 tests)
+tests/e2e/              Playwright suite (pr-review.spec.ts, ~55 tests). herdr-stub/ stands in for `herdr-app`
+                        and `hc` on the test server's PATH, so no test opens a pane in a real window. For a
+                        real launch, set HERDR_APP_HOME=/tmp/... and HC_SESSION=test-... for both the
+                        window and the Pi Review server
 scripts/                start.mjs + smoke scripts (gpu-workspace, chat latency)
 docs/screenshots/       README images
 vscode-extension/       Generated artifacts only (dist/), no source here

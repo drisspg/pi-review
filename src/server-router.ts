@@ -117,6 +117,7 @@ export function createServerRoute(deps: ServerRouteDeps): ServerRoute {
     "/api/pi/model": (payload) => deps.piApi.setModel(payload),
     "/api/pi/prompt": (payload) => deps.reviewPromptApi.build(payload),
     "/api/pi/terminal/delete": (payload) => deps.piTerminalApi.remove(payload),
+    "/api/pi/terminal/herdr": (payload) => deps.piTerminalApi.openInHerdr(payload),
     "/api/pr/checks": (payload) => deps.prApi.checks(payload),
     "/api/pr/interdiff": (payload) => deps.prApi.interdiff(payload),
     "/api/pytorch/modules": (payload) => deps.pytorchWorkflowApi.setModules(payload),

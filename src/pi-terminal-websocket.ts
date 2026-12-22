@@ -38,14 +38,16 @@ const HEARTBEAT_INTERVAL_MS = 30_000;
 
 type HeartbeatWebSocket = WebSocket & { isAlive?: boolean };
 
-/** Wire the Pi terminal WebSocket endpoint onto the existing HTTP server. */
+/** Wire the Pi terminal and draft-watch WebSocket endpoints onto the existing HTTP server. */
 export function attachPiTerminalWebSocketServer(server: HttpServer, manager: PiTerminalManager, logger: PiTerminalWebSocketLogger): () => void {
   const webSocketServer = new WebSocketServer({ noServer: true });
   const onUpgrade = (request: IncomingMessage, socket: Duplex, head: Buffer) => {
     // An unhandled 'error' on a raw upgrade socket (e.g. ECONNRESET mid-handshake) would crash the process.
     socket.on("error", () => socket.destroy());
+    const url = new URL(request.url ?? "", `http://${request.headers.host}`);
+    const watchedPr = url.pathname === "/api/draft-review/watch" ? url.searchParams.get("prKey") : null;
     const terminalRequest = parsePiTerminalRequest(request.url ?? "", request.headers.host);
-    if (terminalRequest == null) {
+    if (terminalRequest == null && !watchedPr) {
       rejectUpgrade(socket, 400, "Bad Request");
       return;
     }
@@ -58,7 +60,8 @@ export function attachPiTerminalWebSocketServer(server: HttpServer, manager: PiT
       webSocket.on("pong", () => {
         webSocket.isAlive = true;
       });
-      void manager.attach(peerForWebSocket(webSocket), terminalRequest);
+      if (terminalRequest != null) void manager.attach(peerForWebSocket(webSocket), terminalRequest);
+      else if (watchedPr) void manager.watchDrafts(peerForWebSocket(webSocket), watchedPr);
     });
   };
   server.on("upgrade", onUpgrade);

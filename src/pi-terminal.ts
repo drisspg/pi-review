@@ -163,6 +163,7 @@ export type PiTerminalManagerDeps = {
   /** A non-PR terminal for this key, if it names one; otherwise the key is a PR (`cwdForPr`). */
   profileFor?: (prKey: string) => PiTerminalProfile | undefined;
   headShaForPr?: (prKey: string) => string | null;
+  getDraftReview?: (prKey: string) => Promise<DraftReview | null>;
   /**
    * A saved Pi session file a new (empty) terminal session starts as a fork of, e.g. a review pass;
    * the source is never written. Throwing refuses the session.
@@ -193,6 +194,17 @@ function safe(value: string): string {
 export function terminalSessionsDirFor(sessionRoot: string, prKey: string): string {
   return resolve(sessionRoot, safe(prKey));
 }
+
+/**
+ * Terminal sessions that run in Herdr are stored apart from the browser's, under this prefix, and the
+ * browser terminal refuses it: a pty here and a Herdr terminal can never resume the same session file.
+ */
+export const HERDR_SESSION_PREFIX = "herdr-";
+const isHerdrSession = (session: string): boolean => safe(session).startsWith(HERDR_SESSION_PREFIX);
+
+/** A terminal session's Pi command line; `env` and `unset` are its changes to the environment it starts in. */
+type PiTerminalLaunch = { cwd: string; sessionDir: string; args: string[]; env: Record<string, string>; unset: string[] };
+export type HerdrPiLaunch = PiTerminalLaunch & { command: string };
 
 export const defaultTerminalSessionRoot = (): string => resolve(reviewSessionRoot(), "terminal-sessions");
 
@@ -259,6 +271,8 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
   // Keep failed cleanup independent of session/disposal promise eviction. A retry must never
   // forget an unverified process group merely because the PTY leader already exited.
   const terminationFailures = new Map<string, { session: TerminalSession; error: Error; signal?: string; reported?: boolean }>();
+  /** Pages of a PR whose Pi runs in Herdr: they show no terminal here but still need the drafts Pi writes. */
+  const draftWatchers = new Map<PiTerminalPeer, string>();
   const sessionRoot = deps.sessionRoot ?? defaultTerminalSessionRoot();
   const idleTimeoutMs = deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const maxSessions = deps.maxSessions ?? DEFAULT_MAX_SESSIONS;
@@ -343,31 +357,22 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
     return deps.profileFor?.(prKey)?.cwd ?? deps.cwdForPr(prKey);
   }
 
-  async function createSession(request: PiTerminalRequest, generation: number): Promise<TerminalSession> {
+  async function launchFor(request: PiTerminalRequest, storedAs = request.session): Promise<PiTerminalLaunch> {
     const profile = deps.profileFor?.(request.prKey);
     const cwd = cwdFor(request.prKey);
     if (cwd == null) throw new Error("Open this pull request before starting its terminal.");
-    const key = `${request.prKey}\0${request.session}`;
-    const sessionDir = resolve(terminalSessionsDirFor(sessionRoot, request.prKey), safe(request.session));
+    const sessionDir = resolve(terminalSessionsDirFor(sessionRoot, request.prKey), safe(storedAs));
     await mkdir(sessionDir, { recursive: true });
     if (profile) await mkdir(cwd, { recursive: true });
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
+    const env: Record<string, string> = {
       ...(profile ? {} : reviewWorkspaceEnvironment({ prKey: request.prKey, root: cwd, headSha: request.headSha, scope: request.session, target: request.target })),
-      TERM: "xterm-256color",
-      COLORTERM: "truecolor",
-      // The view is xterm.js, whose image addon draws iTerm2 inline images; without this Pi picks a
-      // protocol from the server's own terminal (TERM_PROGRAM and friends) and sends images xterm drops.
-      PI_IMAGE_PROTOCOL: "iterm2",
       ...(deps.apiUrl == null ? {} : { PI_REVIEW_API_URL: deps.apiUrl }),
       PI_REVIEW_PR_KEY: request.prKey,
       ...(request.headSha == null ? {} : { PI_REVIEW_HEAD_SHA: request.headSha }),
       ...(request.target == null ? {} : { PI_REVIEW_TARGET: JSON.stringify(request.target) }),
     };
-    if (request.headSha == null) delete env.PI_REVIEW_HEAD_SHA;
-    if (request.target == null) delete env.PI_REVIEW_TARGET;
-    delete env.PI_SESSION_FILE;
-    delete env.PI_SESSION_ID;
+    // Another Pi's session, or a stale head or target, may be inherited from the starting environment.
+    const unset = ["PI_SESSION_FILE", "PI_SESSION_ID", "PI_REVIEW_HEAD_SHA", "PI_REVIEW_TARGET"].filter((name) => !(name in env));
     // Fork only into an empty terminal session; afterwards the terminal continues its own fork.
     const started = (await readdir(sessionDir)).some(name => name.endsWith(".jsonl"));
     const forkSource = started ? null : deps.forkSourceFor?.(request.prKey, request.session) ?? null;
@@ -384,6 +389,22 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
     if (extensionPath != null) args.push("--extension", extensionPath);
     if (profile?.args) args.push(...profile.args);
     args.push("--append-system-prompt", [profile ? profile.systemPrompt : ghstackWorkspaceInstructions(request.prKey), request.context].filter(Boolean).join("\n\n"));
+    return { cwd, sessionDir, args, env, unset };
+  }
+
+  async function createSession(request: PiTerminalRequest, generation: number): Promise<TerminalSession> {
+    const key = `${request.prKey}\0${request.session}`;
+    const { cwd, args, env: added, unset } = await launchFor(request);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...added,
+      TERM: "xterm-256color",
+      COLORTERM: "truecolor",
+      // The view is xterm.js, whose image addon draws iTerm2 inline images; without this Pi picks a
+      // protocol from the server's own terminal (TERM_PROGRAM and friends) and sends images xterm drops.
+      PI_IMAGE_PROTOCOL: "iterm2",
+    };
+    for (const name of unset) delete env[name];
     const launch = piLaunch(args, { ...env, ...(deps.piCommand == null ? {} : { PI_REVIEW_PI_COMMAND: deps.piCommand }) });
     const options = { cwd, cols: DEFAULT_COLS, rows: DEFAULT_ROWS, env: launch.env, name: "xterm-256color" };
     const spawn = deps.spawn ?? (await import("node-pty")).spawn;
@@ -446,15 +467,31 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
     return terminalSession;
   }
 
+  /** The request at the PR's registered head; refuses a page that still shows another revision. */
+  function atCurrentHead(request: PiTerminalRequest): PiTerminalRequest {
+    const headSha = deps.headShaForPr?.(request.prKey);
+    if (cwdFor(request.prKey) == null) throw new Error("Open this pull request before starting its terminal.");
+    if (headSha != null && request.headSha != null && headSha !== request.headSha) throw new Error("Pull request terminal revision is stale.");
+    return { ...request, headSha: headSha ?? request.headSha };
+  }
+
+  /** The same Pi, on its own session, for a terminal Herdr runs instead of this server. */
+  async function herdrLaunch(request: PiTerminalRequest): Promise<HerdrPiLaunch> {
+    if (disposals.has(request.prKey)) throw new Error("Pull request terminal is being disposed.");
+    const generation = generations.get(request.prKey) ?? 0;
+    const spec = await launchFor(atCurrentHead(request), `${HERDR_SESSION_PREFIX}${request.session}`);
+    if ((generations.get(request.prKey) ?? 0) !== generation) throw new Error("Pull request terminal invalidated.");
+    const { command, args } = piLaunch(spec.args, { ...process.env, ...(deps.piCommand == null ? {} : { PI_REVIEW_PI_COMMAND: deps.piCommand }) });
+    return { ...spec, command, args };
+  }
+
   async function getSession(request: PiTerminalRequest): Promise<TerminalSession> {
+    if (isHerdrSession(request.session)) throw new Error("This session belongs to a Herdr terminal.");
     if (disposals.has(request.prKey)) throw new Error("Pull request terminal is being disposed.");
     const key = `${request.prKey}\0${request.session}`;
     if (deletions.has(key)) throw new Error("Pull request terminal is being deleted.");
     const generation = generations.get(request.prKey) ?? 0;
-    const headSha = deps.headShaForPr?.(request.prKey);
-    if (cwdFor(request.prKey) == null) throw new Error("Open this pull request before starting its terminal.");
-    if (headSha != null && request.headSha != null && headSha !== request.headSha) throw new Error("Pull request terminal revision is stale.");
-    request = { ...request, headSha: headSha ?? request.headSha };
+    request = atCurrentHead(request);
     const failed = [...terminationFailures.values()].filter(({ session }) => session.key.startsWith(`${request.prKey}\0`));
     if (failed.length > 0) await stopSessions(failed.map(({ session }) => Promise.resolve(session)), "Previous terminal cleanup");
     if ((generations.get(request.prKey) ?? 0) !== generation || disposals.has(request.prKey) || deletions.has(key)) throw new Error("Pull request terminal invalidated.");
@@ -594,7 +631,23 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
     }));
   }
 
+  /** Send `peer` the PR's drafts, first as they are now so a reconnecting page catches up, then on every change. */
+  async function watchDrafts(peer: PiTerminalPeer, prKey: string): Promise<void> {
+    let closed = false;
+    peer.onClose(() => { closed = true; draftWatchers.delete(peer); });
+    try {
+      const draftReview = await deps.getDraftReview?.(prKey);
+      if (closed) return;
+      draftWatchers.set(peer, prKey);
+      if (draftReview != null) peer.send({ type: "draftReview", draftReview });
+    } catch (error) {
+      deps.logger?.error("pi-terminal", "draft watch failed", { prKey, error: error instanceof Error ? error.message : String(error) });
+      peer.close(1011, "Could not read drafts");
+    }
+  }
+
   async function broadcastDraftReview(prKey: string, draftReview: DraftReview): Promise<void> {
+    for (const [peer, watched] of draftWatchers) if (watched === prKey) peer.send({ type: "draftReview", draftReview });
     const matching = [...sessions.entries()].filter(([key]) => key.startsWith(`${prKey}\0`));
     const settled = await Promise.allSettled(matching.map(([, session]) => session));
     for (const result of settled) {
@@ -604,6 +657,7 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
   }
 
   function deleteSession(prKey: string, sessionName: string): Promise<void> {
+    if (isHerdrSession(sessionName)) return Promise.reject(new Error("This session belongs to a Herdr terminal; close it there."));
     const key = `${prKey}\0${sessionName}`;
     const existing = deletions.get(key);
     if (existing != null) return existing;
@@ -647,7 +701,7 @@ export function createPiTerminalManager(deps: PiTerminalManagerDeps) {
     return [...sessions.keys()].some((key) => key.startsWith(`${prKey}\0`));
   }
 
-  return { attach, broadcastDraftReview, deleteSession, dispose, disposePr, hasLiveSession };
+  return { attach, broadcastDraftReview, deleteSession, dispose, disposePr, hasLiveSession, herdrLaunch, watchDrafts };
 }
 
 export type PiTerminalManager = ReturnType<typeof createPiTerminalManager>;

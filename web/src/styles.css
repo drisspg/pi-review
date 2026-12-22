@@ -6288,6 +6288,15 @@ button.focus-area-collapsed {
   flex: 1;
 }
 
+.pi-terminal-session.in-herdr {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+
+.in-herdr .pi-terminal-session-head {
+  border-bottom: 0;
+}
+
 .pi-native-terminal,
 .pi-native-terminal-loading {
   flex: 1 1 auto;

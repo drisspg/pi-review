@@ -1,0 +1,25 @@
+#!/usr/bin/env node
+// Stands in for `herdr-app` and `hc` (a link to this file) on the e2e server's PATH, so no test can
+// open a pane in the developer's own Herdr window. Commands are recorded in PI_REVIEW_HERDR_STUB_LOG.
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { basename } from "node:path";
+
+const log = process.env.PI_REVIEW_HERDR_STUB_LOG;
+const entries = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
+const [verb, ...rest] = process.argv.slice(2);
+let reply = { ok: true };
+let entry;
+if (basename(process.argv[1]).startsWith("hc")) {
+  if (verb === "label") entry = { label: rest[1], terminal: rest[0] };
+  else if (verb === "get") reply = { address: rest[0], argv: entries().find(({ command, terminal }) => command && terminal === rest[0]).args.argv };
+  else reply = { terminals: entries().filter(({ label }) => label === rest.at(-1)).map(({ terminal }) => ({ address: terminal, state: "live" })) };
+} else if (verb === "status") reply = { tab: "tb1" };
+else {
+  entry = { command: rest[0], args: JSON.parse(rest[1]) };
+  if (rest[0] === "terminal.open" || rest[0] === "pane.split") {
+    entry.terminal = `t${process.pid}`;
+    reply = { pane: "p-new", terminal: entry.terminal };
+  }
+}
+if (entry) appendFileSync(log, `${JSON.stringify(entry)}\n`);
+console.log(JSON.stringify(reply));

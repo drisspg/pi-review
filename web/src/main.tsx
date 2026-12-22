@@ -37,6 +37,8 @@ import { nextUnreviewedStop, parseGuideChapters, type GuideChapter } from "./lib
 import { languageForPath } from "./lib/highlight";
 import { compactDuration, newId, prUrlFromKey, relativeTime, shortSha } from "./lib/pr";
 import { ReviewPipeline } from "./components/ReviewPipeline";
+import { OpenPiButton, useDraftWatch, useHerdrPi, type HerdrPi } from "./components/HerdrPi";
+import { herdrPageFromSearch, mergeDrafts } from "./lib/herdr";
 import { isLightTheme, themes } from "./lib/theme";
 import type { AiReview, AiReviewMessage, AiReviewRecord, BlameInfo, CommitChecks, DiffRow, DraftComment, DraftReview, DragSelection, FileReviewState, FlowDag, FocusArea, FocusAreaReviewState, FocusReview, FocusScanRecord, GitHubDraftComment, GitHubPendingReview, GpuWorkspace, GpuWorkspaceContract, GpuWorkspaceExecResult, GuideReviewRecord, InterdiffResponse, LogEntry, OpenResponse, PiAgentActivity, PullFile, PullIssueComment, PullRequestListItem, PullRequestReviewSummary, PullReviewComment, ReviewMemoryRecord, ReviewMemoryResponse, StoredPullRequest, Target, ThemeName, Thread } from "./types";
 import "@primer/primitives/dist/css/primitives.css";
@@ -63,6 +65,9 @@ type OpenPrOptions = {
 
 const PiTerminal = React.lazy(async () => ({ default: (await import("./components/PiTerminal")).PiTerminal }));
 const PiTerminalPrContext = createContext<{ prKey: string; headSha: string; onDraftReview: (draftReview: DraftReview) => void } | null>(null);
+
+/** Set when this page is a pane of the Herdr app: the PR's main Pi terminal then opens there, not in the page. */
+const herdrPage = herdrPageFromSearch(window.location.search);
 
 type ServerConfig = { autoReviews: boolean; localFileText?: boolean };
 let serverConfigPromise: Promise<ServerConfig> | null = null;
@@ -287,6 +292,7 @@ type DiffProps = {
   setViewed: (file: PullFile, viewed: boolean) => Promise<void>;
   drafts: DraftComment[];
   setDrafts: React.Dispatch<React.SetStateAction<DraftComment[]>>;
+  receiveDraftReview: (draftReview: DraftReview) => void;
   sideWidth: number;
   setSideWidth: (width: number) => void;
   dragSelection: DragSelection | null;
@@ -1154,15 +1160,24 @@ function App() {
     return await api<{ prompt: string; purpose: string }>("/api/pi/prompt", { method: "POST", body: JSON.stringify(payload) });
   }
 
+  /** Drafts Pi or another page wrote. In a browser they replace the page's; beside Herdr they join its unsaved edits. */
+  function receiveDraftReview(incoming: DraftReview): void {
+    if (herdrPage == null) return setDrafts(incoming.comments);
+    const saved = reviewCacheRef.current.get(incoming.prKey)?.draftReview?.comments ?? [];
+    updateCachedReview(incoming.prKey, (current) => ({ ...current, draftReview: incoming }));
+    if (activeReviewKeyRef.current === incoming.prKey) setDrafts((current) => mergeDrafts(saved, current, incoming.comments));
+  }
+
   /**
-   * Copying feedback is how a review usually ends (paste it into another agent, close this chat), so
-   * it also archives the local review once the clipboard write succeeds: snapshot in Review memory,
-   * head marked reviewed, drafts cleared. Returns whether it archived; nothing to archive just copies.
+   * Handing feedback to another agent is how a review usually ends (paste it, close this chat), so it
+   * also archives the local review once `deliver` succeeds: snapshot in Review memory, head marked
+   * reviewed, drafts cleared. Returns whether it archived; nothing to archive just delivers.
+   * `deliver` is the seam for other destinations than the clipboard, e.g. a Herdr thread.
    */
-  async function copyReviewFeedbackPrompt(body = reviewBody): Promise<boolean> {
+  async function handOffFeedback(deliver: (feedback: { prKey: string; prUrl: string; headSha: string; prompt: string }) => Promise<void>, body = reviewBody): Promise<boolean> {
     if (review == null) return false;
     const { prompt } = await buildPiPrompt(reviewFeedbackPromptPayload(review, drafts, body, aiReviewId, focusScanId, viewedFocusAreaIds));
-    await writeClipboard(prompt);
+    await deliver({ prKey: review.pr.key, prUrl: review.pr.url, headSha: review.pr.headSha, prompt });
     const hasFeedback = body.trim().length > 0 || drafts.some((draft) => draft.line != null && draft.body.trim().length > 0);
     if (!hasFeedback) return false;
     logUsage("review:copy-feedback-archive", { comments: drafts.length });
@@ -1173,6 +1188,8 @@ function App() {
     }
     return true;
   }
+
+  const copyReviewFeedbackPrompt = (body?: string): Promise<boolean> => handOffFeedback(({ prompt }) => writeClipboard(prompt), body);
 
   /** The backend decides freshness and joins existing work, including after navigation/reload. */
   async function runAutomaticPiReviews(nextReview: OpenResponse) {
@@ -1424,7 +1441,7 @@ function App() {
       <ul>{checkoutDeleteFailures.map(({ prKey, message }) => <li key={prKey}><strong>{prKey}</strong>: {message}</li>)}</ul>
     </details><p>Saved reviews are unchanged. Local files or potentially unique commits still need preservation before these checkouts can be deleted.</p></Flash>}
     {error != null && <Flash variant="danger" className="error" role="alert">{error}{checkoutResetInput != null && <div className="checkout-reset-recovery"><span>Reset discards local code edits and ordinary untracked files. Saved reviews and ignored environments are kept.</span><Button disabled={busy} onClick={() => void openPr(checkoutResetInput, { resetCheckout: true })}>Reset checkout and open</Button></div>}</Flash>}
-    {busy && review == null ? <div className="loading-page"><svg className="loading-cog" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20a1 1 0 0 1-1-1v-1.07A7.002 7.002 0 0 1 5.07 12H4a1 1 0 1 1 0-2h1.07A7.002 7.002 0 0 1 11 4.07V3a1 1 0 1 1 2 0v1.07A7.002 7.002 0 0 1 18.93 10H20a1 1 0 1 1 0 2h-1.07A7.002 7.002 0 0 1 13 18.93V20a1 1 0 0 1-1 1Z" /><circle cx="12" cy="12" r="3" /></svg><p>Loading pull request…</p><Button variant="muted" onClick={cancelOpen}>Cancel</Button></div> : review == null ? <StartPage prs={prs} openPr={openPr} openActivity={() => setActivityOpen(true)} onPruned={applyPruneResult} deleteCheckouts={deleteCheckouts} deleting={deletingCheckouts} openInput={input} setOpenInput={setInput} busy={busy} /> : <ReviewPage review={review} reviewMode={reviewMode} setReviewMode={setReviewMode} overview={overview} runOverview={runOverview} explain={explain} runExplain={runExplain} saveGuideProgress={saveGuideProgress} openFiles={openFiles} setOpenFiles={setOpenFiles} diffViewMode={diffViewMode} setDiffViewMode={setDiffViewMode} expandedNeighborRows={expandedNeighborRows} expandNeighbor={expandNeighbor} threads={threads} setThreads={setThreads} setViewed={setViewed} drafts={drafts} setDrafts={setDrafts} sideWidth={sideWidth} setSideWidth={setSideWidth} dragSelection={dragSelection} beginDrag={beginDrag} updateDrag={updateDrag} finishDrag={finishDrag} handleRowClick={handleRowClick} openPiThread={openPiThread} commentCollapseSignal={commentCollapseSignal} commentsCollapsed={commentsCollapsed} toggleAllComments={toggleAllComments} focusAreas={focusAreas} activeFocusAreaId={activeFocusAreaId} setActiveFocusAreaId={setActiveFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} piPanel={{ review: aiReview, aiReviewHistory: review.aiReviews, aiReviewId, showAiReviewRecord, runReview: runAiReview, copyFeedbackPrompt: copyReviewFeedbackPrompt, guideReview, runGuideReview, focusReview, focusScanHistory: review.focusScans, focusScanId, showFocusScanRecord, runFocusReview, stopReview, viewedFocusIds: viewedFocusAreaIds, setViewedFocusIds: setViewedFocusAreaIds, saveFocusScan }} reviewEvent={reviewEvent} setReviewEvent={setReviewEvent} reviewBody={reviewBody} setReviewBody={setReviewBody} draftSaveStatus={draftSaveStatus} draftSaveError={draftSaveError} retryDraftSave={() => setDraftSaveRetry((retry) => retry + 1)} archiveReview={archiveReview} discardReview={discardReview} submitReview={submitReview} submitting={submitting} invalidDraftIds={invalidDraftIds} refreshGithubActivity={refreshGithubActivity} recordCommentEdit={(edit) => { activityRefresh.invalidate(); updateCachedReview(review.pr.key, (current) => applyCommentEdit(current, edit)); }} refreshingActivity={refreshingActivity} githubDrafts={{ review: githubDraftReview, loaded: githubDraftLoaded, loading: githubDraftLoading, moving: githubDraftMoving, error: githubDraftError, pull: pullGithubDraftReview, moveLocalDrafts: moveLocalDraftsToGithub, copyHandoff: copyGithubDraftHandoff }} barMenu={reviewBarMenu} goHome={goHome} />}    {diagnosticsOpen && diagnostics != null && <DiagnosticsModal diagnostics={diagnostics} aiReview={aiReview} focusReview={focusReview} focusAreaCount={focusAreas.length} refresh={loadDiagnostics} close={() => setDiagnosticsOpen(false)} />}
+    {busy && review == null ? <div className="loading-page"><svg className="loading-cog" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20a1 1 0 0 1-1-1v-1.07A7.002 7.002 0 0 1 5.07 12H4a1 1 0 1 1 0-2h1.07A7.002 7.002 0 0 1 11 4.07V3a1 1 0 1 1 2 0v1.07A7.002 7.002 0 0 1 18.93 10H20a1 1 0 1 1 0 2h-1.07A7.002 7.002 0 0 1 13 18.93V20a1 1 0 0 1-1 1Z" /><circle cx="12" cy="12" r="3" /></svg><p>Loading pull request…</p><Button variant="muted" onClick={cancelOpen}>Cancel</Button></div> : review == null ? <StartPage prs={prs} openPr={openPr} openActivity={() => setActivityOpen(true)} onPruned={applyPruneResult} deleteCheckouts={deleteCheckouts} deleting={deletingCheckouts} openInput={input} setOpenInput={setInput} busy={busy} /> : <ReviewPage review={review} reviewMode={reviewMode} setReviewMode={setReviewMode} overview={overview} runOverview={runOverview} explain={explain} runExplain={runExplain} saveGuideProgress={saveGuideProgress} openFiles={openFiles} setOpenFiles={setOpenFiles} diffViewMode={diffViewMode} setDiffViewMode={setDiffViewMode} expandedNeighborRows={expandedNeighborRows} expandNeighbor={expandNeighbor} threads={threads} setThreads={setThreads} setViewed={setViewed} drafts={drafts} setDrafts={setDrafts} receiveDraftReview={receiveDraftReview} sideWidth={sideWidth} setSideWidth={setSideWidth} dragSelection={dragSelection} beginDrag={beginDrag} updateDrag={updateDrag} finishDrag={finishDrag} handleRowClick={handleRowClick} openPiThread={openPiThread} commentCollapseSignal={commentCollapseSignal} commentsCollapsed={commentsCollapsed} toggleAllComments={toggleAllComments} focusAreas={focusAreas} activeFocusAreaId={activeFocusAreaId} setActiveFocusAreaId={setActiveFocusAreaId} collapsedFocusAreaIds={collapsedFocusAreaIds} setCollapsedFocusAreaIds={setCollapsedFocusAreaIds} piPanel={{ review: aiReview, aiReviewHistory: review.aiReviews, aiReviewId, showAiReviewRecord, runReview: runAiReview, copyFeedbackPrompt: copyReviewFeedbackPrompt, guideReview, runGuideReview, focusReview, focusScanHistory: review.focusScans, focusScanId, showFocusScanRecord, runFocusReview, stopReview, viewedFocusIds: viewedFocusAreaIds, setViewedFocusIds: setViewedFocusAreaIds, saveFocusScan }} reviewEvent={reviewEvent} setReviewEvent={setReviewEvent} reviewBody={reviewBody} setReviewBody={setReviewBody} draftSaveStatus={draftSaveStatus} draftSaveError={draftSaveError} retryDraftSave={() => setDraftSaveRetry((retry) => retry + 1)} archiveReview={archiveReview} discardReview={discardReview} submitReview={submitReview} submitting={submitting} invalidDraftIds={invalidDraftIds} refreshGithubActivity={refreshGithubActivity} recordCommentEdit={(edit) => { activityRefresh.invalidate(); updateCachedReview(review.pr.key, (current) => applyCommentEdit(current, edit)); }} refreshingActivity={refreshingActivity} githubDrafts={{ review: githubDraftReview, loaded: githubDraftLoaded, loading: githubDraftLoading, moving: githubDraftMoving, error: githubDraftError, pull: pullGithubDraftReview, moveLocalDrafts: moveLocalDraftsToGithub, copyHandoff: copyGithubDraftHandoff }} barMenu={reviewBarMenu} goHome={goHome} />}    {diagnosticsOpen && diagnostics != null && <DiagnosticsModal diagnostics={diagnostics} aiReview={aiReview} focusReview={focusReview} focusAreaCount={focusAreas.length} refresh={loadDiagnostics} close={() => setDiagnosticsOpen(false)} />}
     {review != null && settingsOpen && <PiSettingsModal prKey={review.pr.key} diagnostics={diagnostics} setDiagnostics={setDiagnostics} openDiagnostics={openDiagnostics} close={() => setSettingsOpen(false)} />}
     {activityOpen && <ActivityModal close={() => setActivityOpen(false)} openPr={(url) => void openPr(url)} />}
     {memoryOpen && <ReviewMemoryModal memory={reviewMemory} loading={memoryLoading} distilling={memoryDistilling} refresh={() => void loadReviewMemory()} distill={() => void distillReviewMemory()} close={() => setMemoryOpen(false)} />}
@@ -1603,6 +1620,8 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
   const diffViewLabel = props.diffViewMode === "unified" ? "Split view" : "Unified view";
   const reviewMode = props.reviewMode;
   const pr = props.review.pr;
+  const herdrPi = useHerdrPi(herdrPage, pr.key, pr.headSha);
+  useDraftWatch(herdrPage == null ? null : pr.key, props.receiveDraftReview);
   const [sideTab, setSideTab] = useState<SideTab>("review");
   const [sideCollapsed, setSideCollapsed] = useState(true);
   const [sideFocused, setSideFocused] = useState(false);
@@ -1768,7 +1787,7 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
       </nav>
       <div className="side-tab-panels">
         <TabPanel value="review" className="side-tab-panel review-tab-panel">{visitedTabs.has("review") && <ReviewSummary key={pr.key} pr={props.review.pr} files={props.review.files} drafts={props.drafts} setDrafts={props.setDrafts} event={props.reviewEvent} setEvent={props.setReviewEvent} body={props.reviewBody} setBody={props.setReviewBody} draftSaveStatus={props.draftSaveStatus} draftSaveError={props.draftSaveError} retryDraftSave={props.retryDraftSave} archiveReview={props.archiveReview} discardReview={props.discardReview} submitReview={props.submitReview} submitting={props.submitting} invalidDraftIds={props.invalidDraftIds} copyFeedbackPrompt={props.piPanel.copyFeedbackPrompt} onJumpToTarget={jumpToComment} />}</TabPanel>
-        <TabPanel value="pi" className="side-tab-panel pi-tab-panel">{visitedTabs.has("pi") && <InlineSnippetsProvider value={{ headSha: props.review.pr.headSha, snippets: true }}><AiReviewPanel key={props.review.pr.url} prKey={props.review.pr.key} prUrl={props.review.pr.url} panelFocused={sideFocused} setPanelFocused={setSideFocused} {...props.piPanel} focusAreas={props.focusAreas} activeFocusAreaId={props.activeFocusAreaId} jumpToFocusArea={jumpToFocusArea} /></InlineSnippetsProvider>}</TabPanel>
+        <TabPanel value="pi" className="side-tab-panel pi-tab-panel">{visitedTabs.has("pi") && <InlineSnippetsProvider value={{ headSha: props.review.pr.headSha, snippets: true }}><AiReviewPanel key={props.review.pr.url} prKey={props.review.pr.key} prUrl={props.review.pr.url} herdrPi={herdrPi} panelFocused={sideFocused} setPanelFocused={setSideFocused} {...props.piPanel} focusAreas={props.focusAreas} activeFocusAreaId={props.activeFocusAreaId} jumpToFocusArea={jumpToFocusArea} /></InlineSnippetsProvider>}</TabPanel>
         <TabPanel value="comments" className="side-tab-panel comments-tab-panel">{visitedTabs.has("comments") && <ExistingComments key={pr.key} prUrl={props.review.pr.url} comments={props.review.comments} issueComments={props.review.issueComments} reviewSummaries={props.review.reviewSummaries} refreshGithubActivity={props.refreshGithubActivity} collapseSignal={props.commentCollapseSignal} commentsCollapsed={props.commentsCollapsed} toggleAllComments={props.toggleAllComments} onJumpToComment={jumpToComment} />}</TabPanel>
       </div>
       </Tabs>
@@ -1776,7 +1795,7 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
   </>;
   const currentScanId = props.review.focusScans.find(scan => scan.id === props.piPanel.focusScanId && scan.headSha === pr.headSha)?.id;
   const gridTemplateColumns = sideCollapsed || sideFocused ? "minmax(0, 1fr)" : `minmax(0, 1fr) 12px ${props.sideWidth}px`;
-  return <UnfinishedCommentsProvider key={props.review.pr.key}><CommentEditContext.Provider value={props.recordCommentEdit}><PiTerminalPrContext.Provider value={{ prKey: props.review.pr.key, headSha: props.review.pr.headSha, onDraftReview: (draftReview) => props.setDrafts(draftReview.comments) }}><FocusResolutionContext.Provider value={{ viewedIds: props.piPanel.viewedFocusIds, saving: savingFocusResolution, toggle: toggleFocusResolution }}><FocusCommentContext.Provider value={{ currentScanId, files: props.review.files, addDraft: draft => props.setDrafts(current => [...current, draft]) }}><GitHubDraftContext.Provider value={props.githubDrafts}><div className={`review-page${sideFocused ? " panel-focused" : ""}`}>
+  return <UnfinishedCommentsProvider key={props.review.pr.key}><CommentEditContext.Provider value={props.recordCommentEdit}><PiTerminalPrContext.Provider value={{ prKey: props.review.pr.key, headSha: props.review.pr.headSha, onDraftReview: props.receiveDraftReview }}><FocusResolutionContext.Provider value={{ viewedIds: props.piPanel.viewedFocusIds, saving: savingFocusResolution, toggle: toggleFocusResolution }}><FocusCommentContext.Provider value={{ currentScanId, files: props.review.files, addDraft: draft => props.setDrafts(current => [...current, draft]) }}><GitHubDraftContext.Provider value={props.githubDrafts}><div className={`review-page${sideFocused ? " panel-focused" : ""}`}>
     <div className={`review-layout${sideCollapsed ? " side-collapsed" : ""}${sideFocused ? " side-focused" : ""}`} style={{ gridTemplateColumns }}>
       <div className="review-main">
         <PrHeaderStrip pr={props.review.pr} refreshingActivity={props.refreshingActivity} refresh={() => props.refreshGithubActivity(true)} />
@@ -1799,9 +1818,11 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
               <Button variant="muted" className="small-muted-button panel-launch-button" onClick={() => openSidePanel("pi")}>Pi review{piBadge != null ? ` ${piBadge}` : ""}</Button>
               <Button className="review-changes-button panel-launch-button" onClick={() => openSidePanel("review")}>Review changes{draftCount > 0 ? ` (${draftCount})` : ""}</Button>
             </>}
+            {herdrPi != null && <OpenPiButton pi={herdrPi} />}
             {props.barMenu}
           </div>
         </div>
+        {herdrPi?.error != null && <Flash variant="danger" role="alert">Could not open Pi in Herdr: {herdrPi.error}</Flash>}
         {reviewMode === "guide" ? <GuideReview key={props.review.guideReview?.id ?? pr.headSha} review={props.review} chapters={guideChapters} guideReview={props.piPanel.guideReview} runGuideReview={props.piPanel.runGuideReview} overview={props.overview} runOverview={props.runOverview} explain={props.explain} runExplain={props.runExplain} onProgress={props.saveGuideProgress} renderDiff={renderGuideDiff} /> : <main className="files">
           <PrSummary pr={props.review.pr} />
           {interdiffError != null && <div className="interdiff-banner" role="status">
@@ -2047,7 +2068,8 @@ function GuideReview({ review, chapters, guideReview, runGuideReview, overview, 
             <TabList className="overview-format" aria-label="Overview format">
               {(["text", "visual"] as const).map(format => <Tab key={format} value={format} className={`side-tab${overviewFormat === format ? " active" : ""}`}>{format === "text" ? "Text" : "Visual"}</Tab>)}
             </TabList>
-            {showVisual && overviewHtml && !overview.running && <Button variant="muted" className="small-muted-button" onClick={() => openOverviewInTab(overview.text)}>Open in new tab</Button>}
+            {/* Herdr's web pane opens no blob: address. */}
+            {herdrPage == null && showVisual && overviewHtml && !overview.running && <Button variant="muted" className="small-muted-button" onClick={() => openOverviewInTab(overview.text)}>Open in new tab</Button>}
             {showVisual
               ? <Button variant="muted" className="small-muted-button" onClick={() => void runOverview()} disabled={overview.running}>{overview.running ? "Building…" : overviewHtml ? "Refresh overview" : "Build overview"}</Button>
               : <Button variant="muted" className="small-muted-button" onClick={() => void runExplain()} disabled={explain.running}>{explain.running ? "Writing…" : explain.text ? "Refresh explanation" : "Explain"}</Button>}
@@ -2774,7 +2796,7 @@ function FocusFindingsList({ prUrl, areas, viewedIds, activeId, jump }: { prUrl:
   </details>;
 }
 
-function AiReviewPanel({ prKey, prUrl, panelFocused, setPanelFocused, review, aiReviewHistory, aiReviewId, showAiReviewRecord, runReview, copyFeedbackPrompt, focusReview, focusScanHistory, focusScanId, showFocusScanRecord, runFocusReview, stopReview, focusAreas, viewedFocusIds, activeFocusAreaId, jumpToFocusArea }: PiPanelProps & { prKey: string; prUrl: string; panelFocused: boolean; setPanelFocused: (focused: boolean) => void; focusAreas: FocusArea[]; activeFocusAreaId: string | null; jumpToFocusArea: (area: FocusArea) => void }) {
+function AiReviewPanel({ prKey, prUrl, herdrPi, panelFocused, setPanelFocused, review, aiReviewHistory, aiReviewId, showAiReviewRecord, runReview, copyFeedbackPrompt, focusReview, focusScanHistory, focusScanId, showFocusScanRecord, runFocusReview, stopReview, focusAreas, viewedFocusIds, activeFocusAreaId, jumpToFocusArea }: PiPanelProps & { prKey: string; prUrl: string; herdrPi: HerdrPi | null; panelFocused: boolean; setPanelFocused: (focused: boolean) => void; focusAreas: FocusArea[]; activeFocusAreaId: string | null; jumpToFocusArea: (area: FocusArea) => void }) {
   const terminalReview = useContext(PiTerminalPrContext);
   const feedbackCopy = useCopyAction(async () => { await copyFeedbackPrompt(); });
   const [terminalFocused, setTerminalFocused] = useState(false);
@@ -2800,7 +2822,9 @@ function AiReviewPanel({ prKey, prUrl, panelFocused, setPanelFocused, review, ai
   }
   const messages = review.messages.length > 0 ? review.messages : review.text.trim().length > 0 ? [generalReviewMessage(review.text)] : [];
   const reviewMessages = generalReviewMessages(messages);
-  const terminal = <section className="pi-terminal-session" aria-label="Pi terminal session">
+  const terminal = herdrPi != null ? <section className="pi-terminal-session in-herdr" aria-label="Pi terminal session">
+    <div className="pi-terminal-session-head"><strong>Pi terminal · in Herdr</strong><OpenPiButton pi={herdrPi} /></div>
+  </section> : <section className="pi-terminal-session" aria-label="Pi terminal session">
     <div className="pi-terminal-session-head">
       <strong>Pi terminal</strong>
       <Button variant="muted" className="small-muted-button" onClick={toggleTerminalFocus} aria-pressed={terminalFocused}>{terminalFocused ? "Show review context" : "Focus terminal"}</Button>

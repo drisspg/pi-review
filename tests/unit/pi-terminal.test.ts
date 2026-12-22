@@ -6,6 +6,7 @@ import { delimiter, join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { createPiTerminalManager, parsePiTerminalClientMessage, parsePiTerminalRequest, resolvePiTerminalCommand, terminalModePreamble, trackTerminalModes, type PiTerminalPeer, type PiTerminalServerMessage } from "../../src/pi-terminal.js";
+import type { DraftReview } from "../../src/types.js";
 import { terminalWebSocketUrl } from "../../web/src/lib/terminal-url.js";
 
 // Keep the developer's machine-local launcher/model overrides out of these hermetic tests.
@@ -688,4 +689,51 @@ test("a terminal with a fork source starts as a fork of it, then continues its o
   assert.equal(spawns.length, before);
   assert.match(JSON.stringify(refused.messages), /no longer available/);
   await restarted.dispose();
+});
+
+test("Herdr runs the same Pi as the browser terminal on a session the browser terminal can never open", async (t) => {
+  t.mock.method(SettingsManager, "create", () => SettingsManager.inMemory({ defaultProvider: "openai", defaultModel: "gpt-6-astra" }));
+  const sessionRoot = await mkdtemp(join(tmpdir(), "pi-review-herdr-launch-"));
+  t.after(() => rm(sessionRoot, { recursive: true, force: true }));
+  const spawns: Array<{ args: string[]; env: NodeJS.ProcessEnv }> = [];
+  const manager = createPiTerminalManager({
+    cwdForPr: (key) => key.endsWith("#1") ? "/tmp" : null, headShaForPr: () => "abc1234", apiUrl: "http://127.0.0.1:1", extensionPath: "/ext.ts", piCommand: "/usr/local/bin/pi", sessionRoot,
+    spawn: (_command, args, { env }) => { spawns.push({ args, env }); return new FakeProcess() as never; },
+  });
+  const request = { prKey: "github.com/org/repo#1", session: "main" };
+  await manager.attach(new FakePeer(), request);
+  const launch = await manager.herdrLaunch(request);
+  const [{ args, env }] = spawns;
+  assert.equal(launch.command, "/usr/local/bin/pi");
+  assert.notEqual(launch.args[1], args[1], "both can run at once, on different session files");
+  assert.equal(launch.args[1], launch.sessionDir);
+  assert.deepEqual([launch.args[0], ...launch.args.slice(2)], [args[0], ...args.slice(2)]);
+  for (const [name, value] of Object.entries(launch.env)) assert.equal(env[name], value);
+  assert.deepEqual(launch.unset, ["PI_SESSION_FILE", "PI_SESSION_ID", "PI_REVIEW_TARGET"]);
+  assert.equal("TERM" in launch.env || "PI_IMAGE_PROTOCOL" in launch.env, false, "Herdr's terminal describes itself");
+
+  for (const session of ["herdr-main", "HERDR-main", "-herdr-main"]) {
+    const peer = new FakePeer();
+    await manager.attach(peer, { ...request, session });
+    assert.match(JSON.stringify(peer.messages), /belongs to a Herdr terminal/);
+    await assert.rejects(manager.deleteSession(request.prKey, session), /belongs to a Herdr terminal/);
+  }
+  assert.equal(spawns.length, 1);
+  await access(launch.sessionDir);
+  await assert.rejects(manager.herdrLaunch({ ...request, headSha: "def5678" }), /revision is stale/);
+  await assert.rejects(manager.herdrLaunch({ ...request, prKey: "github.com/org/repo#2" }), /Open this pull request/);
+  await manager.dispose();
+});
+
+test("a page without a terminal here gets its PR's drafts: the current ones, then every change", async () => {
+  const review = (prKey: string, body: string): DraftReview => ({ prKey, headSha: "abc", event: "COMMENT", body, comments: [], updatedAt: "now" });
+  const manager = createPiTerminalManager({ cwdForPr: () => null, getDraftReview: async (prKey) => prKey === "pr1" ? review("pr1", "saved") : null });
+  const [first, second] = [new FakePeer(), new FakePeer()];
+  await manager.watchDrafts(first, "pr1");
+  await manager.watchDrafts(second, "pr2");
+  await manager.broadcastDraftReview("pr1", review("pr1", "new"));
+  first.closeListener();
+  await manager.broadcastDraftReview("pr1", review("pr1", "after close"));
+  assert.deepEqual(first.messages, ["saved", "new"].map((body) => ({ type: "draftReview", draftReview: review("pr1", body) })));
+  assert.deepEqual(second.messages, []);
 });

@@ -183,6 +183,9 @@ function baseDeps(overrides: Partial<ServerRouteDeps> = {}): ServerRouteDeps {
       },
     },
     piTerminalApi: {
+      async openInHerdr() {
+        return { terminal: "t1", action: "launched" };
+      },
       async remove() {
         return { ok: true };
       },

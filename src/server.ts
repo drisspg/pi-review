@@ -29,6 +29,7 @@ import { logger } from "./logger.js";
 import { parsePullRequestRef, prKey } from "./pr.js";
 import { createPiApi } from "./pi-api.js";
 import { createAnalysisApi } from "./analysis-api.js";
+import { createHerdrTerminals } from "./herdr-terminals.js";
 import { createPiTerminalApi } from "./pi-terminal-api.js";
 import { createPiTerminalDraftApi } from "./pi-terminal-draft-api.js";
 import { createPiTerminalManager, defaultTerminalSessionRoot, terminalSessionsDirFor } from "./pi-terminal.js";
@@ -110,6 +111,7 @@ const piTerminalManager = createPiTerminalManager({
   cwdForPr: piSessionCwd,
   profileFor: (key) => key === INBOX_AGENT_KEY ? { cwd: inboxAgentCwd, extensionPath: existsSync(compiledInboxExtension) ? compiledInboxExtension : sourceInboxExtension, systemPrompt: inboxAgentSystemPrompt(), args: ["--tools", INBOX_AGENT_TOOLS.join(","), "--no-mcp"] } : undefined,
   headShaForPr: (key) => piSessionReviewContext(key)?.headSha ?? null,
+  getDraftReview,
   forkSourceFor: passSessionFile,
   keepsSessionModel: (_key, session) => parsePassTerminalSession(session) != null,
   extensionPath: existsSync(compiledTerminalExtension) ? compiledTerminalExtension : sourceTerminalExtension,
@@ -241,7 +243,8 @@ const githubReader = createGithubReader({
   now: () => Date.now(),
 });
 const piApi = createPiApi({ askPi, piDiagnostics, setPiModel, piTranscript });
-const piTerminalApi = createPiTerminalApi({ deleteSession: piTerminalManager.deleteSession });
+const herdrTerminals = createHerdrTerminals({ launchSpec: piTerminalManager.herdrLaunch, sessionsDir: (key) => terminalSessionsDirFor(defaultTerminalSessionRoot(), key), logger });
+const piTerminalApi = createPiTerminalApi({ deleteSession: piTerminalManager.deleteSession, openInHerdr: herdrTerminals.open });
 const piTerminalDraftApi = createPiTerminalDraftApi({ appendDraftReviewComment, getDraftReview, updateDraftReviewComment, deleteDraftReviewComment, contextForPr: piSessionReviewContext, notifyDraftReview: piTerminalManager.broadcastDraftReview });
 const prApi = createPrApi(defaultPrApiDeps({
   cleanupPrWorktree,
@@ -273,6 +276,7 @@ const prApi = createPrApi(defaultPrApiDeps({
   preparePrWorktree,
   prefetchPrHead,
   prewarmPiSession: process.env.PI_REVIEW_DISABLE_AUTO_REVIEWS === "1" ? () => undefined : prewarmPiSession,
+  piOpenInHerdr: herdrTerminals.inUse,
   registerPiSessionContext,
   removePullRequest,
   upsertPullRequest,
@@ -286,7 +290,7 @@ const checkoutPruneApi = createCheckoutPruneApi({
     return (await listRecentPullRequests()).filter((pr) => existsSync(worktreeDirForRef(pr.ref))).map((pr) => ({ prKey: pr.key, url: pr.url, title: pr.title, ref: pr.ref }));
   },
   fetchPrStates: (refs) => defaultGitHubClient.fetchPullRequestStates(refs),
-  hasLiveTerminal: (key) => piTerminalManager.hasLiveSession(key),
+  hasLiveTerminal: async (key) => piTerminalManager.hasLiveSession(key) || await herdrTerminals.inUse(key),
   preservePublishedRevisions: (ref) => preservePublishedRevisions(ref, (sha) => defaultGitHubClient.commitExists(`${ref.owner}/${ref.repo}`, sha)),
   deleteCheckout: (url) => prApi.deleteCheckout(url),
   logger,
