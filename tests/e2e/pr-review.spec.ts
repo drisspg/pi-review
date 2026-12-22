@@ -211,6 +211,8 @@ test.afterEach(async ({ page, request }) => {
   // Background refreshes (e.g. a follow-up after a comment write) may still be in a test's route
   // handler when the page closes; they are not part of what the test asserts.
   await page.unrouteAll({ behavior: "ignoreErrors" });
+  // A page left open would still autosave what the test just typed, after the reset below.
+  await page.goto("about:blank");
   if (openedPr == null) return;
   await request.post("/api/draft-review/save", { data: { prKey: openedPr.key, headSha: openedPr.headSha, event: "COMMENT", body: "", comments: [] } });
 });
