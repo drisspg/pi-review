@@ -3,7 +3,7 @@ const PREFIX = "pi-review-unsent:";
 const KEEP_MS = 60 * 24 * 60 * 60_000;
 
 /** The text in a stored value, unless it has expired. */
-export function unsentText(value: string | null): string | undefined {
+function unsentText(value: string | null): string | undefined {
   try {
     const saved = JSON.parse(value ?? "null") as { text: string; savedAt: number } | null;
     return saved != null && Date.now() - saved.savedAt < KEEP_MS ? saved.text : undefined;
@@ -15,6 +15,14 @@ export function unsentText(value: string | null): string | undefined {
 /** The part of a localStorage key after `prefix`, if it is one of this module's. */
 export function unsentName(storageKey: string | null, prefix = ""): string | undefined {
   return storageKey?.startsWith(PREFIX + prefix) ? storageKey.slice(PREFIX.length + prefix.length) : undefined;
+}
+
+export function readUnsent(name: string): string | undefined {
+  try {
+    return unsentText(localStorage.getItem(PREFIX + name));
+  } catch {
+    return undefined;
+  }
 }
 
 /** The texts kept under names that start with `prefix`, by the rest of their name. Also drops all expired ones. */

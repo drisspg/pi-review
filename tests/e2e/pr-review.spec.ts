@@ -1192,6 +1192,12 @@ test("two tabs on one PR keep each other's unsent comments and agree when one is
   await expect(otherEditor).toHaveValue("From the first tab");
   await otherEditor.fill("Finished in the second tab");
   await expect(editor).toHaveValue("Finished in the second tab");
+  // News of an earlier change can arrive after newer typing here, and must not undo it.
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((name) => localStorage.getItem(name)?.includes("Finished in the second tab"));
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: null }));
+  });
+  await expect(editor).toHaveValue("Finished in the second tab");
   await other.getByRole("button", { name: "Add draft comment" }).click();
   await expect(page.getByRole("button", { name: "Unsent 1" })).toBeVisible();
   await expect(editor).toHaveValue("");
@@ -3751,8 +3757,8 @@ test.describe("beside a Pi that runs elsewhere", () => {
     const { path, line } = await page.locator(".diff-row.added").first().evaluate((element) => ({ path: (element as HTMLElement).dataset.path, line: Number((element as HTMLElement).dataset.line) }));
     expect((await page.request.post("/api/pi/draft-comment", { data: { prKey: pr.key, headSha: pr.headSha, path, line, side: "RIGHT", body } })).ok()).toBe(true);
   };
-  async function comment(page: Page, body: string): Promise<void> {
-    const row = page.locator(".diff-row.added").nth(2);
+  async function comment(page: Page, body: string, addedRow = 2): Promise<void> {
+    const row = page.locator(".diff-row.added").nth(addedRow);
     await row.hover();
     await row.getByRole("button", { name: /^Comment on / }).click();
     await page.getByRole("textbox", { name: "Review comment" }).fill(body);
@@ -3828,7 +3834,8 @@ test.describe("beside a Pi that runs elsewhere", () => {
     let saves = 0;
     for (const page of [first, second]) page.on("request", (request) => { if (request.url().endsWith("/api/draft-review/save")) saves++; });
 
-    await Promise.all([comment(first, "from first"), comment(second, "from second")]);
+    // On two lines: tabs share the unsent text of one.
+    await Promise.all([comment(first, "from first"), comment(second, "from second", 3)]);
     for (const page of [first, second]) await expect(cards(page)).toHaveCount(2);
     await expect.poll(() => savedDrafts(first, pr)).toEqual(["from first", "from second"]);
 

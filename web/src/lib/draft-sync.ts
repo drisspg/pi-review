@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 
 import type { DraftComment, DraftReview } from "../types";
-import { loadUnsent, storeUnsent } from "./unsent-storage";
+import { readUnsent, storeUnsent } from "./unsent-storage";
 
 export const noDrafts = (prKey: string): DraftReview => ({ prKey, headSha: "", event: "COMMENT", body: "", comments: [], updatedAt: "" });
 
@@ -52,7 +52,7 @@ export function resumeDrafts(server: DraftReview, unsaved: UnsavedDrafts | null)
 const storedHere = new Map<string, string>();
 
 export function loadUnsavedDrafts(prKey: string): UnsavedDrafts | null {
-  const stored = loadUnsent(`drafts:${prKey}:`).get("");
+  const stored = readUnsent(`drafts:${prKey}`);
   if (stored == null) return null;
   storedHere.set(prKey, stored);
   return JSON.parse(stored) as UnsavedDrafts;
@@ -60,12 +60,12 @@ export function loadUnsavedDrafts(prKey: string): UnsavedDrafts | null {
 
 /** Keep the drafts in the browser until a save confirms them; null once none are left. */
 export function storeUnsavedDrafts(prKey: string, unsaved: UnsavedDrafts | null): void {
-  const name = `drafts:${prKey}:`;
+  const name = `drafts:${prKey}`;
   if (unsaved != null) {
     storedHere.set(prKey, JSON.stringify(unsaved));
     storeUnsent(name, storedHere.get(prKey));
   } else if (storedHere.has(prKey)) {
-    if (loadUnsent(name).get("") === storedHere.get(prKey)) storeUnsent(name, undefined);
+    if (readUnsent(name) === storedHere.get(prKey)) storeUnsent(name, undefined);
     storedHere.delete(prKey);
   }
 }

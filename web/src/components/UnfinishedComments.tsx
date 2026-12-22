@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useSyncExternalStore, type ReactNode } from "react";
 
 import { errorMessage } from "../api";
-import { loadUnsent, storeUnsent, unsentName, unsentText } from "../lib/unsent-storage";
+import { loadUnsent, readUnsent, storeUnsent, unsentName } from "../lib/unsent-storage";
 
 const KEYS_CHANGED = "keys changed";
 
@@ -33,7 +33,8 @@ function createCommentStore(prKey: string) {
   }
   window.addEventListener("storage", (event) => {
     const key = unsentName(event.key, prefix);
-    if (key != null) update(key, unsentText(event.newValue));
+    // The stored text, not the event's: an event can arrive after this tab has typed a newer one.
+    if (key != null) update(key, readUnsent(prefix + key));
   });
   return {
     /** The comments that have text, as a new array only when that set changes. */
