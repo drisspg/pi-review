@@ -7,7 +7,7 @@ export type DraftReviewApiDeps = {
   getDraftReview: (prKey: string) => Promise<DraftReview | null>;
   /** Tell the PR's open pages; every change goes through here, so no page keeps, and later saves back, an older version. */
   notifyDraftReview: (prKey: string, draftReview: DraftReviewUpdate) => Promise<void>;
-  saveDraftReview: (review: DraftReviewSave) => Promise<DraftReview>;
+  saveDraftReview: (review: DraftReviewSave) => Promise<DraftReviewUpdate>;
 };
 
 export type DraftReviewApi = {
@@ -15,7 +15,7 @@ export type DraftReviewApi = {
   end: (prKey: string, end: ReviewEnd) => Promise<DraftReviewUpdate>;
   discard: (payload: Record<string, unknown>) => Promise<{ ok: true }>;
   get: (payload: Record<string, unknown>) => Promise<{ draftReview: DraftReview | null }>;
-  save: (payload: Record<string, unknown>) => Promise<{ draftReview: DraftReview }>;
+  save: (payload: Record<string, unknown>) => Promise<{ draftReview: DraftReviewUpdate }>;
 };
 
 function draftCommentFromPayload(value: unknown): DraftReviewComment {
@@ -67,7 +67,7 @@ export function createDraftReviewApi(deps: DraftReviewApiDeps): DraftReviewApi {
     return { draftReview: await deps.getDraftReview(payload.prKey.trim()) };
   }
 
-  async function save(payload: Record<string, unknown>): Promise<{ draftReview: DraftReview }> {
+  async function save(payload: Record<string, unknown>): Promise<{ draftReview: DraftReviewUpdate }> {
     const draftReview = await deps.saveDraftReview(draftReviewFromPayload(payload));
     await deps.notifyDraftReview(draftReview.prKey, draftReview);
     return { draftReview };

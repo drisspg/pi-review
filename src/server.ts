@@ -49,7 +49,7 @@ import { createShutdownRequest } from "./server-shutdown.js";
 import { createShellApi } from "./shell-api.js";
 import { withTtlCache } from "./ttl-cache.js";
 import { createUsageApi, defaultUsageApiDeps, defaultUsageLogPath } from "./usage-api.js";
-import { appendDraftReviewComment, clearDraftReview, currentReviewMemoryDistillationSource, currentReviewMemoryPrompt, currentReviewProfile, endDraftReview, getDraftReview, listAiReviews, listFileReviews, listFocusScans, listGuideReviews, listOverviews, listExplains, listRecentPullRequests, listReviewMemoryRecords, listArchivedReviews, markPullRequestReviewed, removePullRequest, reviewMemoryStats, updateDraftReviewComment, deleteDraftReviewComment, saveAiReview, saveDraftReview, saveFocusScan, saveGuideReview, saveOverview, saveExplain, saveReviewPair, saveReviewMemory, saveReviewProfile, setFileViewed, updateFocusScanProgress, updateGuideReviewProgress, upsertPullRequest } from "./state.js";
+import { appendDraftReviewComment, clearDraftReview, currentReviewMemoryDistillationSource, currentReviewMemoryPrompt, currentReviewProfile, endDraftReview, endedDrafts, getDraftReview, listAiReviews, listFileReviews, listFocusScans, listGuideReviews, listOverviews, listExplains, listRecentPullRequests, listReviewMemoryRecords, listArchivedReviews, markPullRequestReviewed, removePullRequest, reviewMemoryStats, updateDraftReviewComment, deleteDraftReviewComment, saveAiReview, saveDraftReview, saveFocusScan, saveGuideReview, saveOverview, saveExplain, saveReviewPair, saveReviewMemory, saveReviewProfile, setFileViewed, updateFocusScanProgress, updateGuideReviewProgress, upsertPullRequest } from "./state.js";
 import { cleanupPrWorktree, deletePrWorktree, prefetchPrHead, preparePrWorktree, preservePublishedRevisions, repoDirForRef, worktreeDirForRef, withPrWorktree } from "./worktrees.js";
 import { createCheckoutPruneApi } from "./checkout-prune-api.js";
 import { createStackApi } from "./stack-api.js";
@@ -283,7 +283,7 @@ const prApi = createPrApi(defaultPrApiDeps({
 }));
 const reviewArchiveApi = createReviewArchiveApi(defaultReviewArchiveApiDeps({ endDraftReview: draftReviewApi.end, listArchivedReviews, fetchPullRequestReviewData: cachedFetchPullRequestReviewData, markPullRequestReviewed, saveReviewMemory }));
 const reviewMemoryApi = createReviewMemoryApi({ askPi, currentReviewMemoryDistillationSource, currentReviewMemoryPrompt, currentReviewProfile, listReviewMemoryRecords, reviewMemoryStats, saveReviewMemory, saveReviewProfile });
-const reviewSubmitRouteApi = createReviewSubmitRouteApi(defaultReviewSubmitRouteApiDeps({ endDraftReview: draftReviewApi.end, fetchPullRequestReviewData: cachedFetchPullRequestReviewData, markPullRequestReviewed, saveReviewMemory, submitPullRequestReview }));
+const reviewSubmitRouteApi = createReviewSubmitRouteApi(defaultReviewSubmitRouteApiDeps({ endDraftReview: draftReviewApi.end, endedDrafts, fetchPullRequestReviewData: cachedFetchPullRequestReviewData, markPullRequestReviewed, saveReviewMemory, submitPullRequestReview }));
 const savedAnalysisApi = createSavedAnalysisApi({ listAiReviews, listFocusScans, saveAiReview, saveFocusScan, saveGuideReview, saveOverview, updateFocusScanProgress, updateGuideReviewProgress });
 const checkoutPruneApi = createCheckoutPruneApi({
   async listLocalCheckouts() {

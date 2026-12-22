@@ -56,6 +56,7 @@ function fakeDeps(options: { submitFails?: boolean } = {}) {
         ends.push(end);
         return left;
       },
+      async endedDrafts() { return []; },
       async fetchPullRequestReviewData(requestRef: PullRequestRef) {
         calls.push(`fetch:${requestRef.number}`);
         return reviewData();
@@ -132,6 +133,13 @@ test("a review is not published again while it is being published, or after what
   publish();
   await assert.rejects(first, /is on GitHub; do not publish it again.*HTTP 502/);
   assert.deepEqual(calls.filter((call) => /^(submit|end)/.test(call)).length, 2);
+});
+
+test("a page that has not heard that its drafts were published cannot publish them again", async () => {
+  const { deps, calls } = fakeDeps();
+  const api = createReviewSubmitRouteApi({ ...deps, async endedDrafts(_prKey, comments) { return comments; } });
+  await assert.rejects(api.submit(payload), /already published, archived or discarded/);
+  assert.deepEqual(calls, ["ref"]);
 });
 
 test("review submit route API validates event", async () => {

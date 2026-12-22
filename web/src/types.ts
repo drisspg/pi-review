@@ -16,7 +16,7 @@ export type DraftComment = { id: string; path: string; line: number | null; star
 export type DraftReview = { prKey: string; headSha: string; event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES"; body: string; comments: DraftComment[]; updatedAt: string };
 export type ReviewText = Pick<DraftReview, "event" | "body" | "comments">;
 /** The server's drafts; `ended` is what a finished review just took from them. */
-export type DraftReviewUpdate = DraftReview & { ended?: ReviewText };
+export type DraftReviewUpdate = DraftReview & { ended?: Partial<ReviewText> };
 export type GitHubDraftComment = { id: string; path: string; line: number | null; startLine: number | null; subjectType: "LINE" | "FILE"; body: string; url: string };
 export type GitHubPendingReview = { id: string; body: string; comments: GitHubDraftComment[]; updatedAt: string };
 export type DragSelection = { start: Target; current: Target; dragging: boolean };

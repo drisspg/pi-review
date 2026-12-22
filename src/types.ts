@@ -152,7 +152,7 @@ export type ReviewText = Pick<DraftReview, "event" | "body" | "comments">;
 export type ReviewEnd = { ended: ReviewText; known: ReviewText[] };
 
 /** What pages hear about a PR's drafts. They drop their own copy of what `ended` holds, even one they have not saved. */
-export type DraftReviewUpdate = DraftReview & { ended?: ReviewText };
+export type DraftReviewUpdate = DraftReview & { ended?: Partial<ReviewText> };
 
 export type GitHubDraftCommentInput = InlineReviewComment;
 
@@ -293,6 +293,8 @@ export type AppState = {
   prs: StoredPullRequest[];
   fileReviews: FileReviewState[];
   draftReviews: DraftReview[];
+  /** Fingerprints of the drafts that ended reviews took, newest first: a page that missed that can still send them. */
+  endedDrafts: string[];
   focusScans: FocusScanRecord[];
   aiReviews: AiReviewRecord[];
   guideReviews: GuideReviewRecord[];

@@ -40,6 +40,7 @@ test("an ended review takes the drafts it published, saved or not, and leaves ne
   const local = [...ended.slice(0, 2), draft("edited since", "reworded"), draft("added since")];
   assert.deepEqual(mergeDrafts([[draft("saved"), draft("edited since")]], local, [], seen(...local.map(({ id }) => id)), ended), [draft("edited since", "reworded"), draft("added since")]);
   assert.deepEqual(mergeDrafts([[draft("saved")]], [draft("saved")], [draft("saved")], seen("saved"), ended), [], "also when a save that crossed it brought one back");
+  assert.deepEqual(mergeDrafts([[], [draft("saved")]], [draft("saved")], [draft("saved", "reworded elsewhere")], seen("saved"), ended), [draft("saved", "reworded elsewhere")]);
   assert.equal(mergeField(["", "Sum"], "Summary", "", "Summary"), "");
   assert.equal(mergeField(["Summary"], "Summary for the next review", "", "Summary"), "Summary for the next review");
 });

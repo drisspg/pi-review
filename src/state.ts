@@ -1,10 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-import type { AiReviewRecord, AppState, DraftReview, DraftReviewSave, DraftReviewUpdate, FileReviewState, FocusScanRecord, GuideReviewRecord, ReviewEnd, ReviewMemoryProfile, ReviewMemoryRecord, StoredPullRequest } from "./types.js";
+import type { AiReviewRecord, AppState, DraftReview, DraftReviewComment, DraftReviewSave, DraftReviewUpdate, FileReviewState, FocusScanRecord, GuideReviewRecord, ReviewEnd, ReviewMemoryProfile, ReviewMemoryRecord, StoredPullRequest } from "./types.js";
 
 import { draftContent } from "./draft-content.js";
 import { noDrafts } from "./draft-review-api.js";
@@ -14,13 +14,14 @@ import { reviewNotesRoot, reviewStatePath } from "./storage-paths.js";
 const maxFocusScansPerPr = 20;
 const maxAiReviewsPerPr = 20;
 const maxGuideReviewsPerPr = 20;
+const maxEndedDrafts = 1_000;
 const maxReviewMemoryRecords = 10_000;
 const maxReviewMemoryPromptRecords = 12;
 const maxReviewMemoryDistillationRecords = 250;
 const maxReviewMemoryPromptPatchChars = 4_000;
 const maxReviewMemoryDistillationPatchChars = 12_000;
 
-const emptyState = (): AppState => ({ prs: [], fileReviews: [], draftReviews: [], focusScans: [], aiReviews: [], guideReviews: [], overviews: [], explains: [], reviewMemory: [], reviewProfile: null });
+const emptyState = (): AppState => ({ prs: [], fileReviews: [], draftReviews: [], endedDrafts: [], focusScans: [], aiReviews: [], guideReviews: [], overviews: [], explains: [], reviewMemory: [], reviewProfile: null });
 
 export type StateStorePaths = {
   statePath: string;
@@ -52,12 +53,13 @@ export type StateStore = {
   listFileReviews: (prKey: string) => Promise<FileReviewState[]>;
   setFileViewed: (review: FileReviewState) => Promise<FileReviewState>;
   getDraftReview: (prKey: string) => Promise<DraftReview | null>;
-  saveDraftReview: (save: DraftReviewSave) => Promise<DraftReview>;
+  saveDraftReview: (save: DraftReviewSave) => Promise<DraftReviewUpdate>;
   appendDraftReviewComment: (prKey: string, headSha: string, comment: Omit<DraftReview["comments"][number], "id">) => Promise<{ draftReview: DraftReview; comment: DraftReview["comments"][number]; created: boolean }>;
   updateDraftReviewComment: (prKey: string, id: string, body: string) => Promise<{ draftReview: DraftReview; comment: DraftReview["comments"][number] }>;
   deleteDraftReviewComment: (prKey: string, id: string) => Promise<{ draftReview: DraftReview; comment: DraftReview["comments"][number] }>;
   clearDraftReview: (prKey: string) => Promise<void>;
   endDraftReview: (prKey: string, end: ReviewEnd) => Promise<DraftReviewUpdate>;
+  endedDrafts: (prKey: string, comments: DraftReviewComment[]) => Promise<DraftReviewComment[]>;
   updateFocusScanProgress: (input: Pick<FocusScanRecord, "prKey" | "id" | "areaStates">) => Promise<FocusScanRecord>;
   updateGuideReviewProgress: (input: Pick<GuideReviewRecord, "prKey" | "id"> & { stepStates: NonNullable<GuideReviewRecord["stepStates"]> }) => Promise<GuideReviewRecord>;
   listFocusScans: (prKey: string) => Promise<FocusScanRecord[]>;
@@ -101,7 +103,7 @@ const defaultRuntime: StateStoreRuntime = {
 };
 
 function normalizeState(state: Partial<AppState>): AppState {
-  return { prs: state.prs ?? [], fileReviews: state.fileReviews ?? [], draftReviews: state.draftReviews ?? [], focusScans: state.focusScans ?? [], aiReviews: state.aiReviews ?? [], guideReviews: state.guideReviews ?? [], overviews: state.overviews ?? [], explains: state.explains ?? [], reviewMemory: state.reviewMemory ?? [], reviewProfile: state.reviewProfile ?? null };
+  return { prs: state.prs ?? [], fileReviews: state.fileReviews ?? [], draftReviews: state.draftReviews ?? [], endedDrafts: state.endedDrafts ?? [], focusScans: state.focusScans ?? [], aiReviews: state.aiReviews ?? [], guideReviews: state.guideReviews ?? [], overviews: state.overviews ?? [], explains: state.explains ?? [], reviewMemory: state.reviewMemory ?? [], reviewProfile: state.reviewProfile ?? null };
 }
 
 function reviewMemoryLocation(comment: ReviewMemoryRecord["comments"][number]): string {
@@ -118,6 +120,20 @@ function assertImmutableAnalysis(previous: object | null | undefined, incoming: 
       throw new Error("Saved analysis is immutable; create a new artifact instead");
     }
   }
+}
+
+/** A draft with its wording: reworded after its review ended, it is a new text. */
+function endedDraftId(prKey: string, draft: DraftReviewComment): string {
+  return createHash("sha256").update(`${prKey}\n${draftContent(draft)}`).digest("base64url");
+}
+
+function rememberEndedDrafts(state: AppState, prKey: string, drafts: DraftReviewComment[]): void {
+  state.endedDrafts = [...new Set([...drafts.map((draft) => endedDraftId(prKey, draft)), ...state.endedDrafts])].slice(0, maxEndedDrafts);
+}
+
+function endedDraftsOf(state: AppState, prKey: string, drafts: DraftReviewComment[]): DraftReviewComment[] {
+  const ended = new Set(state.endedDrafts);
+  return drafts.filter((draft) => ended.has(endedDraftId(prKey, draft)));
 }
 
 /** Keep at most `maxPerPr` records per PR, preserving order (newest first). */
@@ -311,17 +327,19 @@ export function createStateStore(runtime: StateStoreRuntime = defaultRuntime, pa
     return (await readState()).draftReviews.find((review) => review.prKey === prKey) ?? null;
   }
 
-  async function saveDraftReview({ deletedIds = [], ...save }: DraftReviewSave): Promise<DraftReview> {
+  async function saveDraftReview({ deletedIds = [], ...save }: DraftReviewSave): Promise<DraftReviewUpdate> {
     return mutateState(async (state) => {
+      const ended = endedDraftsOf(state, save.prKey, save.comments);
+      const sent = save.comments.filter((draft) => !ended.includes(draft));
       const stored = state.draftReviews.find((review) => review.prKey === save.prKey)?.comments ?? [];
-      const settled = new Set([...deletedIds, ...save.comments.map(({ id }) => id)]);
+      const settled = new Set([...deletedIds, ...sent.map(({ id }) => id)]);
       // Stamped in write order: pages ignore an older version that reaches them late.
-      const review: DraftReview = { ...save, comments: [...save.comments, ...stored.filter(({ id }) => !settled.has(id))], updatedAt: runtime.now() };
+      const review: DraftReview = { ...save, comments: [...sent, ...stored.filter(({ id }) => !settled.has(id))], updatedAt: runtime.now() };
       const currentHead = state.prs.find((pr) => pr.key === review.prKey)?.headSha;
       if (currentHead != null && currentHead !== review.headSha) throw new Error("Stale draft save: refresh the PR before saving this review");
       state.draftReviews = [review, ...state.draftReviews.filter((stored) => stored.prKey !== review.prKey)];
       await writeState(state);
-      return review;
+      return ended.length === 0 ? review : { ...review, ended: { comments: ended } };
     });
   }
 
@@ -380,9 +398,15 @@ export function createStateStore(runtime: StateStoreRuntime = defaultRuntime, pa
 
   async function clearDraftReview(prKey: string): Promise<void> {
     await mutateState(async (state) => {
+      rememberEndedDrafts(state, prKey, state.draftReviews.find((review) => review.prKey === prKey)?.comments ?? []);
       state.draftReviews = state.draftReviews.filter((review) => review.prKey !== prKey);
       await writeState(state);
     });
+  }
+
+  /** Those of the drafts that an ended review took, as they are here. */
+  async function endedDrafts(prKey: string, comments: DraftReviewComment[]): Promise<DraftReviewComment[]> {
+    return endedDraftsOf(await readState(), prKey, comments);
   }
 
   /** Remove what a published or archived review took; what was written while it ended stays for the next one. */
@@ -391,11 +415,13 @@ export function createStateStore(runtime: StateStoreRuntime = defaultRuntime, pa
       const stored = state.draftReviews.find((review) => review.prKey === prKey);
       const versions = [ended, ...known];
       const endedIds = new Set(ended.comments.map(({ id }) => id));
-      const taken = new Set(versions.flatMap(({ comments }) => comments).filter(({ id }) => endedIds.has(id)).map(draftContent));
+      const copies = versions.flatMap(({ comments }) => comments).filter(({ id }) => endedIds.has(id));
+      const taken = new Set(copies.map(draftContent));
       const comments = stored?.comments.filter((draft) => !taken.has(draftContent(draft))) ?? [];
       const body = stored == null || versions.some((version) => version.body === stored.body) ? "" : stored.body;
       const event = stored == null || versions.some((version) => version.event === stored.event) ? "COMMENT" : stored.event;
       const left = stored != null && (comments.length > 0 || body.length > 0) ? { ...stored, event, body, comments, updatedAt: runtime.now() } : null;
+      rememberEndedDrafts(state, prKey, copies);
       state.draftReviews = [...(left == null ? [] : [left]), ...state.draftReviews.filter((review) => review.prKey !== prKey)];
       await writeState(state);
       return { ...(left ?? noDrafts(prKey)), ended };
@@ -560,13 +586,14 @@ export function createStateStore(runtime: StateStoreRuntime = defaultRuntime, pa
     });
   }
 
-  return { readState, currentReviewMemoryDistillationSource, currentReviewProfile, listReviewMemoryRecords, listArchivedReviews, reviewMemoryStats, saveReviewProfile, listRecentPullRequests, upsertPullRequest, markPullRequestReviewed, listFileReviews, setFileViewed, getDraftReview, saveDraftReview, appendDraftReviewComment, updateDraftReviewComment, deleteDraftReviewComment, clearDraftReview, endDraftReview, updateFocusScanProgress, updateGuideReviewProgress, listFocusScans, saveFocusScan, listAiReviews, saveAiReview, saveReviewPair, listGuideReviews, saveGuideReview, listOverviews, saveOverview, listExplains, saveExplain, saveReviewMemory, currentReviewMemoryPrompt, removePullRequest };
+  return { readState, currentReviewMemoryDistillationSource, currentReviewProfile, listReviewMemoryRecords, listArchivedReviews, reviewMemoryStats, saveReviewProfile, listRecentPullRequests, upsertPullRequest, markPullRequestReviewed, listFileReviews, setFileViewed, getDraftReview, saveDraftReview, appendDraftReviewComment, updateDraftReviewComment, deleteDraftReviewComment, clearDraftReview, endDraftReview, endedDrafts, updateFocusScanProgress, updateGuideReviewProgress, listFocusScans, saveFocusScan, listAiReviews, saveAiReview, saveReviewPair, listGuideReviews, saveGuideReview, listOverviews, saveOverview, listExplains, saveExplain, saveReviewMemory, currentReviewMemoryPrompt, removePullRequest };
 }
 
 export const {
   appendDraftReviewComment,
   clearDraftReview,
   endDraftReview,
+  endedDrafts,
   deleteDraftReviewComment,
   currentReviewMemoryDistillationSource,
   currentReviewMemoryPrompt,

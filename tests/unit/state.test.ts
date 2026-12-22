@@ -11,7 +11,7 @@ const paths = {
 };
 
 function emptyState(): AppState {
-  return { prs: [], fileReviews: [], draftReviews: [], focusScans: [], aiReviews: [], guideReviews: [], overviews: [], explains: [], reviewMemory: [], reviewProfile: null };
+  return { prs: [], fileReviews: [], draftReviews: [], endedDrafts: [], focusScans: [], aiReviews: [], guideReviews: [], overviews: [], explains: [], reviewMemory: [], reviewProfile: null };
 }
 
 function fakeRuntime(initialState?: Partial<AppState>) {
@@ -231,6 +231,26 @@ test("ending a review removes what it took, and keeps what was written since", a
   const nothing = await store.endDraftReview("pr", { ended: { ...ended, body: "Another summary", comments: [] }, known: [] });
   assert.deepEqual([nothing.headSha, nothing.body, nothing.comments], ["", "", []]);
   assert.equal(await store.getDraftReview("pr"), null);
+});
+
+test("a draft that was published, archived or discarded does not come back with a page's late save, unless it was reworded", async () => {
+  const draft = (id: string, body = id) => ({ id, path: "a.ts", line: 4, side: "RIGHT" as const, body });
+  const page = { prKey: "pr", headSha: "head", event: "COMMENT" as const, body: "" };
+  const { runtime } = fakeRuntime(emptyState());
+  await createStateStore(runtime, paths).endDraftReview("pr", { ended: { ...page, comments: [draft("published"), draft("reworded")] }, known: [] });
+  // The page may come back days later, after a restart.
+  const store = createStateStore(runtime, paths);
+  await store.saveDraftReview({ ...page, comments: [draft("reworded", "by another page"), draft("discarded later")] });
+
+  const late = await store.saveDraftReview({ ...page, comments: [draft("published"), draft("reworded"), draft("new")] });
+  assert.deepEqual(late.comments, [draft("new"), draft("reworded", "by another page"), draft("discarded later")]);
+  assert.deepEqual(late.ended, { comments: [draft("published"), draft("reworded")] }, "so the page drops them too");
+  assert.equal("ended" in (await store.getDraftReview("pr"))!, false);
+  assert.deepEqual(await store.endedDrafts("pr", [draft("published"), draft("new")]), [draft("published")]);
+  assert.deepEqual(await store.endedDrafts("another pr", [draft("published")]), []);
+
+  await store.clearDraftReview("pr");
+  assert.deepEqual((await store.saveDraftReview({ ...page, comments: [draft("discarded later")] })).comments, []);
 });
 
 test("appendDraftReviewComment preserves review fields, avoids duplicates, and rejects mismatched draft heads", async () => {

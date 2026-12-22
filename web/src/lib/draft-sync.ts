@@ -23,7 +23,7 @@ export function mergeDrafts(known: DraftComment[][], local: DraftComment[], inco
   const followed = incoming.flatMap((draft) => {
     const here = find(local, draft.id);
     if (here == null) return seen.has(draft.id) ? [] : [draft];
-    return [changedHere(here) ? here : draft];
+    return [changedHere(here) && !hasEnded(here) ? here : draft];
   });
   const addedHere = local.filter((draft) => find(incoming, draft.id) == null && changedHere(draft));
   const merged = [...followed, ...addedHere].filter((draft) => !hasEnded(draft));

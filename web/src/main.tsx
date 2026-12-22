@@ -921,7 +921,7 @@ function App() {
       const deletedIds = [...seenDraftIdsRef.current].filter((id) => !drafts.some((draft) => draft.id === id));
       const sent: DraftReview = { ...save, updatedAt: "" };
       serverDraftsRef.current = [...serverDraftsRef.current, sent];
-      void api<{ draftReview: DraftReview }>("/api/draft-review/save", { method: "POST", body: JSON.stringify({ ...save, deletedIds }), signal: controller.signal })
+      void api<{ draftReview: DraftReviewUpdate }>("/api/draft-review/save", { method: "POST", body: JSON.stringify({ ...save, deletedIds }), signal: controller.signal })
         .then(({ draftReview }) => {
           const latest = requestId === draftSaveRequestIdRef.current;
           receiveDraftReview(draftReview, latest);

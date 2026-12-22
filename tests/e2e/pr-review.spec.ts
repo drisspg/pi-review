@@ -3960,6 +3960,34 @@ test.describe("beside a Pi that runs elsewhere", () => {
     await expectOnlyNew(page);
   });
 
+  test("a draft whose page closed before it heard of the save does not return after the review ended elsewhere", async ({ context }) => {
+    const [page, other] = [await context.newPage(), await context.newPage()];
+    const pr = await reviewInBrowser(page);
+    await reviewInBrowser(other);
+    // The server gets the drafts, but this page never hears so, neither from its save nor from the announcement.
+    await page.routeWebSocket((url) => url.pathname === "/api/draft-review/watch", () => undefined);
+    await page.reload();
+    await page.locator(".review-bar").getByRole("button", { name: /^Review changes/ }).click();
+    await page.route("**/api/draft-review/save", async (route) => { await page.request.post("/api/draft-review/save", { data: route.request().postDataJSON() }); });
+    await comment(page, "Finished");
+    await expect.poll(() => savedDrafts(page, pr)).toEqual(["Finished"]);
+    await page.goto("about:blank");
+
+    await expect(card(other, "Finished")).toBeVisible();
+    await other.getByRole("button", { name: "More review actions" }).click();
+    await other.getByRole("menuitem", { name: "Archive locally" }).click();
+    await expect(cards(other)).toHaveCount(0);
+
+    const reopened = await context.newPage();
+    await openIn(reopened, prUrls[1]);
+    await reopened.locator(".review-bar").getByRole("button", { name: /^Review changes/ }).click();
+    await reopened.waitForTimeout(1_000);
+    await expect(cards(reopened)).toHaveCount(0);
+    await expect(cards(other)).toHaveCount(0);
+    expect(await savedDrafts(other, pr)).toEqual([]);
+    expect(await reopened.evaluate(() => Object.keys(localStorage).filter((name) => name.startsWith("pi-review-unsent:drafts:")))).toEqual([]);
+  });
+
   test("typing in a saved draft goes on while Pi writes another", async ({ context }) => {
     const page = await context.newPage();
     const pr = await reviewInBrowser(page);
