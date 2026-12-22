@@ -70,3 +70,12 @@ test("a refused deletion is reported and the rest continue", async () => {
   assert.deepEqual(result.deleted, [key("o/r", 3)]);
   assert.deepEqual(result.kept, [{ prKey: key("pytorch/pytorch", 1), reason: "Checkout protected: local commits" }]);
 });
+
+test("a PR whose terminals cannot be checked is kept, and the others are still pruned", async () => {
+  const landed = key("pytorch/pytorch", 1);
+  const h = harness(STATES, { hasLiveTerminal: async (prKey) => { if (prKey === landed) throw new Error("herdr.lock is unreadable"); return false; } });
+  assert.equal((await h.api.preview()).candidates.find(({ prKey }) => prKey === landed)?.blocked, "herdr.lock is unreadable");
+  const result = await h.api.prune({});
+  assert.deepEqual(result.deleted, [key("o/r", 3)]);
+  assert.deepEqual(result.kept, [{ prKey: landed, reason: "herdr.lock is unreadable" }]);
+});

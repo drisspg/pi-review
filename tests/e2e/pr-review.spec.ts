@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, sep } from "node:path";
 import type { AnalysisKind, AnalysisResult, AnalysisRun } from "../../src/analysis-types";
@@ -3339,6 +3339,9 @@ test.describe("beside a Pi that runs elsewhere", () => {
     return log.split("\n").filter(Boolean).map((line) => JSON.parse(line) as HerdrCommand).filter(({ command }) => command != null);
   }
 
+  /** Forget earlier commands. Fails unless this server was started with the stand-in: a click may never reach a real Herdr. */
+  const resetHerdr = (page: Page): Promise<void> => truncate(herdrLog(page));
+
   const openEmbedded = (page: Page, prUrl: string, params = ""): Promise<OpenedPr> => openIn(page, prUrl, `?embed=herdr${params}`);
 
   /** Open a PR in a page of its own. Analyses and in-page terminals never reach live Pi. */
@@ -3374,7 +3377,7 @@ test.describe("beside a Pi that runs elsewhere", () => {
       const page = await context.newPage();
       opened.push({ page, pr: await openEmbedded(page, prUrl, index === 0 ? "&pane=p-page" : "") });
     }
-    await rm(herdrLog(opened[0].page), { force: true });
+    await resetHerdr(opened[0].page);
     const open = async ({ page }: { page: Page }) => {
       const answered = page.waitForResponse((response) => response.url().endsWith("/api/pi/terminal/herdr"));
       await page.locator(".review-bar").getByRole("button", { name: "Open Pi", exact: true }).click();

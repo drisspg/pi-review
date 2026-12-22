@@ -1,17 +1,24 @@
 #!/usr/bin/env node
-// Stands in for `herdr-app` and `hc` (a link to this file) on the e2e server's PATH, so no test can
+// Stands in for `herdr-app` and `hc` (a link to this file) through PI_REVIEW_HERDR_BIN, so no test can
 // open a pane in the developer's own Herdr window. Commands are recorded in PI_REVIEW_HERDR_STUB_LOG.
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 
 const log = process.env.PI_REVIEW_HERDR_STUB_LOG;
-const entries = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
+const entries = () => readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
 const [verb, ...rest] = process.argv.slice(2);
 let reply = { ok: true };
 let entry;
 if (basename(process.argv[1]).startsWith("hc")) {
   if (verb === "label") entry = { label: rest[1], terminal: rest[0] };
-  else if (verb === "get") reply = { address: rest[0], argv: entries().find(({ command, terminal }) => command && terminal === rest[0]).args.argv };
+  // A test says what runs in a terminal by logging { terminal, pid, status }.
+  else if (verb === "get") {
+    const own = entries().filter(({ terminal }) => terminal === rest[0]);
+    reply = { address: rest[0], argv: own.find(({ command }) => command).args.argv, status: { state: own.findLast(({ status }) => status)?.status ?? "idle" } };
+  } else if (verb === "kill") {
+    entry = { command: "kill", args: {}, terminal: rest[0] };
+    process.kill(entries().findLast(({ terminal, pid }) => pid && terminal === rest[0]).pid, "SIGHUP");
+  }
   else reply = { terminals: entries().filter(({ label }) => label === rest.at(-1)).map(({ terminal }) => ({ address: terminal, state: "live" })) };
 } else if (verb === "status") reply = { tab: "tb1" };
 else {

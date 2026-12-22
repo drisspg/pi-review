@@ -114,6 +114,8 @@ src/                    Node server (TypeScript, ESM, run via tsx)
                         whether Pi is running, and while it is held nothing may advance, reset or delete the
                         checkout. The `pi-review.session` label only finds the terminal to focus; check its
                         argv too, since Herdr restarts a crashed terminal as a shell with the same labels.
+                        A server with a custom `PI_REVIEW_STATE_PATH` never runs the real `hc` or `herdr-app` unless
+                        HERDR_APP_HOME and HC_SESSION name its window
   draft-review-api.ts   Private drafts. Every page of a PR, in a browser or in Herdr, watches
                         `/api/draft-review/watch` and merges what Pi or another page changed
                         (web/src/lib/draft-sync.ts). A page's save lists the drafts it removed (`deletedIds`), so
@@ -151,9 +153,10 @@ web/src/                React frontend (Vite)
                         documents for the overview), focus areas, highlight, dom
 tests/unit/             node:test suites for backend api modules (run via tsx)
 tests/e2e/              Playwright suite (pr-review.spec.ts, ~55 tests). herdr-stub/ stands in for `herdr-app`
-                        and `hc` on the test server's PATH, so no test opens a pane in a real window. For a
-                        real launch, set HERDR_APP_HOME=/tmp/... and HC_SESSION=test-... for both the
-                        window and the Pi Review server
+                        and `hc` through PI_REVIEW_HERDR_BIN, which the Playwright config and
+                        `npm run test:server` both set, so no test opens a pane in a real window; without it a
+                        test server refuses. For a real launch, set HERDR_APP_HOME=/tmp/... and
+                        HC_SESSION=test-... for both the window and the Pi Review server
 scripts/                start.mjs + smoke scripts (gpu-workspace, chat latency)
 docs/screenshots/       README images
 vscode-extension/       Generated artifacts only (dist/), no source here
@@ -184,6 +187,7 @@ state unless `PI_REVIEW_ACTIVITY_SYNC=1`, `=0` disables), `PI_REVIEW_TEST_PORT` 
 port override), `PI_REVIEW_FAST_TESTS=1` (fast e2e mode),
 `PI_REVIEW_DISABLE_AUTO_REVIEWS=1` (suppress the on-open guide/review/focus warmup — REQUIRED for
 any test or probe server, or PR opens will start real Pi jobs),
+`PI_REVIEW_HERDR_BIN` (directory holding the `herdr-app` and `hc` to run instead of the installed ones),
 `PI_REVIEW_SESSION_IDLE_MS` (idle time before a background Pi session's processes stop; default 10 minutes);
 `PI_REVIEW_API_URL` / `PI_REVIEW_PR_KEY` / `PI_REVIEW_HEAD_SHA` / `PI_REVIEW_TARGET` are injected
 into spawned Pi terminal sessions and smoke scripts, not something you set by hand.

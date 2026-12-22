@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -21,13 +21,13 @@ async function fixture(t: TestContext, answers: Record<string, (args: Record<str
   const labels = new Map<string, string>();
   const commands: Array<[string, Record<string, unknown>]> = [];
   const argvs = new Map<string, unknown>();
-  const state = { locked: false, probes: 0 };
+  const state = { locked: false, probes: 0, duringProbe: async () => {} };
   const fakeRun: RunCommand = async (command, args) => {
     await new Promise((resolve) => setImmediate(resolve));
     if (command === "hc" && args[0] === "label") { const [label, value] = args[2].split("="); assert.equal(label, "pi-review.session"); labels.set(args[1], value); return "{}"; }
     if (command === "hc" && args[0] === "get") return JSON.stringify({ address: args[1], argv: argvs.get(args[1]) });
     if (command === "hc") return JSON.stringify({ terminals: [...labels].filter(([, value]) => args.at(-1) === `pi-review.session=${value}`).map(([address]) => ({ address, state: "live" })) });
-    if (command === "/bin/sh") { state.probes++; if (state.locked) throw Object.assign(new Error("held"), { code: 75 }); return ""; }
+    if (command === "/bin/sh") { state.probes++; await state.duringProbe(); if (state.locked) throw Object.assign(new Error("held"), { code: 75 }); return ""; }
     const [name, input] = args[0] === "status" ? ["status", {}] : [args[1], JSON.parse(args[2])];
     if (name !== "status") commands.push([name, input]);
     const reply = answers[name]?.(input) ?? (name === "status" ? { tab: "tb1" } : { pane: "p-new", terminal: `t${commands.length}` });
@@ -40,7 +40,7 @@ async function fixture(t: TestContext, answers: Record<string, (args: Record<str
     await mkdir(sessionDir, { recursive: true });
     return { cwd: root, sessionDir, command: "pi", args: ["--continue"], env: { PI_REVIEW_PR_KEY: request.prKey }, unset: ["PI_SESSION_ID"] };
   };
-  const create = () => createHerdrTerminals({ launchSpec, sessionsDir, run: fakeRun });
+  const create = () => createHerdrTerminals({ launchSpec, sessionsDir, env: {}, run: fakeRun });
   return { argvs, commands, create, labels, launchSpec, root, sessionsDir, state };
 }
 
@@ -122,6 +122,49 @@ test("a checkout is in use from the click until Pi exits, and an untouched PR ru
   assert.equal(await terminals.inUse(pr(1).prKey), true);
   state.locked = false;
   assert.equal(await terminals.inUse(pr(1).prKey), false);
+});
+
+test("a click while the locks are being read still counts as in use", async (t) => {
+  const { create, launchSpec, state } = await fixture(t);
+  await launchSpec(pr(1));
+  const terminals = create();
+  state.duringProbe = async () => { state.duringProbe = async () => {}; void terminals.open(pr(1), "p1"); };
+  assert.equal(await terminals.inUse(pr(1).prKey), true);
+});
+
+test("simultaneous checks do not take each other's probe for a running Pi", async (t) => {
+  const { launchSpec, sessionsDir } = await fixture(t);
+  await launchSpec(pr(1));
+  const terminals = createHerdrTerminals({ launchSpec, sessionsDir });
+  for (let round = 0; round < 10; round++) {
+    assert.deepEqual(await Promise.all(Array.from({ length: 8 }, () => terminals.inUse(pr(1).prKey))), Array(8).fill(false));
+  }
+});
+
+test("a Herdr that hangs or is missing is reported in plain words, and soon", async (t) => {
+  const { launchSpec, root, sessionsDir } = await fixture(t);
+  await writeFile(join(root, "hc"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o755 });
+  const openWith = (bin: string) => createHerdrTerminals({ launchSpec, sessionsDir, env: { PI_REVIEW_HERDR_BIN: bin } }).open(pr(1));
+  const started = performance.now();
+  await assert.rejects(openWith(root), /^Error: Herdr did not answer within 10 seconds \(hc ls\)\.$/);
+  assert.ok(performance.now() - started < 30_000);
+  await assert.rejects(openWith(join(root, "missing")), /Herdr is not installed on this computer/);
+});
+
+test("a server with a state file of its own reaches only a Herdr it was given", async (t) => {
+  const { launchSpec, sessionsDir } = await fixture(t);
+  const reached = async (env: NodeJS.ProcessEnv) => {
+    const commands: string[] = [];
+    const run: RunCommand = async (command) => { commands.push(command); throw new Error("stop here"); };
+    await assert.rejects(createHerdrTerminals({ launchSpec, sessionsDir, env, run }).open(pr(1)));
+    return commands;
+  };
+  assert.deepEqual(await reached({}), ["hc"]);
+  assert.deepEqual(await reached({ PI_REVIEW_STATE_PATH: "/tmp/state.json" }), []);
+  // Herdr sets variables of its own in its terminals; half an answer is not a window of the server's own.
+  assert.deepEqual(await reached({ PI_REVIEW_STATE_PATH: "/tmp/state.json", HC_SESSION: "test" }), []);
+  assert.deepEqual(await reached({ PI_REVIEW_STATE_PATH: "/tmp/state.json", HC_SESSION: "test", HERDR_APP_HOME: "/tmp/home" }), ["hc"]);
+  assert.deepEqual(await reached({ PI_REVIEW_STATE_PATH: "/tmp/state.json", PI_REVIEW_HERDR_BIN: "/stand-ins" }), ["/stand-ins/hc"]);
 });
 
 test("the kernel lets one Pi run per session, until it exits, even when it is killed", async (t) => {

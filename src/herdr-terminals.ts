@@ -2,7 +2,7 @@
 
 import { execFile } from "node:child_process";
 import { readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { HERDR_SESSION_PREFIX, type HerdrPiLaunch, type PiTerminalRequest } from "./pi-terminal.js";
@@ -13,6 +13,7 @@ const SESSION_LABEL = "pi-review.session";
 const LOCK_HELD = 75;
 /** Pi waits this long for its lock, so a momentary probe never refuses it. */
 const LOCK_WAIT_SECONDS = 2;
+const COMMAND_TIMEOUT_SECONDS = 10;
 
 /** Lock descriptor 9 on file "$1" (flock(2); macOS ships lockf, Linux flock), waiting $2 seconds. */
 const TAKE_LOCK = `exec 9>>"$1" || exit 1
@@ -40,6 +41,7 @@ export type HerdrTerminalsDeps = {
   launchSpec: (request: PiTerminalRequest) => Promise<HerdrPiLaunch>;
   /** The directory holding one directory per terminal session of the PR. */
   sessionsDir: (prKey: string) => string;
+  env?: NodeJS.ProcessEnv;
   run?: RunCommand;
   logger?: { info: (scope: string, message: string, data?: Record<string, unknown>) => void };
 };
@@ -47,18 +49,37 @@ export type HerdrTerminalsDeps = {
 export type HerdrTerminals = ReturnType<typeof createHerdrTerminals>;
 
 const execFileAsync = promisify(execFile);
-const runCommand: RunCommand = async (command, args) => (await execFileAsync(command, args, { timeout: 60_000, maxBuffer: 16 * 1024 * 1024 })).stdout;
+const runCommand: RunCommand = async (command, args) => (await execFileAsync(command, args, { timeout: COMMAND_TIMEOUT_SECONDS * 1_000, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024 })).stdout;
 
 export function createHerdrTerminals(deps: HerdrTerminalsDeps) {
   const run = deps.run ?? runCommand;
+  const env = deps.env ?? process.env;
   /** One open at a time per session, so a double click focuses what the first click launched. */
   const opening = new Map<string, Promise<unknown>>();
 
+  /** PI_REVIEW_HERDR_BIN holds stand-ins. A test or trial server (custom state) without them needs a Herdr window of its own. */
+  function program(name: "herdr-app" | "hc"): string {
+    if (env.PI_REVIEW_HERDR_BIN) return resolve(env.PI_REVIEW_HERDR_BIN, name);
+    if (env.PI_REVIEW_STATE_PATH == null || (env.HERDR_APP_HOME && env.HC_SESSION)) return name;
+    throw new Error("This Pi Review server has a custom PI_REVIEW_STATE_PATH, so it does not touch your Herdr window. Set HERDR_APP_HOME and HC_SESSION to the window it may use.");
+  }
+
+  async function ask(name: "herdr-app" | "hc", args: string[]): Promise<string> {
+    const path = program(name);
+    try {
+      return await run(path, args);
+    } catch (error) {
+      const { code, killed } = error as { code?: unknown; killed?: boolean };
+      if (code === "ENOENT") throw new Error(`Herdr is not installed on this computer (the server cannot find ${path}).`, { cause: error });
+      if (killed) throw new Error(`Herdr did not answer within ${COMMAND_TIMEOUT_SECONDS} seconds (${name} ${args[0]}).`, { cause: error });
+      throw error;
+    }
+  }
+
   /** Herdr reports a refused command as {"error"} on stdout with a nonzero exit. */
   async function herdr(args: string[]): Promise<Record<string, unknown>> {
-    let failure: (Error & { code?: unknown; stdout?: string; stderr?: string }) | undefined;
-    const stdout = await run("herdr-app", args).catch((error) => { failure = error; return failure?.stdout ?? ""; });
-    if (failure?.code === "ENOENT") throw new Error("Herdr is not installed on this computer (herdr-app is not on the server's PATH).");
+    let failure: (Error & { stdout?: string; stderr?: string }) | undefined;
+    const stdout = await ask("herdr-app", args).catch((error) => { failure = error; return failure?.stdout ?? ""; });
     let reply: Record<string, unknown> | null = null;
     try { reply = JSON.parse(stdout); } catch { /* reported below */ }
     if (typeof reply?.error === "string") throw new Error(reply.error);
@@ -67,7 +88,15 @@ export function createHerdrTerminals(deps: HerdrTerminalsDeps) {
   }
   const command = (name: string, args: Record<string, unknown>) => herdr(["do", name, JSON.stringify(args)]);
 
-  async function lockHeld(sessionDir: string): Promise<boolean> {
+  /** One probe at a time per session: a probe holds the lock for a moment, which a second one would take for Pi. */
+  const probes = new Map<string, Promise<boolean>>();
+  function lockHeld(sessionDir: string): Promise<boolean> {
+    const probe = probes.get(sessionDir) ?? probeLock(sessionDir).finally(() => probes.delete(sessionDir));
+    probes.set(sessionDir, probe);
+    return probe;
+  }
+
+  async function probeLock(sessionDir: string): Promise<boolean> {
     try {
       await run("/bin/sh", ["-c", TAKE_LOCK, "pi-review", join(sessionDir, LOCK_FILE), "0"]);
       return false;
@@ -78,11 +107,11 @@ export function createHerdrTerminals(deps: HerdrTerminalsDeps) {
   }
 
   async function liveTerminal(sessionDir: string): Promise<string | undefined> {
-    const { terminals } = JSON.parse(await run("hc", ["ls", "--json", "--label", `${SESSION_LABEL}=${sessionDir}`])) as { terminals: Array<{ address: string; state: string }> };
+    const { terminals } = JSON.parse(await ask("hc", ["ls", "--json", "--label", `${SESSION_LABEL}=${sessionDir}`])) as { terminals: Array<{ address: string; state: string }> };
     for (const { address, state } of terminals) {
       if (state !== "live") continue;
       // After a crash Herdr restarts a terminal as a plain shell with the same labels; that one no longer runs Pi.
-      const { argv } = JSON.parse(await run("hc", ["get", address, "--json"])) as { argv?: string[] | null };
+      const { argv } = JSON.parse(await ask("hc", ["get", address, "--json"])) as { argv?: string[] | null };
       if (argv?.includes(join(sessionDir, LOCK_FILE))) return address;
     }
     return undefined;
@@ -120,7 +149,7 @@ export function createHerdrTerminals(deps: HerdrTerminalsDeps) {
     }
     if (await lockHeld(spec.sessionDir)) throw new Error("Pi already has this conversation open in a terminal Herdr does not list. Close that terminal first.");
     const terminal = await split(herdrArgv(spec), pane);
-    await run("hc", ["label", terminal, `${SESSION_LABEL}=${spec.sessionDir}`]);
+    await ask("hc", ["label", terminal, `${SESSION_LABEL}=${spec.sessionDir}`]);
     deps.logger?.info("herdr", "terminal launched", { prKey: request.prKey, session: request.session, terminal });
     return { terminal, action: "launched" };
   }
@@ -135,11 +164,13 @@ export function createHerdrTerminals(deps: HerdrTerminalsDeps) {
 
   /** Whether Pi is (or is about to be) open in Herdr on this PR's checkout. Starts no process for a PR never opened there. */
   async function inUse(prKey: string): Promise<boolean> {
-    if ([...opening.keys()].some((key) => key.startsWith(`${prKey}\0`))) return true;
+    const isOpening = () => [...opening.keys()].some((key) => key.startsWith(`${prKey}\0`));
+    if (isOpening()) return true;
     const root = deps.sessionsDir(prKey);
     const names = await readdir(root).catch(() => []);
     const held = await Promise.all(names.filter((name) => name.startsWith(HERDR_SESSION_PREFIX)).map((name) => lockHeld(join(root, name))));
-    return held.includes(true);
+    // A click may have started Pi while the locks were read.
+    return held.includes(true) || isOpening();
   }
 
   return { inUse, open };

@@ -51,7 +51,8 @@ export function createCheckoutPruneApi(deps: CheckoutPruneDeps): CheckoutPruneAp
     const states = await deps.fetchPrStates(local.map((checkout) => checkout.ref));
     return Promise.all(local.map(async (checkout) => {
       const status = pruneStatus(states.get(checkout.prKey));
-      return { ...checkout, status, blocked: await deps.hasLiveTerminal(checkout.prKey) ? "a Pi terminal is open on this PR" : null };
+      const blocked = await deps.hasLiveTerminal(checkout.prKey).then((live) => live ? "a Pi terminal is open on this PR" : null, errorText);
+      return { ...checkout, status, blocked };
     }));
   }
 
