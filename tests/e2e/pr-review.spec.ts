@@ -657,11 +657,11 @@ test("can cancel a slow pull request open", async ({ page }) => {
 
   await page.locator("input").first().fill("https://github.com/example/repo/pull/999");
   await page.getByRole("button", { name: "Open", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
-  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
 
   await expect(page.getByRole("heading", { name: "Review a pull request" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Cancel" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(0);
 });
 
 test("inbox keyboard triage ignores arrow keys aimed at the Your PRs board", async ({ page }) => {
