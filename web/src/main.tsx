@@ -23,6 +23,7 @@ import { createSerialRefresh } from "./lib/serial-refresh";
 import { splitStackBlock } from "./lib/stack";
 import { PytorchQueuesPanel, PytorchWorkflowStrip } from "./components/PytorchWorkflow";
 import { CommentEditContext, ExistingComments, ExistingReviewThread } from "./components/Threads";
+import { PaneStack, type Pane } from "./components/PaneStack";
 import type { PiTerminalTarget } from "./components/PiTerminal";
 import { applyCommentEdit, buildDiffAnnotationIndex, commentLocationLabel, commentTarget, commentThreadDomId, commentedLines, diffAnnotationTargetKey, keepUnmovedThreads, placeLineComments, targetKey, targetLabel, type CommentEdit, type DiffAnnotationIndex, type LineThread } from "./lib/comments";
 import { contextGap, contextRowsFromText, expandContextGap, isTargetInSelection, remainingContext, type ContextGap, type ExpandedGap, parsePatchRows, parsePatchSetSections, targetFromPoint, targetFromRow, type PatchSeedTexts } from "./lib/diff";
@@ -2827,11 +2828,11 @@ function AgentActivityLine({ activity }: { activity: PiAgentActivity | null | un
   return <span className={`agent-activity ${agentActivityTone(liveActivity)}`} role="status"><span className="agent-activity-line"><span className="agent-activity-pulse" aria-hidden="true" />{agentActivityText(liveActivity)}</span>{detail != null && detail.length > 0 && <span className="agent-activity-detail" title={detail}>{detail}</span>}</span>;
 }
 
-function GeneralReviewEntry({ message, prUrl }: { message: AiReviewMessage; prUrl: string }) {
+function GeneralReviewEntry({ message, prUrl, onToggle }: { message: AiReviewMessage; prUrl: string; onToggle: (entry: HTMLDetailsElement) => void }) {
   const [fullscreen, setFullscreen] = useState(false);
   const title = message.title ?? "General review";
   const body = <MarkdownText text={message.text} fileLinks={{ prUrl, snippets: false }} />;
-  return <details className="ai-chat-message general-review" open>
+  return <details className="ai-chat-message general-review" open onToggle={(event) => onToggle(event.currentTarget)}>
     <summary>
       <span className="message-role">{title}</span>
       <Button variant="icon" className="general-review-expand" aria-label={`Expand ${title} to full screen`} title="Expand to full screen" onClick={(event) => { event.preventDefault(); event.stopPropagation(); setFullscreen(true); }}><ScreenFullIcon size={14} /></Button>
@@ -2845,11 +2846,11 @@ function GeneralReviewEntry({ message, prUrl }: { message: AiReviewMessage; prUr
   </details>;
 }
 
-function FocusFindingsList({ prUrl, areas, viewedIds, activeId, jump }: { prUrl: string; areas: FocusArea[]; viewedIds: Record<string, boolean>; activeId: string | null; jump: (area: FocusArea) => void }) {
+function FocusFindingsList({ prUrl, areas, viewedIds, activeId, jump, onToggle }: { prUrl: string; areas: FocusArea[]; viewedIds: Record<string, boolean>; activeId: string | null; jump: (area: FocusArea) => void; onToggle: (open: boolean) => void }) {
   const open = areas.filter((area) => viewedIds[area.id] !== true).length;
   const [expandedId, setExpandedId] = useState<string | null>(() => areas.find(area => area.body && !viewedIds[area.id])?.id ?? null);
   const listId = React.useId();
-  return <details className="focus-findings" open>
+  return <details className="focus-findings" open onToggle={(event) => onToggle(event.currentTarget.open)}>
     <summary><span className="disclosure-chevron" aria-hidden="true">›</span><span className="kicker">Focus findings</span><span className="focus-findings-count">{open} open · {areas.length - open} resolved</span></summary>
     <ol aria-label="Focus findings">{areas.map((area, index) => {
       const resolved = viewedIds[area.id] === true;
@@ -2872,10 +2873,15 @@ function FocusFindingsList({ prUrl, areas, viewedIds, activeId, jump }: { prUrl:
   </details>;
 }
 
+/** localStorage key of the heights chosen for the Pi tab's findings, general review, and terminal. */
+const PI_PANES_KEY = "pi-review-pi-tab-panes";
+
 function AiReviewPanel({ prKey, prUrl, herdrPi, panelFocused, setPanelFocused, review, aiReviewHistory, aiReviewId, showAiReviewRecord, runReview, copyFeedbackPrompt, focusReview, focusScanHistory, focusScanId, showFocusScanRecord, runFocusReview, stopReview, focusAreas, viewedFocusIds, activeFocusAreaId, jumpToFocusArea }: PiPanelProps & { prKey: string; prUrl: string; herdrPi: HerdrPi | null; panelFocused: boolean; setPanelFocused: (focused: boolean) => void; focusAreas: FocusArea[]; activeFocusAreaId: string | null; jumpToFocusArea: (area: FocusArea) => void }) {
   const terminalReview = useContext(PiTerminalPrContext);
   const feedbackCopy = useCopyAction(async () => { await copyFeedbackPrompt(); });
   const [terminalFocused, setTerminalFocused] = useState(false);
+  const [findingsFolded, setFindingsFolded] = useState(false);
+  const [reviewFolded, setReviewFolded] = useState(false);
   const [terminalFocusRequest, setTerminalFocusRequest] = useState(0);
   // Whether "Focus terminal" focused the panel, so "Show review context" restores only a focus it caused.
   const terminalFocusedPanel = useRef(false);
@@ -2930,6 +2936,23 @@ function AiReviewPanel({ prKey, prUrl, herdrPi, panelFocused, setPanelFocused, r
   }
   const focusHistoryOptions = focusScanHistory.map((record, index) => <option key={record.id} value={record.id}>{index === 0 ? "Latest · " : ""}{historyTimestamp(record)} · {focusScanSummary(record)}</option>);
   const aiHistoryOptions = aiReviewHistory.map((record, index) => <option key={record.id} value={record.id}>{index === 0 ? "Latest · " : ""}{historyTimestamp(record)} · Findings</option>);
+  const findings = [
+    !review.running && (focusReview.error && review.progress ? <ReviewPipeline key="pipeline" prKey={prKey} renderTerminal={renderPassTerminal} progress={review.progress} running={false} /> : selectedMain?.provenance?.progress && <ReviewPipeline key="pipeline" prKey={prKey} renderTerminal={renderPassTerminal} progress={selectedMain.provenance.progress} running={false} />),
+    historyOnly && <p key="history-only" className="muted">Copy Feedback omits AI results from other revisions or unmatched review pairs. Your own notes are still included.</p>,
+    focusReview.error === ANALYSIS_STOPPED && <Flash key="stopped" role="status"><strong>Review stopped.</strong> Its agents were stopped and nothing was saved.{(selectedMain || selectedFocus) && " Showing the previously selected results."}</Flash>,
+    focusReview.error && focusReview.error !== ANALYSIS_STOPPED && <Flash key="failed" variant="warning" role="alert"><strong>Review analysis failed.</strong><p>{focusReview.error}</p>{(selectedMain || selectedFocus) && <p>Showing the previously selected results.</p>}{focusReview.rawAnswer && <details><summary>Raw response</summary><pre>{focusReview.rawAnswer}</pre></details>}</Flash>,
+    focusAreas.length > 0 && <FocusFindingsList key={`findings-${focusScanId}`} prUrl={prUrl} areas={focusAreas} viewedIds={viewedFocusIds} activeId={activeFocusAreaId} jump={jumpToFocusArea} onToggle={(open) => setFindingsFolded(!open)} />,
+    !focusReview.running && focusReviewHasNoFindings(focusReview.text) && <Flash key="clean" variant="success" className="focus-review-note clean" role="status"><strong>{focusReview.error ? "Previously selected scan: clean." : "✓ Focus scan clean."}</strong><span>No focus areas reported for this pass.</span>{focusReview.text.trim().toLowerCase() !== "no focus areas found." && <details><summary>Scan notes</summary><MarkdownText text={focusReview.text} fileLinks={{ prUrl }} /></details>}</Flash>,
+    !focusReview.running && focusReviewIsInconclusive(focusReview.text) && <Flash key="inconclusive" variant="warning" className="focus-review-note" role="status">{focusReview.text}</Flash>,
+    !focusReview.running && !focusReview.error && focusReview.text.trim().length > 0 && !focusReviewHasNoFindings(focusReview.text) && !focusReviewIsInconclusive(focusReview.text) && focusAreas.length === 0 && <Flash key="invalid" variant="warning" role="alert"><strong>Focus scan could not be validated.</strong><p>{focusReview.text}</p></Flash>,
+  ];
+  const findingsListFolded = findingsFolded && focusAreas.length > 0;
+  // A folded section keeps only its header's height: the panes around it share the rest.
+  const panes: Pane[] = [
+    ...(findings.some(Boolean) ? [{ id: "findings", label: "findings", minHeight: findingsListFolded ? 40 : 80, resizable: !findingsListFolded, content: <div className="pi-review-findings">{findings}</div> }] : []),
+    ...(reviewMessages.length > 0 ? [{ id: "review", label: "general review", minHeight: reviewFolded ? 40 : 96, resizable: !reviewFolded, content: <div className="ai-chat-messages ai-review-response">{reviewMessages.map((message, index) => <GeneralReviewEntry key={index} message={message} prUrl={prUrl} onToggle={(entry) => setReviewFolded(entry.parentElement?.querySelector(":scope > details[open]") == null)} />)}</div> }] : []),
+    { id: "terminal", label: "Pi terminal", minHeight: herdrPi == null ? 160 : 40, resizable: herdrPi == null, content: terminal },
+  ];
   return <section className={`panel ai-review${viewingHistory ? " viewing-history" : ""}${terminalFocused ? " terminal-focused" : ""}`}>
     <div className="section-head pi-panel-head"><h2>Pi session{viewingHistory && <span className="pi-history-flag" role="status">Viewing earlier run</span>}</h2><Button type="button" variant="muted" className="small-muted-button pi-copy-feedback" title="Copy a feedback prompt for another agent; also archives your local drafts to Review memory" onClick={feedbackCopy.trigger} disabled={feedbackCopy.copying}>{feedbackCopy.copying ? "Copying…" : feedbackCopy.copied ? "Copied feedback prompt" : "Copy feedback prompt"}</Button></div>
     {feedbackCopy.error != null && <Flash variant="danger" className="copy-feedback-error" role="alert">Copy failed: {feedbackCopy.error}</Flash>}
@@ -2945,18 +2968,7 @@ function AiReviewPanel({ prKey, prUrl, herdrPi, panelFocused, setPanelFocused, r
       </div>
     </div>
     {review.running && review.progress != null && <ReviewPipeline prKey={prKey} renderTerminal={renderPassTerminal} progress={review.progress} running stop={stopReview} />}
-    <div className="pi-review-findings">
-      {!review.running && (focusReview.error && review.progress ? <ReviewPipeline prKey={prKey} renderTerminal={renderPassTerminal} progress={review.progress} running={false} /> : selectedMain?.provenance?.progress && <ReviewPipeline prKey={prKey} renderTerminal={renderPassTerminal} progress={selectedMain.provenance.progress} running={false} />)}
-      {historyOnly && <p className="muted">Copy Feedback omits AI results from other revisions or unmatched review pairs. Your own notes are still included.</p>}
-      {focusReview.error === ANALYSIS_STOPPED && <Flash role="status"><strong>Review stopped.</strong> Its agents were stopped and nothing was saved.{(selectedMain || selectedFocus) && " Showing the previously selected results."}</Flash>}
-      {focusReview.error && focusReview.error !== ANALYSIS_STOPPED && <Flash variant="warning" role="alert"><strong>Review analysis failed.</strong><p>{focusReview.error}</p>{(selectedMain || selectedFocus) && <p>Showing the previously selected results.</p>}{focusReview.rawAnswer && <details><summary>Raw response</summary><pre>{focusReview.rawAnswer}</pre></details>}</Flash>}
-      {focusAreas.length > 0 && <FocusFindingsList key={focusScanId} prUrl={prUrl} areas={focusAreas} viewedIds={viewedFocusIds} activeId={activeFocusAreaId} jump={jumpToFocusArea} />}
-      {!focusReview.running && focusReviewHasNoFindings(focusReview.text) && <Flash variant="success" className="focus-review-note clean" role="status"><strong>{focusReview.error ? "Previously selected scan: clean." : "✓ Focus scan clean."}</strong><span>No focus areas reported for this pass.</span>{focusReview.text.trim().toLowerCase() !== "no focus areas found." && <details><summary>Scan notes</summary><MarkdownText text={focusReview.text} fileLinks={{ prUrl }} /></details>}</Flash>}
-      {!focusReview.running && focusReviewIsInconclusive(focusReview.text) && <Flash variant="warning" className="focus-review-note" role="status">{focusReview.text}</Flash>}
-      {!focusReview.running && !focusReview.error && focusReview.text.trim().length > 0 && !focusReviewHasNoFindings(focusReview.text) && !focusReviewIsInconclusive(focusReview.text) && focusAreas.length === 0 && <Flash variant="warning" role="alert"><strong>Focus scan could not be validated.</strong><p>{focusReview.text}</p></Flash>}
-      {reviewMessages.length > 0 && <div className="ai-chat-messages ai-review-response">{reviewMessages.map((message, index) => <GeneralReviewEntry key={index} message={message} prUrl={prUrl} />)}</div>}
-    </div>
-    {terminal}
+    <PaneStack storageKey={PI_PANES_KEY} panes={panes} />
   </section>;
 }
 

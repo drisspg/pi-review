@@ -5723,6 +5723,74 @@ a.stack-chip:hover {
   flex-direction: column;
 }
 
+/* Panes sharing the height left in the panel; components/PaneStack.tsx owns resizing. With too little
+   left for every pane's minimum, the panel scrolls. */
+.pane-stack {
+  display: flex;
+  flex: 1 0 0;
+  flex-direction: column;
+  min-height: var(--pane-stack-min-height);
+  margin-top: var(--space-2);
+}
+
+.pane {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.pane > * {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.pane + .pane { margin-top: var(--space-3); }
+
+/* Default sizes: as tall as the text needs, with a long verdict limited to two fifths and the rest for Pi. */
+.pane.resizable { min-height: var(--pane-min-height); }
+/* Shrink factors stay at 1 or more: below that, flexbox leaves part of an overflow in place. */
+.pane.resizable[data-pane="findings"] { flex: 0 100 auto; }
+.pane.resizable[data-pane="review"] { flex: 0 50 auto; max-height: 40%; }
+.pane.resizable[data-pane="terminal"] { flex: 1 1 220px; }
+/* The last one takes unused height: resized panes fill the stack, so the first drag would jump otherwise. */
+.pane.resizable.fill { flex-grow: 1; max-height: none; }
+/* With its list folded, what is left above it (notes, how the review ran) keeps to its own height. */
+.pane[data-pane="findings"]:not(.resizable) { flex-shrink: 1; min-height: var(--pane-min-height); max-height: 40%; }
+
+.pane-stack.resized > .pane.resizable {
+  flex: var(--pane-weight) 1 0;
+  max-height: none;
+}
+
+.pane-divider {
+  position: relative;
+  flex: 0 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+/* A short grip at rest; the whole line, like the side panel's handle, once it can be dragged. */
+.pane-divider::before {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: 32px;
+  height: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--border);
+  transform: translate(-50%, -50%);
+}
+
+.pane-divider:hover::before,
+.pane-divider:active::before,
+.pane-divider:focus-visible::before {
+  width: 100%;
+  background: var(--accent);
+}
+
 .ai-review .markdown,
 .focus-review .markdown {
   max-height: 360px;
@@ -6126,7 +6194,35 @@ button.focus-area-collapsed {
 }
 
 .ai-review-response {
-  margin-top: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  margin-top: 0;
+  overflow-y: auto;
+}
+
+/* The card is the scroller, so its border and header stay in view at any height. */
+.ai-review-response > .general-review {
+  flex: 1 1 auto;
+  min-height: 72px;
+  padding-block: 0;
+  overflow-y: auto;
+}
+
+.ai-review-response > .general-review:not([open]) { flex: 0 0 auto; min-height: 0; }
+
+.ai-review-response > .general-review > summary {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0;
+  padding-block: 10px var(--space-2);
+  background: inherit;
+}
+
+.ai-review-response > .general-review > .markdown {
+  max-height: none;
+  padding-bottom: 10px;
+  overflow: visible;
 }
 
 .ai-chat-message {
@@ -6165,15 +6261,13 @@ button.focus-area-collapsed {
 
 .pi-review-findings {
   display: grid;
-  flex: 0 1 auto;
+  align-content: start;
   gap: 10px;
-  min-height: 0;
   overflow-y: auto;
 }
 
-.pi-review-findings:empty {
-  display: none;
-}
+/* The pane scrolls, so a taller one shows more of a long finding. */
+.pi-review-findings .markdown { max-height: none; }
 
 /* Each finding's title jumps to its diff; its explanation can be read in place. */
 .focus-findings {
@@ -6292,27 +6386,25 @@ button.focus-area-collapsed {
 
 .pi-terminal-session {
   display: flex;
-  flex: 1 1 300px;
   flex-direction: column;
-  height: auto;
-  min-height: 220px;
   overflow: hidden;
   border: 1px solid var(--border-soft);
   border-radius: var(--radius);
   background: var(--panel2);
 }
 
-.ai-review.terminal-focused {
-  overflow: hidden;
-}
-
-.ai-review.terminal-focused > :not(.pi-terminal-session) {
+.ai-review.terminal-focused > :not(.pane-stack),
+.ai-review.terminal-focused > .pane-stack > :not([data-pane="terminal"]) {
   display: none;
 }
 
-.ai-review.terminal-focused .pi-terminal-session {
-  flex-basis: 100%;
+.ai-review.terminal-focused { overflow: hidden; }
+.ai-review.terminal-focused > .pane-stack { min-height: 0; margin-top: 0; }
+
+.ai-review.terminal-focused > .pane-stack > .pane[data-pane="terminal"] {
+  flex: 1 1 100%;
   min-height: 0;
+  margin-top: 0;
 }
 
 .pi-terminal-session-head {
@@ -6330,11 +6422,6 @@ button.focus-area-collapsed {
 
 .pi-terminal-session-head strong {
   flex: 1;
-}
-
-.pi-terminal-session.in-herdr {
-  flex: 0 0 auto;
-  min-height: 0;
 }
 
 .in-herdr .pi-terminal-session-head {
@@ -7588,6 +7675,9 @@ summary:has(.disclosure-chevron)::-webkit-details-marker {
 }
 
 @media (min-width: 761px) and (max-width: 1100px) {
+  /* Panes share a fixed height; one that followed its content would move while they are resized. */
+  .side:has(> .side-tab-panels > .pi-tab-panel:not([hidden])) { height: 70vh; }
+
   .side-tab-panel.review-tab-panel {
     overflow-y: auto;
   }

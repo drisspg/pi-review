@@ -3348,10 +3348,10 @@ test("runs the right-sidebar Pi review beside the native terminal", async ({ pag
   const comparison = panel.locator(".general-review").getByRole("figure", { name: "Path comparison" });
   await expect(comparison.getByRole("list", { name: "Aligned" }).getByRole("listitem")).toHaveText(["Load full tile", "Write all lanes"]);
   await expect(comparison.getByRole("list", { name: "Remainder" }).getByRole("listitem")).toHaveText(["Load partial tile", "Mask tail lanes"]);
-  const findingsBox = await panel.locator(".pi-review-findings").boundingBox();
+  const reviewBox = await panel.locator(".ai-review-response").boundingBox();
   const terminalBox = await panel.locator(".pi-terminal-session").boundingBox();
-  if (findingsBox == null || terminalBox == null) throw new Error("Missing Pi review layout");
-  expect(findingsBox.y + findingsBox.height).toBeLessThanOrEqual(terminalBox.y + 1);
+  if (reviewBox == null || terminalBox == null) throw new Error("Missing Pi review layout");
+  expect(reviewBox.y + reviewBox.height).toBeLessThanOrEqual(terminalBox.y + 1);
   await Promise.all([
     page.waitForRequest(/\/api\/file\/open$/),
     panel.getByRole("link", { name: "csrc/flash_attn/src/flash_fwd_kernel.h:1276" }).click(),
@@ -3375,7 +3375,7 @@ test("runs the right-sidebar Pi review beside the native terminal", async ({ pag
   await panel.getByRole("button", { name: "Focus terminal" }).click();
   await expect(panel).toHaveClass(/terminal-focused/);
   await expect(panel.locator(".pi-actions")).toBeHidden();
-  await expect(panel.locator(".pi-review-findings")).toBeHidden();
+  await expect(panel.locator(".ai-review-response")).toBeHidden();
   const focusedSide = await page.locator(".side").boundingBox();
   const focusedTerminal = await panel.locator(".pi-terminal-session").boundingBox();
   if (focusedSide == null || focusedTerminal == null) throw new Error("Missing focused Pi terminal layout");
@@ -3384,6 +3384,261 @@ test("runs the right-sidebar Pi review beside the native terminal", async ({ pag
 
   await panel.getByRole("button", { name: "Show review context" }).click();
   await expect(panel).not.toHaveClass(/terminal-focused/);
+});
+
+/** Reopen the PR with a long finding and a long general review, and show its Pi tab. */
+async function openStackedPiTab(page: Page, { url = page.url(), findings = true, paragraphs = 40 } = {}) {
+  await page.route("**/api/pr/open", async (route) => {
+    const data = await (await route.fetch()).json();
+    const record = { id: "stacked", headSha: data.pr.headSha, prKey: data.pr.key, createdAt: "now", updatedAt: "now", ...(findings ? { provenance: { reviewPairId: "stacked" } } : {}) };
+    const lines = (text: string) => Array.from({ length: paragraphs }, (_, index) => `${text} ${index + 1}.`).join("\n\n");
+    const aiReview = { ...record, answer: lines("Verdict paragraph") };
+    const focusScan = findings ? { ...record, areaStates: {}, answer: `## Focus areas\n### ${data.files[0].filename}:1 — Long finding\n${lines("Finding paragraph")}` } : null;
+    await route.fulfill({ json: { ...data, aiReview, aiReviews: [aiReview], focusScan, focusScans: focusScan == null ? [] : [focusScan] } });
+  });
+  // The PR is in the URL fragment, and going to the same URL would not load the page again.
+  await page.goto("about:blank");
+  await page.goto(url);
+  await expect(page.locator(".review-layout")).toBeVisible();
+  await mockNativeTerminal(page);
+  await openSideTab(page, "Pi");
+}
+
+async function paneHeights(page: Page): Promise<Record<string, number>> {
+  return Object.fromEntries(await page.locator(".pane-stack > .pane").evaluateAll((panes) => panes.map((pane) => [(pane as HTMLElement).dataset.pane!, Math.round(pane.getBoundingClientRect().height)])));
+}
+
+/** Heights settle within a pixel: they are rounded, and the panes share fractions of one. */
+async function expectPaneHeights(page: Page, expected: Record<string, number>) {
+  await expect.poll(async () => {
+    const heights = await paneHeights(page);
+    return Object.keys(heights).join() === Object.keys(expected).join() && Object.entries(expected).every(([id, height]) => Math.abs(heights[id] - height) <= 1) ? "as expected" : heights;
+  }, { message: JSON.stringify(expected) }).toBe("as expected");
+}
+
+async function dragDivider(page: Page, name: string, dy: number) {
+  const box = await page.getByRole("separator", { name }).boundingBox();
+  if (box == null) throw new Error(`Missing divider ${name}`);
+  const [x, y] = [box.x + box.width / 3, box.y + box.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + dy, { steps: 8 });
+  await page.mouse.up();
+}
+
+const FINDINGS_DIVIDER = "Resize findings and general review";
+const REVIEW_DIVIDER = "Resize general review and Pi terminal";
+
+test("drags the dividers between the Pi tab's sections, keeps the split across reloads, and resets it", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await openStackedPiTab(page);
+  await expect(page.locator(".xterm-rows")).toContainText("Native Pi ready");
+  const initial = await paneHeights(page);
+  expect(Object.keys(initial)).toEqual(["findings", "review", "terminal"]);
+
+  await dragDivider(page, REVIEW_DIVIDER, -100);
+  const larger = { ...initial, review: initial.review - 100, terminal: initial.terminal + 100 };
+  await expectPaneHeights(page, larger);
+  await dragDivider(page, FINDINGS_DIVIDER, 60);
+  const chosen = { ...larger, findings: larger.findings + 60, review: larger.review - 60 };
+  await expectPaneHeights(page, chosen);
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("");
+
+  // The terminal's grid follows its pane, and Pi is told that size.
+  const cell = await page.locator(".xterm-rows > div").first().evaluate((row) => row.getBoundingClientRect().height);
+  const surface = await page.locator(".pi-tab-panel .pi-native-terminal-surface").evaluate((element) => element.getBoundingClientRect().height);
+  const rows = Math.floor(surface / cell);
+  await expect(page.locator(".xterm-rows > div")).toHaveCount(rows);
+  const messages = await page.evaluate(() => (window as unknown as { __terminalMessages: string[] }).__terminalMessages.map((message) => JSON.parse(message)));
+  expect(messages.filter((message) => message.type === "resize").at(-1).rows).toBe(rows);
+
+  // Each section scrolls inside its own pane, and the general review keeps its header.
+  for (const scroller of [".pi-review-findings", ".general-review"]) {
+    await page.locator(`.pane-stack ${scroller}`).evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    expect(await page.locator(`.pane-stack ${scroller}`).evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  }
+  await expect(page.getByText("Verdict paragraph 40.")).toBeInViewport();
+  await expect(page.locator(".pane-stack").getByText("Finding paragraph 40.")).toBeInViewport();
+  await expect(page.getByRole("button", { name: "Expand General review to full screen" })).toBeInViewport();
+  expect(await page.locator(".ai-review").evaluate((panel) => panel.scrollHeight - panel.clientHeight)).toBeLessThanOrEqual(0);
+
+  await page.unroute("**/api/pr/open");
+  await openStackedPiTab(page);
+  await expectPaneHeights(page, chosen);
+
+  // Neither neighbor shrinks past its minimum, and the third section does not move.
+  await dragDivider(page, REVIEW_DIVIDER, -900);
+  await expectPaneHeights(page, { ...chosen, review: 96, terminal: chosen.terminal + chosen.review - 96 });
+  await dragDivider(page, REVIEW_DIVIDER, 900);
+  await expectPaneHeights(page, { ...chosen, review: chosen.review + chosen.terminal - 160, terminal: 160 });
+
+  await page.getByRole("separator", { name: REVIEW_DIVIDER }).dblclick();
+  await expectPaneHeights(page, initial);
+  expect(await page.evaluate(() => localStorage.getItem("pi-review-pi-tab-panes"))).toBeNull();
+});
+
+test("resizes the Pi tab's sections from the keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await openStackedPiTab(page);
+  const initial = await paneHeights(page);
+  const divider = page.getByRole("separator", { name: FINDINGS_DIVIDER });
+  await divider.focus();
+  const position = () => divider.getAttribute("aria-valuenow").then(Number);
+  const before = await position();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Shift+ArrowUp");
+  await expectPaneHeights(page, { ...initial, findings: initial.findings - 80, review: initial.review + 80 });
+  await expect.poll(position).toBeLessThan(before);
+  await page.keyboard.press("Home");
+  await expectPaneHeights(page, { ...initial, findings: 80, review: initial.findings + initial.review - 80 });
+});
+
+test("resizes the two Pi tab sections that are left when another is folded, absent, or in Herdr", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await openStackedPiTab(page);
+  const dividers = page.locator(".pane-divider");
+  await page.locator(".general-review > summary .message-role").click();
+  await expect(dividers).toHaveCount(1);
+  const folded = await paneHeights(page);
+  expect(folded.review).toBeLessThan(60);
+  await dragDivider(page, "Resize findings and Pi terminal", -120);
+  await expectPaneHeights(page, { ...folded, findings: folded.findings - 120, terminal: folded.terminal + 120 });
+  await page.locator(".general-review > summary .message-role").click();
+  await expect(dividers).toHaveCount(2);
+  const reopened = await paneHeights(page);
+  expect(reopened.review).toBeGreaterThan(200);
+
+  await page.unroute("**/api/pr/open");
+  await openStackedPiTab(page, { findings: false });
+  await expect(dividers).toHaveCount(1);
+  const absent = await paneHeights(page);
+  expect(Object.keys(absent)).toEqual(["review", "terminal"]);
+  await dragDivider(page, REVIEW_DIVIDER, 50);
+  await expectPaneHeights(page, { review: absent.review + 50, terminal: absent.terminal - 50 });
+
+  await page.evaluate(() => localStorage.removeItem("pi-review-pi-tab-panes"));
+  // In Herdr the terminal is only a bar. Below 1100px the panel stacks above the diff.
+  await page.unroute("**/api/pr/open");
+  await page.setViewportSize({ width: 1000, height: 900 });
+  const embedded = new URL(page.url());
+  embedded.searchParams.set("embed", "herdr");
+  await openStackedPiTab(page, { url: embedded.href });
+  await expect(dividers).toHaveCount(1);
+  const herdr = await paneHeights(page);
+  expect(herdr.terminal).toBeLessThan(60);
+  await dragDivider(page, FINDINGS_DIVIDER, 40);
+  await expectPaneHeights(page, { ...herdr, findings: herdr.findings + 40, review: herdr.review - 40 });
+  await page.locator(".focus-findings > summary").click();
+  await expect(dividers).toHaveCount(0);
+  const single = await paneHeights(page);
+  expect(single.findings).toBeLessThan(60);
+  await expectPaneHeights(page, { ...single, review: herdr.findings + herdr.review - single.findings });
+});
+
+test("the first resize of the Pi tab's sections starts from the default sizes, also with little or unused height", async ({ page }) => {
+  const embedded = new URL(page.url());
+  embedded.searchParams.set("embed", "herdr");
+  for (const { height, paragraphs, url } of [
+    { height: 720, paragraphs: 40, url: page.url() }, // Little more than every minimum.
+    { height: 1000, paragraphs: 1, url: embedded.href }, // Text shorter than the panel, and no terminal to take the rest.
+  ]) {
+    await page.setViewportSize({ width: 1600, height });
+    await openStackedPiTab(page, { paragraphs, url });
+    const initial = await paneHeights(page);
+    expect(await page.locator(".ai-review").evaluate((panel) => panel.scrollHeight - panel.clientHeight)).toBeLessThanOrEqual(0);
+    await dragDivider(page, FINDINGS_DIVIDER, 10);
+    await expectPaneHeights(page, { ...initial, findings: initial.findings + 10, review: initial.review - 10 });
+    await page.getByRole("separator", { name: FINDINGS_DIVIDER }).dblclick();
+    await expectPaneHeights(page, initial);
+    await page.unroute("**/api/pr/open");
+  }
+});
+
+test("folding the findings of the Pi tab leaves their height to the other sections", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await openStackedPiTab(page);
+  await dragDivider(page, FINDINGS_DIVIDER, 60);
+  const chosen = await paneHeights(page);
+  await page.locator(".focus-findings > summary").click();
+  await expect(page.locator(".pane-divider")).toHaveCount(1);
+  expect((await paneHeights(page)).findings).toBeLessThan(60);
+  await page.locator(".focus-findings > summary").click();
+  await expectPaneHeights(page, chosen);
+});
+
+test("an interrupted divider drag in the Pi tab is undone and does not go on without the button", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await openStackedPiTab(page);
+  const initial = await paneHeights(page);
+  const stored = () => page.evaluate(() => localStorage.getItem("pi-review-pi-tab-panes"));
+  const box = (await page.getByRole("separator", { name: REVIEW_DIVIDER }).boundingBox())!;
+  const [x, y] = [box.x + 40, box.y + box.height / 2];
+
+  // The divider disappears during the drag. The terminal takes focus once, when it is ready.
+  await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
+  await page.locator(".general-review > summary").focus();
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y - 60, { steps: 4 });
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".pane-divider")).toHaveCount(1);
+  await page.mouse.up();
+  await page.keyboard.press("Enter");
+  await expectPaneHeights(page, initial);
+  const upper = (await page.getByRole("separator", { name: FINDINGS_DIVIDER }).boundingBox())!;
+  await page.mouse.move(x, upper.y + 2);
+  await page.mouse.move(x, upper.y + 8, { steps: 4 });
+  await expectPaneHeights(page, initial);
+  expect(await stored()).toBeNull();
+
+  // The browser takes the touch away.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - 80 }] });
+  await expect.poll(async () => (await paneHeights(page)).terminal).toBeGreaterThan(initial.terminal + 40);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+  await expectPaneHeights(page, initial);
+  expect(await stored()).toBeNull();
+});
+
+test("dragging a Pi tab divider never leaves the WebGL terminal blank for a frame", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await openStackedPiTab(page);
+  const surface = page.locator(".pi-tab-panel .pi-native-terminal-surface");
+  await expect(surface).toHaveAttribute("data-renderer", /webgl|dom/);
+  test.skip(await surface.getAttribute("data-renderer") !== "webgl", "this Chromium has no WebGL");
+  await expect(surface.getByRole("textbox")).toBeFocused();
+  await page.evaluate(() => {
+    const frames = { resized: 0, blank: 0 };
+    Object.assign(window, { __terminalFrames: frames });
+    let drawn = false;
+    const draw = WebGL2RenderingContext.prototype.drawElementsInstanced;
+    WebGL2RenderingContext.prototype.drawElementsInstanced = function (...args) { drawn = true; return draw.apply(this, args); };
+    // Setting its size clears a canvas. The timer runs after the frame that did so.
+    const size = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, "height")!;
+    Object.defineProperty(HTMLCanvasElement.prototype, "height", { ...size, set(height: number) {
+      size.set!.call(this, height);
+      if (this.closest(".pi-tab-panel") == null || this.getContext("webgl2") == null) return;
+      drawn = false;
+      frames.resized += 1;
+      window.setTimeout(() => { if (!drawn) frames.blank += 1; }, 0);
+    } });
+  });
+  const box = (await page.getByRole("separator", { name: REVIEW_DIVIDER }).boundingBox())!;
+  const [x, y] = [box.x + 40, box.y + box.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (let step = 1; step <= 30; step += 1) {
+    await page.mouse.move(x, y - step * 6);
+    // A redraw xterm already has waiting, as when the terminal loses focus or prints.
+    if (step % 5 === 0) await surface.getByRole("textbox").evaluate((input, focus) => focus ? input.focus() : input.blur(), step % 2 === 0);
+    // xterm draws nothing between these, the start and end of a synchronized update.
+    if (step === 11 || step === 18) await emitNativeTerminalMessage(page, { type: "output", data: step === 11 ? "\x1b[?2026h" : "\x1b[?2026l" });
+  }
+  await page.mouse.up();
+  const frames = () => page.evaluate(() => (window as unknown as { __terminalFrames: { resized: number; blank: number } }).__terminalFrames);
+  await expect.poll(async () => (await frames()).resized).toBeGreaterThan(5);
+  expect((await frames()).blank).toBe(0);
 });
 
 test("feedback excludes mismatched and previous-head findings without hiding their history", async ({ page, context }) => {
@@ -3417,7 +3672,7 @@ test("feedback excludes mismatched and previous-head findings without hiding the
   await panel.locator("summary").filter({ hasText: "Review history (" }).click();
   await panel.getByLabel("Review history", { exact: true }).selectOption("legacy-main");
   await expect(panel).toContainText("Legacy maintainer note.");
-  await expect(panel.locator(".pi-review-findings")).not.toContainText("Prior head focus");
+  await expect(panel.locator(".pi-review-findings").filter({ hasText: "Prior head focus" })).toHaveCount(0);
   const legacyCopy = page.waitForRequest(request => request.url().endsWith("/api/pi/prompt") && request.postDataJSON().mode === "review-feedback");
   await panel.locator(".pi-copy-feedback").click();
   expect((await legacyCopy).postDataJSON()).toMatchObject({ globalFeedback: "Legacy maintainer note.", focusAreas: [] });

@@ -140,7 +140,24 @@ export function PiTerminal({ prKey, headSha, session = "main", context, target, 
       fit();
     }).catch((error) => console.warn("Could not load Pi terminal symbols font", error));
 
-    const resizeObserver = new ResizeObserver(fit);
+    // Resizing clears xterm's canvas until xterm draws again, in an animation frame of its own: a fit
+    // after that frame shows a blank terminal, which flickers while the terminal is dragged to another
+    // size. So request the fit's frame first and xterm's second. If xterm had one waiting already, it
+    // draws before the fit; then none is waiting, and the next try is in order. Nor does xterm draw while
+    // Pi is sending a synchronized update (at most a second).
+    let fitFrame = 0;
+    let drawn = false;
+    const renderDisposable = terminal.onRender(() => { drawn = true; });
+    function fitBeforeDraw(): void {
+      drawn = false;
+      fitFrame = window.requestAnimationFrame(() => {
+        fitFrame = 0;
+        if (drawn || terminal.modes.synchronizedOutputMode) fitBeforeDraw();
+        else fit();
+      });
+      terminal.refresh(0, terminal.rows - 1);
+    }
+    const resizeObserver = new ResizeObserver(() => { if (fitFrame === 0) fitBeforeDraw(); });
     resizeObserver.observe(container);
     // Output is watched only while the terminal is on screen: not in a hidden side-panel tab, and not
     // an inline terminal scrolled out of the viewport.
@@ -204,7 +221,9 @@ export function PiTerminal({ prKey, headSha, session = "main", context, target, 
     window.requestAnimationFrame(fit);
     return () => {
       disposed = true;
+      window.cancelAnimationFrame(fitFrame);
       inputDisposable.dispose();
+      renderDisposable.dispose();
       themeObserver.disconnect();
       resizeObserver.disconnect();
       visibilityObserver.disconnect();

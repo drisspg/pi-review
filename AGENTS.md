@@ -154,6 +154,8 @@ web/src/                React frontend (Vite)
                         "Your PRs" board grouped per collapsible repo, newest first, Open / Closed
                         (last 14 days) tabs; j/k ← → m g keyboard triage; opening a PR row marks its thread
                         done))
+                        PaneStack: the Pi tab's findings, general review and terminal, with draggable dividers;
+                        default sizes are in styles.css, the reader's in localStorage (weights: lib/pane-split.ts)
                         UnfinishedComments: text being written (line comments, replies, GitHub comment edits),
                         saved per comment in localStorage as it is typed and synced between tabs. Never part
                         of a review or copied feedback. Folded line markers are derived from it
