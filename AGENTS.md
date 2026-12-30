@@ -129,12 +129,13 @@ src/                    Node server (TypeScript, ESM, run via tsx)
   types.ts              Shared backend types
 web/src/                React frontend (Vite)
   main.tsx              Almost all screens/components: App, AppToolbar, StartPage/PrCard,
-                        ReviewPage, PrHeaderStrip, PrSummary, GuideReview (Review route rail +
-                        the Overview, with Text (default) / Visual tabs (an explicit Visual choice is kept in localStorage): Text is a
-                        terminal-style markdown explanation (explain, EXPLAIN_VERSION, warmed on open),
-                        Visual a model-written show-me HTML page (code-walk, OVERVIEW_VERSION, built on
-                        first visit); shown even without a walkthrough and landed on until the
-                        walkthrough is under way; reviewed stops persist via guide stepStates),
+                        ReviewPage, PrHeaderStrip, PrSummary, GuideReview (always opens on the
+                        explanation: what the PR does, why and how, as show-me markdown (explain,
+                        EXPLAIN_VERSION, the only Guide analysis warmed on open). Its prompt gives a goal and
+                        a length, never a list of sections: a prescribed shape made every PR read the same.
+                        On request only: the walkthrough (guide-review; route rail + stops, reviewed stops
+                        persist via guide stepStates) and, in the options menu, a model-written show-me HTML
+                        page (code-walk, OVERVIEW_VERSION)),
                         FileNavigator, FileDiff/DiffRowView (files marked viewed-and-unchanged
                         start collapsed), ThreadBox, FocusAreaInline,
                         GitHubDraftReviewPanel, ReviewSummary, AiReviewPanel, and the modals
@@ -146,7 +147,7 @@ web/src/                React frontend (Vite)
                         media queries → mermaid/schematic/file snippets
   components/           Small shared pieces (Button→.ui-button, Modal→ModalShell, ActionMenu,
                         Tabs, Threads (resolved GitHub threads start collapsed), Markdown*,
-                        Mermaid, SchematicDiagram, PiTerminal, OverviewPage (the overview in a
+                        Mermaid (a plain figure in text; pan/zoom only in its enlarged view), SchematicDiagram, PiTerminal, OverviewPage (the overview in a
                         sandbox="allow-scripts" frame, CSP blocking all network; its bridge themes it
                         and forwards chip clicks/`j` only on user activation; the new tab frames it in
                         the same sandbox, since a blob URL has the app's origin), PytorchWorkflow (start-page
@@ -197,7 +198,7 @@ ledger; else `.pi-review.local.json` `activityLedgerPath`, honored only without 
 else `<state>.activity.jsonl`; GitHub review sync + `<ledger>.md` year report run only for the default
 state unless `PI_REVIEW_ACTIVITY_SYNC=1`, `=0` disables), `PI_REVIEW_TEST_PORT` (Playwright
 port override), `PI_REVIEW_FAST_TESTS=1` (fast e2e mode),
-`PI_REVIEW_DISABLE_AUTO_REVIEWS=1` (suppress the on-open guide/review/focus warmup — REQUIRED for
+`PI_REVIEW_DISABLE_AUTO_REVIEWS=1` (suppress the on-open review/explanation warmup — REQUIRED for
 any test or probe server, or PR opens will start real Pi jobs),
 `PI_REVIEW_HERDR_BIN` (directory holding the `herdr-app` and `hc` to run instead of the installed ones),
 `PI_REVIEW_SESSION_IDLE_MS` (idle time before a background Pi session's processes stop; default 10 minutes);

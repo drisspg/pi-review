@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
+import { ScreenFullIcon } from "@primer/octicons-react";
 import type mermaidNs from "mermaid";
 
 import { errorMessage } from "../api";
 import { cssVar } from "../lib/dom";
-import { naturalSize, withExactLabelMeasurement } from "../lib/mermaid-svg";
+import { inlineWidth, naturalSize, withExactLabelMeasurement, withOwnIds } from "../lib/mermaid-svg";
 import { isLightTheme } from "../lib/theme";
 import { Button } from "./Button";
+import { ModalShell } from "./Modal";
 
 type PanPoint = { x: number; y: number };
 type DragState = { pointerId: number; startX: number; startY: number; originX: number; originY: number };
@@ -14,8 +16,6 @@ const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 4;
 const ZOOM_STEP = 0.2;
 const FIT_PADDING = 24;
-const MIN_HEIGHT = 200;
-const MAX_HEIGHT = 1600;
 
 type MermaidModule = typeof mermaidNs;
 
@@ -114,19 +114,12 @@ function nextRenderId(): string {
   return `mermaid-${Date.now().toString(36)}-${renderCounter}`;
 }
 
+/** A diagram drawn in the text as a plain figure; pan and zoom live in its enlarged view. */
 export function Mermaid({ code }: { code: string }) {
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [themeTick, setThemeTick] = useState(0);
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState<PanPoint>({ x: 0, y: 0 });
-  const [dragging, setDragging] = useState(false);
-  const [height, setHeight] = useState<number | null>(null);
-  const dragRef = useRef<DragState | null>(null);
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const zoomRef = useRef(1);
-  zoomRef.current = zoom;
-  const applyZoomRef = useRef<(nextZoom: number, anchor?: PanPoint) => void>(() => undefined);
+  const [enlarged, setEnlarged] = useState(false);
   const themeRef = useRef<string>(document.documentElement.dataset.theme ?? "github-dark");
 
   useEffect(() => {
@@ -164,11 +157,7 @@ export function Mermaid({ code }: { code: string }) {
         } finally {
           document.getElementById(`d${renderId}`)?.remove();
         }
-        if (!cancelled) {
-          setSvg(naturalSize(rendered));
-          setZoom(1);
-          setPan({ x: 0, y: 0 });
-        }
+        if (!cancelled) setSvg(naturalSize(rendered));
       } catch (err) {
         if (cancelled) return;
         setSvg(null);
@@ -177,6 +166,34 @@ export function Mermaid({ code }: { code: string }) {
     })();
     return () => { cancelled = true; };
   }, [code, themeTick]);
+
+  if (error != null) {
+    return <div className="mermaid-error">
+      <p>Mermaid render failed: {error}</p>
+      {error.includes("dynamically imported module") && <p>The app was rebuilt underneath this tab — reload the page to fetch the new assets.</p>}
+      <Button variant="muted" onClick={() => setThemeTick((tick) => tick + 1)}>Retry render</Button>
+      <pre><code>{code}</code></pre>
+    </div>;
+  }
+  if (svg == null) return <div className="mermaid-placeholder" aria-label="Rendering diagram" />;
+  return <div className="mermaid-figure" style={{ maxWidth: inlineWidth(svg) }}>
+    <div className="mermaid-rendered" onClick={() => setEnlarged(true)} dangerouslySetInnerHTML={{ __html: svg }} />
+    <Button variant="icon" className="mermaid-enlarge" aria-label="Enlarge diagram" title="Enlarge" onClick={() => setEnlarged(true)}><ScreenFullIcon size={14} /></Button>
+    <ModalShell open={enlarged} onOpenChange={setEnlarged} label="Diagram" className="mermaid-modal"><DiagramCanvas svg={withOwnIds(svg)} /></ModalShell>
+  </div>;
+}
+
+/** The enlarged diagram, fitted to the canvas until the reader pans or zooms. */
+function DiagramCanvas({ svg }: { svg: string }) {
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<PanPoint>({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const dragRef = useRef<DragState | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const zoomRef = useRef(1);
+  zoomRef.current = zoom;
+  const applyZoomRef = useRef<(nextZoom: number, anchor?: PanPoint) => void>(() => undefined);
+  const interactedRef = useRef(false);
 
   /** The drawing's size at zoom 1, or null while it has no layout (e.g. a hidden pane). */
   function baseSize(): { width: number; height: number } | null {
@@ -187,50 +204,29 @@ export function Mermaid({ code }: { code: string }) {
     return size.width > 0 && size.height > 0 ? size : null;
   }
 
-  /** Fit and center the drawing in a canvas of this size. */
-  function fitTo(canvasWidth: number, canvasHeight: number, base: { width: number; height: number }) {
-    const nextZoom = Math.max(MIN_ZOOM, Math.min((canvasWidth - FIT_PADDING * 2) / base.width, (canvasHeight - FIT_PADDING * 2) / base.height, 1.5));
-    setZoom(nextZoom);
-    setPan({ x: (canvasWidth - base.width * nextZoom) / 2, y: Math.max((canvasHeight - base.height * nextZoom) / 2, FIT_PADDING) });
-  }
-
+  /** Fit and center the drawing in the canvas. */
   function fitView() {
     const viewport = viewportRef.current;
     const base = baseSize();
     if (viewport == null || base == null) return;
     interactedRef.current = false;
-    fitTo(viewport.clientWidth, viewport.clientHeight, base);
+    const { clientWidth, clientHeight } = viewport;
+    const nextZoom = Math.max(MIN_ZOOM, Math.min((clientWidth - FIT_PADDING * 2) / base.width, (clientHeight - FIT_PADDING * 2) / base.height, 1.5));
+    setZoom(nextZoom);
+    setPan({ x: (clientWidth - base.width * nextZoom) / 2, y: Math.max((clientHeight - base.height * nextZoom) / 2, FIT_PADDING) });
   }
 
-  // Size the canvas to the diagram at real size where the width allows, so a tall flowchart makes
-  // a tall canvas (read by scrolling the page) instead of shrinking into a short box, and fit it in
-  // the same pass. Redo it when the pane's width changes, until the reader pans or zooms.
-  const interactedRef = useRef(false);
   useEffect(() => {
-    if (svg == null) return;
-    interactedRef.current = false;
     const viewport = viewportRef.current;
     if (viewport == null) return;
-    let frame = 0;
-    let lastWidth = -1;
-    const layout = () => {
-      const base = baseSize();
-      const canvasWidth = viewport.clientWidth;
-      if (base == null || canvasWidth <= 0 || interactedRef.current || canvasWidth === lastWidth) return;
-      lastWidth = canvasWidth;
-      const widthZoom = Math.min((canvasWidth - FIT_PADDING * 2) / base.width, 1);
-      const canvasHeight = Math.round(Math.min(Math.max(base.height * widthZoom + FIT_PADDING * 2, MIN_HEIGHT), MAX_HEIGHT));
-      setHeight(canvasHeight);
-      fitTo(canvasWidth, canvasHeight, base);
-    };
-    frame = requestAnimationFrame(layout);
-    const observer = new ResizeObserver(() => { cancelAnimationFrame(frame); frame = requestAnimationFrame(layout); });
+    interactedRef.current = false;
+    const observer = new ResizeObserver(() => { if (!interactedRef.current) fitView(); });
     observer.observe(viewport);
-    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+    return () => observer.disconnect();
   }, [svg]);
 
-  // The diagram sits in a scrolling page: a plain wheel scrolls it; pinch (ctrl+wheel) or ⌘+wheel
-  // zooms. React's wheel listeners are passive, so preventing the browser zoom needs a native one.
+  // Pinch (ctrl+wheel) or ⌘+wheel zooms. React's wheel listeners are passive, so preventing the
+  // browser zoom needs a native one.
   useEffect(() => {
     const viewport = viewportRef.current;
     if (viewport == null) return;
@@ -262,7 +258,6 @@ export function Mermaid({ code }: { code: string }) {
   }
   applyZoomRef.current = applyZoom;
 
-
   function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -283,15 +278,6 @@ export function Mermaid({ code }: { code: string }) {
     setDragging(false);
   }
 
-  if (error != null) {
-    return <div className="mermaid-error">
-      <p>Mermaid render failed: {error}</p>
-      {error.includes("dynamically imported module") && <p>The app was rebuilt underneath this tab — reload the page to fetch the new assets.</p>}
-      <Button variant="muted" onClick={() => setThemeTick((tick) => tick + 1)}>Retry render</Button>
-      <pre><code>{code}</code></pre>
-    </div>;
-  }
-  if (svg == null) return <div className="mermaid-placeholder" aria-label="Rendering diagram" />;
   return <div className="mermaid-zoom-shell">
     <div className="mermaid-zoom-controls" aria-label="Diagram zoom controls">
       <Button variant="muted" onClick={() => applyZoom(zoom - ZOOM_STEP)}>−</Button>
@@ -303,7 +289,6 @@ export function Mermaid({ code }: { code: string }) {
     <div
       ref={viewportRef}
       className={`mermaid-viewport${dragging ? " dragging" : ""}`}
-      style={height == null ? undefined : { height, minHeight: 0 }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={stopDragging}

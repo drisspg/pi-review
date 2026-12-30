@@ -561,7 +561,8 @@ export function createAnalysisApi(deps: AnalysisApiDeps): AnalysisApi {
       run.result = resultFor(run.kind, previous, context);
       return;
     }
-    const asked = await ask(run, context, run.kind, { prTitle: prs.find(pr => pr.key === run.prKey)?.title ?? run.prKey });
+    const pr = prs.find(pr => pr.key === run.prKey);
+    const asked = await ask(run, context, run.kind, { prTitle: pr?.title ?? run.prKey, prBody: pr?.body });
     run.rawAnswer = asked.answer;
     // Keep only the page: a model may fence it or add a line around it.
     const answer = run.kind === "code-walk" ? extractOverviewHtml(asked.answer) ?? asked.answer : asked.answer;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { PiOpenInHerdrError } from "../../src/herdr-terminals.js";
+import { ANALYSIS_VERSION } from "../../src/analysis-types.js";
 import { createPrApi } from "../../src/pr-api.js";
 import type { AiReviewRecord, DraftReview, FileReviewState, FocusScanRecord, GuideReviewRecord, PullRequestRef, PullRequestReviewData, StoredPullRequest } from "../../src/types.js";
 
@@ -207,6 +208,15 @@ test("PR API cleanup checks checkout removal before disposing sessions or removi
 
   assert.deepEqual(await createPrApi(deps).cleanup("url"), { ok: true, prKey: "github.com/pytorch/pytorch#1", worktreeDir: "/tmp/worktree" });
   assert.deepEqual(calls, ["parse:url", "cleanup:1", "dispose:github.com/pytorch/pytorch#1", "remove:github.com/pytorch/pytorch#1"]);
+});
+
+test("opening a PR leaves out a walkthrough saved by another analysis version", async () => {
+  const { deps } = fakeDeps();
+  const [guide] = await deps.listGuideReviews("pr");
+  deps.listGuideReviews = async () => [{ ...guide, provenance: { runId: "old", version: ANALYSIS_VERSION - 1 } }];
+  assert.equal((await createPrApi(deps).refresh("url")).guideReview, null);
+  deps.listGuideReviews = async () => [{ ...guide, provenance: { runId: "new", version: ANALYSIS_VERSION } }];
+  assert.equal((await createPrApi(deps).refresh("url")).guideReview?.id, "guide");
 });
 
 test("PR API explicit refresh resets the worktree, Pi context, and review response", async () => {

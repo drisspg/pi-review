@@ -187,8 +187,6 @@ test.beforeEach(async ({ page }, testInfo) => {
   openedPr = null;
   // Terminal assertions read xterm's DOM rows; only the WebGL test keeps the default GPU renderer.
   if (!testInfo.title.includes("WebGL")) await page.addInitScript(() => localStorage.setItem("pi-review-terminal-renderer", "dom"));
-  // Guide tests exercise the visual overview page; the text explanation test switches format itself.
-  if (!testInfo.title.includes("Text tab")) await page.addInitScript(() => localStorage.setItem("pi-review-overview-format-v2", "visual"));
   // Unexpected analysis must never escape to live Pi, including after a reload.
   await page.route("**/api/analysis/{start,status}", (route) => route.fulfill({ status: 500, json: { error: "Unmocked analysis request" } }));
   if (testInfo.tags.includes("@walkthrough")) await mockWalkthrough(page);
@@ -2800,6 +2798,12 @@ test("resolves local focus findings only after persistence and reopens them afte
   await expect(focus.getByRole("button", { name: "Resolve focus area: Resolution fixture" })).toBeVisible();
 });
 
+/** The costlier page behind the explanation's options menu. */
+async function openVisualPage(page: Page) {
+  await page.getByRole("button", { name: "Guide options" }).click();
+  await page.getByRole("menuitem", { name: "Visual page" }).click();
+}
+
 async function mockWalkthrough(page: Page) {
   const file = "src/widget.ts";
   const guideText = `### Inspect the change\n- ${file}:1 — New implementation\n- ${file}:2 — Check output\n- ${file}:9 — Outside patch\n- ${file}:2 — Inspect coverage for different sequence lengths`;
@@ -2827,10 +2831,11 @@ async function mockWalkthrough(page: Page) {
 
 test.describe("walkthrough", { tag: "@walkthrough" }, () => {
   test.describe.configure({ mode: "default" });
-  test.beforeEach(async ({ page }) => { await page.getByRole("button", { name: "Guide 1" }).click(); });
+  test.beforeEach(async ({ page }) => { await page.getByRole("button", { name: "Guide", exact: true }).click(); });
+  const start = (page: Page) => page.getByRole("button", { name: /^Walkthrough ·/ }).click();
 
   test("highlights only the HEAD side and reports a missing location", async ({ page }) => {
-    await page.getByRole("button", { name: /Inspect the change/ }).click();
+    await start(page);
     const cue = page.locator(".guide-step-highlight");
     await expect(cue).toHaveCount(1);
     await expect(cue).toHaveAttribute("data-side", "RIGHT");
@@ -2842,7 +2847,7 @@ test.describe("walkthrough", { tag: "@walkthrough" }, () => {
   });
 
   test("completes only after every stop is reviewed, wrapping past the last", async ({ page }) => {
-    await page.getByRole("button", { name: /Inspect the change/ }).click();
+    await start(page);
     const stop = page.locator(".guide-active-stop");
     await stop.getByRole("checkbox").click();
     const last = page.locator(".guide-outline-stop").last();
@@ -2859,8 +2864,8 @@ test.describe("walkthrough", { tag: "@walkthrough" }, () => {
   });
 
   test("keeps the current stop and allows retry after a failed save", async ({ page }) => {
+    await start(page);
     const chapter = page.getByRole("button", { name: /Inspect the change/ });
-    await chapter.click();
     const gate = Promise.withResolvers<void>();
     await page.route("**/api/guide-review/progress", async route => {
       await gate.promise;
@@ -2882,7 +2887,7 @@ test.describe("walkthrough", { tag: "@walkthrough" }, () => {
   });
 
   test("stop shortcuts keep working after clicking a stop in the route", async ({ page }) => {
-    await page.getByRole("button", { name: /Inspect the change/ }).click();
+    await start(page);
     const stop = page.locator(".guide-active-stop");
     await page.locator(".guide-outline-stop").nth(1).click();
     await expect(stop).toContainText("Check output");
@@ -2893,16 +2898,27 @@ test.describe("walkthrough", { tag: "@walkthrough" }, () => {
     await expect(page.locator(".guide-outline-head")).toContainText("1/4 reviewed");
   });
 
-  test("Right Arrow on the Text tab selects and focuses Visual", async ({ page }) => {
-    await page.getByRole("tab", { name: "Text" }).press("ArrowRight");
-    const visual = page.getByRole("tab", { name: "Visual" });
-    await expect(visual).toBeFocused();
-    await expect(visual).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByRole("tabpanel", { name: "Visual" })).toBeVisible();
+  test("the walkthrough stays out of the explanation until asked for, and o returns to it", async ({ page }) => {
+    const explanation = page.getByRole("link", { name: "src/widget.ts:1" });
+    const route = page.getByRole("navigation", { name: "Review route" });
+    await expect(explanation).toBeVisible();
+    await expect(route).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Walkthrough · 4 stops" })).toBeVisible();
+    await page.keyboard.press("j");
+    await expect(page.locator(".guide-active-stop")).toContainText("New implementation");
+    await page.keyboard.press("r");
+    await expect(route.getByText("1/4 reviewed")).toBeVisible();
+    await page.keyboard.press("o");
+    await expect(explanation).toBeVisible();
+    await expect(route).toHaveCount(0);
+    // Resumes at the first stop not yet reviewed.
+    await page.getByRole("button", { name: "Walkthrough · 1/4 reviewed" }).click();
+    await expect(page.locator(".guide-active-stop")).toContainText("Check output");
   });
 
   test("offers progress and direct stop navigation on narrow screens", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
+    await start(page);
     const route = page.getByRole("navigation", { name: "Review route" });
     await expect(route.getByText("0/4 reviewed")).toBeVisible();
     await route.scrollIntoViewIfNeeded();
@@ -2912,14 +2928,18 @@ test.describe("walkthrough", { tag: "@walkthrough" }, () => {
     await expect(route.getByText("0/4 reviewed")).toBeVisible();
   });
 
-  test("keeps all Visual actions on screen at 390px", async ({ page }) => {
+  test("keeps the Guide's actions on screen at 390px", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    for (const name of ["Open in new tab", "Refresh overview"]) {
+    for (const name of [/^Walkthrough ·/, "Guide options"]) {
+      await expect(page.getByRole("button", { name })).toBeInViewport({ ratio: 1 });
+    }
+    await openVisualPage(page);
+    for (const name of ["← Explanation", "Open in new tab", "Refresh visual page"]) {
       await expect(page.getByRole("button", { name })).toBeInViewport({ ratio: 1 });
     }
   });
 
-  test("a Text tab source link opens the editor once per activation", async ({ page }) => {
+  test("an explanation source link opens the editor once per activation", async ({ page }) => {
     let opens = 0;
     await page.route("**/api/file/open", (route) => { opens++; return route.fulfill({ status: 503, json: { error: "Editor unavailable" } }); });
     const link = page.getByRole("link", { name: "src/widget.ts:1" });
@@ -2931,26 +2951,30 @@ test.describe("walkthrough", { tag: "@walkthrough" }, () => {
   });
 
   test("keeps artifacts and progress visible when refresh fails", async ({ page }) => {
+    const explanation = page.getByRole("link", { name: "src/widget.ts:1" });
     const visual = page.frameLocator("iframe.overview-page-frame").getByText("Visual explanation");
-    await expect(visual).toBeVisible();
+    await expect(explanation).toBeVisible();
     await page.route("**/api/analysis/start", route => route.request().postDataJSON().force ? route.fulfill({ status: 503, json: { error: "Refresh timed out" } }) : route.fallback());
-    await page.getByRole("button", { name: "Refresh overview" }).click();
-    await expect(page.getByText(/Overview failed: Refresh timed out/)).toBeVisible();
-    await expect.soft(visual).toBeVisible({ timeout: 1000 });
-    await page.getByRole("tab", { name: "Text" }).click();
-    await page.getByRole("button", { name: "Refresh explanation" }).click();
+    await page.getByRole("button", { name: "Guide options" }).click();
+    await page.getByRole("menuitem", { name: "Refresh explanation" }).click();
     await expect(page.getByText(/Explanation failed: Refresh timed out/)).toBeVisible();
-    await expect.soft(page.getByRole("link", { name: "src/widget.ts:1" })).toBeVisible({ timeout: 1000 });
-    await page.getByRole("button", { name: /Inspect the change/ }).click();
+    await expect.soft(explanation).toBeVisible({ timeout: 1000 });
+    await openVisualPage(page);
+    await expect(visual).toBeVisible();
+    await page.getByRole("button", { name: "Refresh visual page" }).click();
+    await expect(page.getByText(/Visual page failed: Refresh timed out/)).toBeVisible();
+    await expect.soft(visual).toBeVisible({ timeout: 1000 });
+    await page.getByRole("button", { name: "← Explanation" }).click();
+    await start(page);
     await page.locator(".guide-active-stop").getByRole("checkbox").click();
     await page.getByRole("button", { name: "Refresh walkthrough" }).click();
-    await expect(page.getByText(/Guide generation failed: Refresh timed out/)).toBeVisible();
+    await expect(page.getByText(/Walkthrough failed: Refresh timed out/)).toBeVisible();
     await expect.soft(page.locator(".guide-outline-head")).toContainText("1/4 reviewed", { timeout: 1000 });
     await expect(page.locator(".guide-active-stop")).toContainText("Check output", { timeout: 1000 });
   });
 
   test("a long stop title does not clip the route count", async ({ page }) => {
-    await page.getByRole("button", { name: /Inspect the change/ }).click();
+    await start(page);
     const route = page.getByRole("navigation", { name: "Review route" });
     const count = route.getByText("0/4 reviewed");
     const box = (await route.boundingBox())!;
@@ -2961,63 +2985,98 @@ test.describe("walkthrough", { tag: "@walkthrough" }, () => {
   });
 });
 
-test("shows the overview page even when the walkthrough could not be built", async ({ page }) => {
-  // Neither run is saved, so later tests still start without an overview or walkthrough.
+test("the walkthrough is built only on request, and a failed build leaves the explanation readable", async ({ page }) => {
+  // Neither run is saved, so later tests still start without an explanation or walkthrough.
+  const kinds: AnalysisKind[] = [];
   await page.route("**/api/analysis/start", async (route) => {
     const input = route.request().postDataJSON() as { prKey: string; headSha: string; kind: AnalysisKind };
+    kinds.push(input.kind);
     const base = { id: `unsaved-${input.kind}`, prKey: input.prKey, headSha: input.headSha, kind: input.kind, startedAt: new Date().toISOString() };
     if (input.kind === "guide-review") return route.fulfill({ json: { run: { ...base, status: "invalid", error: "The walkthrough contains missing or invalid review stops." } } });
-    if (input.kind !== "code-walk") return route.fallback();
-    const record = { id: "unsaved-overview", prKey: input.prKey, headSha: input.headSha, answer: "<!doctype html><html><head></head><body><h2>1. Only the overview</h2></body></html>", createdAt: base.startedAt, updatedAt: base.startedAt };
-    await route.fulfill({ json: { run: { ...base, status: "complete", result: { kind: "code-walk", record } } } });
+    if (input.kind !== "explain") return route.fallback();
+    const record = { id: "unsaved-explain", prKey: input.prKey, headSha: input.headSha, answer: "Only the explanation.", createdAt: base.startedAt, updatedAt: base.startedAt };
+    await route.fulfill({ json: { run: { ...base, status: "complete", result: { kind: "explain", record } } } });
   });
-  await page.getByRole("button", { name: "Guide" }).click();
+  await page.getByRole("button", { name: "Guide", exact: true }).click();
   const guide = page.getByRole("main", { name: "Guided review" });
-  await expect(guide.frameLocator("iframe.overview-page-frame").getByRole("heading", { name: "1. Only the overview" })).toBeVisible();
-  await expect(guide.getByRole("status").filter({ hasText: "missing or invalid review stops" })).toBeVisible();
+  await expect(guide.getByText("Only the explanation.")).toBeVisible();
+  expect(kinds).toEqual(["explain"]);
+  await guide.getByRole("button", { name: "Build walkthrough" }).click();
+  await expect(guide.getByRole("alert").filter({ hasText: "missing or invalid review stops" })).toBeVisible();
+  await expect(guide.getByText("Only the explanation.")).toBeVisible();
   await expect(guide.getByRole("button", { name: "Build walkthrough" })).toBeEnabled();
 });
 
-test("the overview opens on the Text tab with a terminal-style explanation and remembers a switch to Visual", async ({ page }) => {
+test("the Guide opens on the explanation, whose diagrams are plain figures that enlarge to pan and zoom", async ({ page }) => {
   let explainRequests = 0;
   await mockAnalysis(page, "explain", () => {
     explainRequests += 1;
-    return "Widens the CPU micro-GEMM tiles so Q @ Kᵀ takes the faster kernel.\n\n```mermaid\nflowchart TD\n  a[unpacked path] --> b{q_len < 16?}\n  b -- yes --> c[1x16]\n  b -- no --> d[8 x block_n]\n```\n\n### 1. Why it is faster\n\n```diff\n- BLOCK_M = 1  -> 24 * 1 > D is false\n+ BLOCK_M = 8  -> 24 * 8 > D is true\n```\n\n### 2. Files touched\n\n```text\ntorch/_inductor/codegen/\n`-- cpp_micro_gemm.py   # dispatch\n```";
+    return "Widens the CPU micro-GEMM tiles so Q @ Kᵀ takes the faster kernel.\n\n```mermaid\nflowchart TD\n  a[unpacked path] --> b{q_len < 16?}\n  b -- yes --> c[1x16]\n  b -- no --> d[8 x block_n]\n```\n\n### Wider tiles pass the cost check\n\n```diff\n- BLOCK_M = 1  -> 24 * 1 > D is false\n+ BLOCK_M = 8  -> 24 * 8 > D is true\n```";
   });
-  await page.route("**/api/analysis/start", async (route) => {
-    const input = route.request().postDataJSON() as { kind: AnalysisKind };
-    if (input.kind === "guide-review") return route.fulfill({ json: { run: { id: "no-guide", kind: "guide-review", status: "invalid", error: "No walkthrough in this test.", startedAt: new Date().toISOString() } } });
-    return route.fallback();
-  });
-  await page.getByRole("button", { name: "Guide" }).click();
+  await page.getByRole("button", { name: "Guide", exact: true }).click();
   const guide = page.getByRole("main", { name: "Guided review" });
-  await expect(guide.getByRole("tab", { name: "Text" })).toHaveAttribute("aria-selected", "true");
-  await expect(guide.getByRole("heading", { name: "1. Why it is faster" })).toBeVisible();
-  await expect(guide.locator(".overview-text")).toContainText("BLOCK_M = 8");
-  // Each section is its own card, and diff lines are tinted by kind.
-  await expect(guide.locator(".overview-text .markdown-section")).toHaveCount(2);
+  await expect(guide.getByRole("heading", { name: "Wider tiles pass the cost check" })).toBeVisible();
   await expect(guide.locator(".overview-text .md-diff-add")).toHaveText("+ BLOCK_M = 8  -> 24 * 8 > D is true");
   await expect(guide.locator(".overview-text .md-diff-del")).toHaveCount(1);
-  // A plain wheel over the flow diagram scrolls the page; pinch (ctrl+wheel) zooms the diagram.
-  const zoom = guide.locator(".mermaid-zoom-controls > span");
-  await expect(guide.locator(".mermaid-rendered svg")).toBeVisible();
+  await expect(guide.locator("iframe.overview-page-frame")).toHaveCount(0);
+
+  const figure = guide.locator(".mermaid-figure");
+  await expect(figure.locator("svg").first()).toBeVisible();
+  await expect(page.locator(".mermaid-zoom-controls")).toHaveCount(0);
+  await figure.getByRole("button", { name: "Enlarge diagram" }).click();
+  const dialog = page.getByRole("dialog", { name: "Diagram" });
+  const zoom = dialog.locator(".mermaid-zoom-controls > span");
+  const canvas = (await dialog.locator(".mermaid-viewport").boundingBox())!;
+  const drawing = (await dialog.locator(".mermaid-rendered svg").boundingBox())!;
+  expect(drawing.y).toBeGreaterThanOrEqual(canvas.y);
+  expect(drawing.y + drawing.height).toBeLessThanOrEqual(canvas.y + canvas.height);
+  const ids = await page.locator(".mermaid-rendered svg").evaluateAll((svgs) => svgs.map((svg) => svg.id));
+  expect(new Set(ids).size).toBe(2);
   const fitted = await zoom.textContent();
-  const canvas = (await guide.locator(".mermaid-viewport").boundingBox())!;
   await page.mouse.move(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2);
-  await page.mouse.wheel(0, 200);
-  await expect(zoom).toHaveText(fitted!);
+  await page.mouse.down();
+  await page.mouse.move(canvas.x + canvas.width / 2 + 60, canvas.y + canvas.height / 2);
+  await page.mouse.up();
+  await expect.poll(async () => (await dialog.locator(".mermaid-rendered svg").boundingBox())!.x - drawing.x).toBeCloseTo(60, 0);
   await page.keyboard.down("Control");
   await page.mouse.wheel(0, -200);
   await page.keyboard.up("Control");
   await expect(zoom).not.toHaveText(fitted!);
-  await expect(guide.getByRole("button", { name: "Refresh explanation" })).toBeEnabled();
-  await expect(guide.locator("iframe.overview-page-frame")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(guide.getByRole("heading", { name: "Wider tiles pass the cost check" })).toBeVisible();
   expect(explainRequests).toBe(1);
+});
 
-  await guide.getByRole("tab", { name: "Visual" }).click();
-  await page.getByRole("button", { name: "Diff" }).click();
-  await page.getByRole("button", { name: "Guide" }).click();
-  await expect(page.getByRole("main", { name: "Guided review" }).getByRole("tab", { name: "Visual" })).toHaveAttribute("aria-selected", "true");
+test("panning a diagram enlarged from a comment preview keeps the comment open", async ({ page }) => {
+  const rows = await openFileWithAddedRows(page, 1);
+  await rows.first().click();
+  const thread = page.locator(".local-thread");
+  await thread.getByRole("textbox", { name: "Review comment" }).fill("```mermaid\nflowchart LR\n  a --> b\n```");
+  await thread.getByRole("tab", { name: "Preview" }).click();
+  await thread.getByRole("button", { name: "Enlarge diagram" }).click();
+  const dialog = page.getByRole("dialog", { name: "Diagram" });
+  await dialog.locator(".mermaid-viewport").click();
+  await dialog.getByRole("button", { name: "Fit" }).click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(thread).toBeVisible();
+});
+
+test("a rebuilt walkthrough opens at its own first stop, not at the old one's position", { tag: "@walkthrough" }, async ({ page }) => {
+  await page.route("**/api/analysis/start", (route) => {
+    const { kind, prKey, headSha } = route.request().postDataJSON();
+    if (kind !== "guide-review") return route.fallback();
+    const answer = "### Rebuilt chapter\n- src/widget.ts:2 — Rebuilt first stop\n- src/widget.ts:1 — Rebuilt second stop";
+    return route.fulfill({ json: { run: { status: "complete", kind, prKey, headSha, result: { kind, record: { id: "rebuilt", prKey, headSha, answer, stepStates: {} } } } } });
+  });
+  await page.getByRole("button", { name: "Guide", exact: true }).click();
+  await page.getByRole("button", { name: /^Walkthrough ·/ }).click();
+  await page.locator(".guide-outline-stop").nth(1).click();
+  await expect(page.locator(".guide-active-stop")).toContainText("Check output");
+  await page.getByRole("button", { name: "Refresh walkthrough" }).click();
+  await expect(page.locator(".guide-active-stop")).toContainText("Rebuilt first stop");
 });
 
 test("runs a separate focus areas review and opens native focus terminals", async ({ page }) => {
@@ -3079,6 +3138,7 @@ test("runs a separate focus areas review and opens native focus terminals", asyn
     // The script posts a chip message unprompted; only a click may open the editor.
     return `<!doctype html><html><head><style>:root[data-theme="dark"] h2 { color: rgb(1, 2, 3); }</style></head><body><h2>1. Walk map</h2><a href="#" data-ref="${path}:${line}">${path}:${line}</a><script>parent.postMessage({ type: "pi-review-ref", ref: "Makefile:1" }, "*")</script></body></html>`;
   });
+  await mockAnalysis(page, "explain", "What it does.");
   await mockAnalysis(page, "guide-review", () => {
     guideRequests += 1;
     return `## Review guide\n### 1. Core path\nFollow the implementation from selection through validation.\n- ${path}:${line}-${Number.parseInt(line, 10) + 1} — Core implementation\n  Start with the changed tiling condition and follow how it selects the implementation path.\n- ${path}:${line} — Validation path\n  Finish by checking that tests cover the intended behavior.`;
@@ -3086,13 +3146,16 @@ test("runs a separate focus areas review and opens native focus terminals", asyn
   await page.route(/\/api\/file\/open$/, (route) => route.fulfill({ json: { target: "opened" } }));
   const editorOpens: unknown[] = [];
   page.on("request", (request) => { if (request.url().endsWith("/api/file/open")) editorOpens.push(request.postDataJSON()); });
-  await page.getByRole("button", { name: "Guide" }).click();
+  await page.getByRole("button", { name: "Guide", exact: true }).click();
   const guide = page.getByRole("main", { name: "Guided review" });
-  // A walkthrough that hasn't started opens on the overview page, themed like the app.
+  await guide.getByRole("button", { name: "Build walkthrough" }).click();
+  await expect(guide.getByRole("button", { name: "Walkthrough · 2 stops" })).toBeVisible();
+  // The visual page is themed like the app.
+  await openVisualPage(page);
   const overviewPage = guide.frameLocator("iframe.overview-page-frame");
   await expect(guide.locator("iframe.overview-page-frame")).toHaveAttribute("sandbox", "allow-scripts");
   await expect(overviewPage.getByRole("heading", { name: "1. Walk map" })).toHaveCSS("color", "rgb(1, 2, 3)");
-  // The page's own load-time post, inside the Guide click's activation window, opens nothing.
+  // The page's own load-time post, inside the menu click's activation window, opens nothing.
   await page.waitForTimeout(300);
   expect(editorOpens).toEqual([]);
   const [opened] = await Promise.all([page.waitForRequest(/\/api\/file\/open$/), overviewPage.getByRole("link", { name: `${path}:${line}` }).click()]);
@@ -3136,15 +3199,18 @@ test("runs a separate focus areas review and opens native focus terminals", asyn
   await page.keyboard.press("j");
   await expect(guide.locator(".guide-active-stop")).toContainText("Validation path");
 
-  await guide.getByRole("combobox", { name: "Review route stop" }).selectOption("overview");
+  await guide.getByRole("combobox", { name: "Review route stop" }).selectOption("explanation");
+  await openVisualPage(page);
   await expect(overviewPage.getByRole("heading", { name: "1. Walk map" })).toBeVisible();
 
   await page.reload();
   await expect(page.locator(".review-layout")).toBeVisible({ timeout: 60_000 });
-  await page.getByRole("button", { name: "Guide 1" }).click();
+  await page.getByRole("button", { name: "Guide", exact: true }).click();
+  await page.getByRole("button", { name: "Walkthrough · 2/2 reviewed" }).click();
   await expect(page.getByRole("main", { name: "Guided review" })).toContainText("2/2 stops");
   await expect(page.getByRole("main", { name: "Guided review" }).locator(".guide-live-diff .file")).toBeVisible();
-  await page.getByRole("combobox", { name: "Review route stop" }).selectOption("overview");
+  await page.getByRole("combobox", { name: "Review route stop" }).selectOption("explanation");
+  await openVisualPage(page);
   await expect(page.getByRole("main", { name: "Guided review" }).frameLocator("iframe.overview-page-frame").getByRole("heading", { name: "1. Walk map" })).toBeVisible();
   expect(overviewRequests).toBe(1);
   // Focus terminals open on demand, so keep the page taller than the viewport for the sticky check.
@@ -3852,12 +3918,8 @@ test("Escape leaves a line comment: empty closes it, unfinished folds into its m
 });
 
 
-test("opening a PR warms the default Text tab's explanation in the background (Text tab default)", { tag: "@auto-reviews" }, async () => {
-  await expect.poll(() => autoStartedKinds.toSorted()).toEqual(["explain", "guide-review", "main-review"]);
-});
-
-test("a reviewer who chose Visual gets the Visual page warmed too, still with the explanation", { tag: "@auto-reviews" }, async () => {
-  await expect.poll(() => autoStartedKinds.toSorted()).toEqual(["code-walk", "explain", "guide-review", "main-review"]);
+test("opening a PR warms the review and the explanation, not the walkthrough or visual page", { tag: "@auto-reviews" }, async () => {
+  await expect.poll(() => autoStartedKinds.toSorted()).toEqual(["explain", "main-review"]);
 });
 
 test("the emergency stop cancels a running review and says nothing was saved", async ({ page }) => {
@@ -3978,7 +4040,6 @@ test.describe("beside a Pi that runs elsewhere", () => {
     });
     await page.addInitScript(() => {
       localStorage.setItem("pi-review-terminal-renderer", "dom");
-      localStorage.setItem("pi-review-overview-format-v2", "text");
     });
     const opened = page.waitForResponse((response) => response.url().endsWith("/api/pr/open"));
     await page.goto(`/${search}#/review?pr=${encodeURIComponent(prUrl)}`);
@@ -4049,9 +4110,9 @@ test.describe("beside a Pi that runs elsewhere", () => {
 
     await page.getByRole("button", { name: /^Guide/ }).click();
     await expect(page.getByText("A fixed explanation for the embed test.")).toBeVisible();
-    await page.getByRole("tab", { name: "Visual" }).click();
+    await openVisualPage(page);
     await expect(page.frameLocator("iframe.overview-page-frame").getByText("A fixed visual page.")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Refresh overview" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Refresh visual page" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Open in new tab" })).toHaveCount(0);
     expect(pr.inPage).toEqual([expect.stringMatching(/^inline-/)]);
   });

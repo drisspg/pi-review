@@ -52,13 +52,6 @@ import "@primer/primitives/dist/css/functional/themes/dark-dimmed.css";
 import "@primer/primitives/dist/css/functional/themes/light.css";
 import "./styles.css";
 
-/**
- * The overview format the reviewer chose. Text is the default and always warmed on open; an
- * explicit switch is remembered, and a Visual choice also warms the Visual page. (The -v2 key
- * reset earlier saved Visual choices to the Text default.)
- */
-const OVERVIEW_FORMAT_KEY = "pi-review-overview-format-v2";
-
 type DiffViewMode = "unified" | "split";
 type GuideRun = Pick<FocusReview, "running" | "error">;
 type SaveGuideProgress = (stepId: string, reviewed: boolean) => Promise<void>;
@@ -350,7 +343,7 @@ type PiPanelProps = {
   runReview: () => Promise<void>;
   copyFeedbackPrompt: (overallBody?: string) => Promise<boolean>;
   guideReview: GuideRun;
-  runGuideReview: () => Promise<void>;
+  runGuideReview: (force?: boolean) => Promise<void>;
   focusReview: FocusReview;
   focusScanHistory: FocusScanRecord[];
   focusScanId: string | null;
@@ -728,7 +721,7 @@ function App() {
         event.preventDefault();
         return;
       }
-      if (event.target instanceof Element && event.target.closest(".inline-thread") == null) collapseThreads();
+      if (event.target instanceof Element && event.target.closest(".inline-thread, .review-modal, .review-modal-card") == null) collapseThreads();
     }
 
     function updateWindowDrag(event: MouseEvent) {
@@ -1247,9 +1240,8 @@ function App() {
   /** The backend decides freshness and joins existing work, including after navigation/reload. */
   async function runAutomaticPiReviews(nextReview: OpenResponse) {
     if (!(await autoReviewsEnabled())) return;
-    // The Text explanation is always warmed in the background, so the default view is ready when opened;
-    // the costlier Visual page is warmed too only for a reviewer who chose it, and otherwise builds on demand.
-    const kinds: AnalysisKind[] = ["main-review", "guide-review", "explain", ...(localStorage.getItem(OVERVIEW_FORMAT_KEY) === "visual" ? ["code-walk" as const] : [])];
+    // Warm what the Guide opens on; its walkthrough and visual page are built when asked for.
+    const kinds: AnalysisKind[] = ["main-review", "explain"];
     await Promise.all(kinds.map((kind) => runAnalysisFor(nextReview, kind, false)));
   }
 
@@ -1265,8 +1257,8 @@ function App() {
     if (review != null && !focusReview.running) await runAnalysisFor(review, "focus-review", true);
   }
 
-  async function runGuideReview() {
-    if (review != null && !guideReview.running) await runAnalysisFor(review, "guide-review", true);
+  async function runGuideReview(force = true) {
+    if (review != null && !guideReview.running) await runAnalysisFor(review, "guide-review", force);
   }
 
   /** Unforced, the server reuses a current saved artifact and rebuilds a stale or missing one. */
@@ -1770,7 +1762,6 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
     if (mode === "guide") {
       setSideFocused(false);
       setSideCollapsed(true);
-      if (!guideText && !props.piPanel.guideReview.running) void props.piPanel.runGuideReview();
     }
   }
   useEffect(() => {
@@ -1875,7 +1866,7 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
         <div className="review-bar files-toolbar">
           <a className="review-home" aria-label="Home" title="Home (all reviews and inbox)" href={homeHash} onClick={(event) => { if (!isPlainLeftClick(event)) return; event.preventDefault(); props.goHome(); }}>π</a>
           <nav className="review-mode-tabs" aria-label="Review view">
-            <button type="button" className={reviewMode === "guide" ? "active" : ""} aria-pressed={reviewMode === "guide"} onClick={() => selectReviewMode("guide")}>Guide{guideChapters.length > 0 ? ` ${guideChapters.length}` : ""}</button>
+            <button type="button" className={reviewMode === "guide" ? "active" : ""} aria-pressed={reviewMode === "guide"} onClick={() => selectReviewMode("guide")}>Guide</button>
             <button type="button" className={reviewMode === "diff" ? "active" : ""} aria-pressed={reviewMode === "diff"} onClick={() => selectReviewMode("diff")}>Diff</button>
           </nav>
           {reviewMode === "diff" && <FileNavigator files={diffFiles} fileReviews={props.review.fileReviews} openFiles={props.openFiles} setOpenFiles={props.setOpenFiles} />}
@@ -1898,7 +1889,7 @@ function ReviewPage({ threads, setActiveFocusAreaId, ...props }: DiffProps & { r
           </div>
         </div>
         {herdrPi?.error != null && <Flash variant="danger" role="alert">Could not open Pi in Herdr: {herdrPi.error}</Flash>}
-        {reviewMode === "guide" ? <GuideReview key={props.review.guideReview?.id ?? pr.headSha} review={props.review} chapters={guideChapters} guideReview={props.piPanel.guideReview} runGuideReview={props.piPanel.runGuideReview} overview={props.overview} runOverview={props.runOverview} explain={props.explain} runExplain={props.runExplain} onProgress={props.saveGuideProgress} renderDiff={renderGuideDiff} /> : <main className="files">
+        {reviewMode === "guide" ? <GuideReview key={pr.headSha} review={props.review} chapters={guideChapters} guideReview={props.piPanel.guideReview} runGuideReview={props.piPanel.runGuideReview} overview={props.overview} runOverview={props.runOverview} explain={props.explain} runExplain={props.runExplain} onProgress={props.saveGuideProgress} renderDiff={renderGuideDiff} /> : <main className="files">
           <UnplacedComments comments={unsentComments.filter(({ unplaced }) => unplaced)} />
           <PrSummary pr={props.review.pr} />
           {interdiffError != null && <div className="interdiff-banner" role="status">
@@ -2005,44 +1996,53 @@ function PrSummary({ pr }: { pr: StoredPullRequest }) {
 function focusAreaLocation(area: Pick<FocusArea, "path" | "startLine" | "endLine">): string {  return `${area.path}:${area.startLine === area.endLine ? area.startLine : `${area.startLine}-${area.endLine}`}`;
 }
 
-function GuideReview({ review, chapters, guideReview, runGuideReview, overview, runOverview, explain, runExplain, onProgress, renderDiff }: { review: OpenResponse; chapters: GuideChapter[]; guideReview: GuideRun; runGuideReview: () => Promise<void>; overview: FlowDag; runOverview: (force?: boolean) => Promise<void>; explain: FlowDag; runExplain: (force?: boolean) => Promise<void>; onProgress: SaveGuideProgress; renderDiff: (step: FocusArea) => ReactNode }) {
+function GuideReview({ review, chapters, guideReview, runGuideReview, overview, runOverview, explain, runExplain, onProgress, renderDiff }: { review: OpenResponse; chapters: GuideChapter[]; guideReview: GuideRun; runGuideReview: (force?: boolean) => Promise<void>; overview: FlowDag; runOverview: (force?: boolean) => Promise<void>; explain: FlowDag; runExplain: (force?: boolean) => Promise<void>; onProgress: SaveGuideProgress; renderDiff: (step: FocusArea) => ReactNode }) {
   const states = review.guideReview?.stepStates;
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const walkthrough = useMemo(() => chapters.flatMap((chapter, chapterIndex) => chapter.steps.map((step) => ({ chapter, chapterIndex, step }))), [chapters]);
   const reviewedCount = walkthrough.filter(({ step }) => states?.[step.id]?.reviewed).length;
-  // This component is keyed by the saved guide: orient on Overview, or resume a started route.
   const firstOutstanding = walkthrough.find(({ step }) => !states?.[step.id]?.reviewed) ?? walkthrough[0];
-  const [selectedId, setSelectedId] = useState(() => reviewedCount ? firstOutstanding.step.id : "overview");
-  const activeIndex = walkthrough.findIndex(({ step }) => step.id === selectedId);
+  // The explanation is what the Guide opens on; the visual page and the walkthrough open on request.
+  const [view, setView] = useState<"explanation" | "visual" | "walkthrough">("explanation");
+  // Step ids are positions, so a stop belongs to one saved guide; a rebuilt guide starts at its first open stop.
+  const guideId = review.guideReview?.id;
+  const [stop, setStop] = useState<{ guideId?: string; stepId: string } | null>(null);
+  const stopId = stop != null && stop.guideId === guideId ? stop.stepId : firstOutstanding?.step.id;
+  const activeIndex = view === "walkthrough" ? walkthrough.findIndex(({ step }) => step.id === stopId) : -1;
   const active = walkthrough[activeIndex];
-  const overviewSelected = active == null;
+  const showVisual = view === "visual";
+  const showExplanation = active == null && !showVisual;
   const complete = reviewedCount > 0 && reviewedCount === walkthrough.length;
   const nextOutstanding = nextUnreviewedStop(walkthrough, activeIndex, states);
   const activeReviewed = active != null && states?.[active.step.id]?.reviewed === true;
 
   const [askingPi, setAskingPi] = useState(false);
   const overviewHtml = isOverviewHtml(overview.text);
-  // Text (a terminal-style explanation) or Visual (the overview page); only an explicit switch is saved.
-  const [overviewFormat, setOverviewFormatState] = useState<"text" | "visual">(() => localStorage.getItem(OVERVIEW_FORMAT_KEY) === "visual" ? "visual" : "text");
-  const setOverviewFormat = (format: "text" | "visual") => {
-    localStorage.setItem(OVERVIEW_FORMAT_KEY, format);
-    setOverviewFormatState(format);
-  };
-  const showVisual = overviewFormat === "visual";
 
-  // Showing a format (or a new HEAD) asks the server for it unforced: a current saved artifact is
-  // reused, and a missing or stale one (older version, pre-page markdown overview) is rebuilt.
+  // Showing either asks the server for it unforced: a current saved artifact is reused, and a
+  // missing or stale one (older version, pre-page markdown overview) is rebuilt.
   useEffect(() => {
-    if (!overviewSelected) return;
     if (showVisual && !overview.running && overview.error == null) void runOverview(false);
-    if (!showVisual && !explain.running && explain.error == null) void runExplain(false);
-  }, [overviewSelected, showVisual, review.pr.headSha]);
+    if (showExplanation && !explain.running && explain.error == null) void runExplain(false);
+  }, [showExplanation, showVisual]);
 
-  function activate(id: string): void {
-    setSaveError(null);
-    setSelectedId(id);
+  function scrollToStage(): void {
     window.setTimeout(() => document.querySelector(".guide-stage")?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
+  }
+
+  function openView(next: "explanation" | "visual" | "walkthrough"): void {
+    logUsage("ui:guide-view", { view: next });
+    setSaveError(null);
+    if (next === "walkthrough") setStop({ guideId, stepId: firstOutstanding.step.id });
+    setView(next);
+    scrollToStage();
+  }
+
+  function openStop(stepId: string): void {
+    setSaveError(null);
+    setStop({ guideId, stepId });
+    scrollToStage();
   }
 
   async function toggleReviewed(): Promise<void> {
@@ -2051,7 +2051,7 @@ function GuideReview({ review, chapters, guideReview, runGuideReview, overview, 
     setSaveError(null);
     try {
       await onProgress(active.step.id, !activeReviewed);
-      if (!activeReviewed && nextOutstanding != null) setSelectedId(nextOutstanding);
+      if (!activeReviewed && nextOutstanding != null) setStop({ guideId, stepId: nextOutstanding });
     } catch (err) {
       setSaveError(`Saving guide progress failed: ${errorMessage(err)}`);
     } finally {
@@ -2063,7 +2063,7 @@ function GuideReview({ review, chapters, guideReview, runGuideReview, overview, 
     if (saving) return;
     if (direction === 1 && !activeReviewed) { void toggleReviewed(); return; }
     const next = direction === 1 && nextOutstanding != null ? nextOutstanding : walkthrough[activeIndex + direction]?.step.id;
-    if (next != null) activate(next);
+    if (next != null) openStop(next);
   }
 
   // Keyboard-first review; re-registered each render so the handlers see current state.
@@ -2075,10 +2075,15 @@ function GuideReview({ review, chapters, guideReview, runGuideReview, overview, 
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (target?.closest("input, textarea, select, [contenteditable], [role=menu], .xterm, .review-modal-card")) return;
       if (event.key.startsWith("Arrow") && target?.closest("[role=tablist]")) return;
+      if (event.key === "o" && !showExplanation) {
+        event.preventDefault();
+        openView("explanation");
+        return;
+      }
       if (active == null) {
         if (walkthrough.length > 0 && (event.key === "j" || event.key === "ArrowRight")) {
           event.preventDefault();
-          activate(firstOutstanding.step.id);
+          openView("walkthrough");
         }
         return;
       }
@@ -2091,41 +2096,75 @@ function GuideReview({ review, chapters, guideReview, runGuideReview, overview, 
       } else if (event.key === "r") {
         event.preventDefault();
         void toggleReviewed();
-      } else if (event.key === "o") {
-        event.preventDefault();
-        activate("overview");
       }
     }
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
   });
 
+  if (active == null) return <main className="guide-review" aria-label="Guided review">
+    <section className={`guide-stage guide-overview${showVisual ? " visual" : ""}`}>
+      <header className="guide-stage-head guide-overview-head">
+        <h3>{showVisual ? "Visual page" : "What this PR does, why, and how"}</h3>
+        <div className="guide-overview-actions">
+          {showVisual ? <>
+            <Button variant="muted" className="small-muted-button" onClick={() => openView("explanation")}>← Explanation</Button>
+            {/* Herdr's web pane opens no blob: address. */}
+            {herdrPage == null && overviewHtml && !overview.running && <Button variant="muted" className="small-muted-button" onClick={() => openOverviewInTab(overview.text)}>Open in new tab</Button>}
+            <Button variant="muted" className="small-muted-button" onClick={() => void runOverview()} disabled={overview.running}>{overview.running ? "Building…" : overviewHtml ? "Refresh visual page" : "Build visual page"}</Button>
+          </> : <>
+            {explain.running && explain.text && <span className="muted" role="status">Rewriting…</span>}
+            {walkthrough.length > 0
+              ? <Button variant="muted" className="small-muted-button" title="Step through the change in review order (j)" onClick={() => openView("walkthrough")}>Walkthrough · {reviewedCount > 0 ? `${reviewedCount}/${walkthrough.length} reviewed` : `${walkthrough.length} stop${walkthrough.length === 1 ? "" : "s"}`}</Button>
+              : <Button variant="muted" className="small-muted-button" title="Write a step-by-step route through the change, in review order" onClick={() => void runGuideReview(false)} disabled={guideReview.running}>{guideReview.running ? "Building walkthrough…" : "Build walkthrough"}</Button>}
+            <ActionMenu trigger={<Button variant="icon" aria-label="Guide options"><KebabHorizontalIcon size={16} /></Button>}>
+              <ActionMenuItem onSelect={() => openView("visual")}>Visual page</ActionMenuItem>
+              {!explain.running && <ActionMenuItem onSelect={() => void runExplain()}>Refresh explanation</ActionMenuItem>}
+            </ActionMenu>
+          </>}
+        </div>
+      </header>
+      {guideReview.error && <Flash variant="danger" role="alert">Walkthrough failed: {guideReview.error}</Flash>}
+      {showVisual ? <>
+        {overview.error != null && <Flash variant="danger" role="alert">Visual page failed: {overview.error}</Flash>}
+        {overviewHtml ? <OverviewPage html={overview.text} prUrl={review.pr.url} /> : overview.running && <div className="guide-overview-loading"><span className="spinner" /><p>Building a visual page for this PR…</p>{overview.activity != null && <AgentActivityLine activity={overview.activity} />}</div>}
+      </> : <>
+        {explain.error != null && <Flash variant="danger" role="alert">Explanation failed: {explain.error}</Flash>}
+        {explain.text ? <div className="overview-text"><MarkdownText text={explain.text} fileLinks={{ prUrl: review.pr.url }} /></div> : explain.running && <div className="guide-overview-loading"><span className="spinner" /><p>Explaining what this PR does…</p>{explain.activity != null && <AgentActivityLine activity={explain.activity} />}</div>}
+      </>}
+      <details className="overview-page-ask" onToggle={(event) => { if ((event.target as HTMLDetailsElement).open) setAskingPi(true); }}>
+        <summary><span className="disclosure-chevron" aria-hidden="true">›</span><span className="kicker">Ask Pi about this change</span></summary>
+        {askingPi && <InlinePiTerminal title="Pi · overview" session={terminalSessionId("guide", "overview")} context={"You are orienting a reviewer in this pull request from its guide overview. Answer questions about structure and intent, investigate the change, and keep all work grounded in this PR's worktree."} />}
+      </details>
+    </section>
+  </main>;
+
   return <main className="guide-review" aria-label="Guided review">
     <div className="guide-workspace">
       <nav className="guide-outline" aria-label="Review route">
         <div className="guide-outline-head"><strong>Review route</strong><span>{reviewedCount}/{walkthrough.length} reviewed</span></div>
-        <select className="guide-route-picker" aria-label="Review route stop" disabled={saving} value={selectedId} onChange={event => activate(event.target.value)}>
-          <option value="overview">Overview</option>
+        <select className="guide-route-picker" aria-label="Review route stop" disabled={saving} value={active.step.id} onChange={event => event.target.value === "explanation" ? openView("explanation") : openStop(event.target.value)}>
+          <option value="explanation">← Explanation</option>
           {chapters.map(chapter => <optgroup key={chapter.id} label={chapter.title}>{chapter.steps.map(step => <option key={step.id} value={step.id}>{step.title}{states?.[step.id]?.reviewed ? " · reviewed" : ""}</option>)}</optgroup>)}
         </select>
-        <button type="button" disabled={saving} className={`guide-outline-entry guide-outline-overview${overviewSelected ? " active" : ""}`} onClick={() => activate("overview")}>
-          <span className="guide-outline-number" aria-hidden="true">◇</span>
-          <span className="guide-outline-title"><strong>Overview</strong><small>visual orientation</small></span>
+        <button type="button" disabled={saving} className="guide-outline-entry" onClick={() => openView("explanation")}>
+          <span className="guide-outline-number" aria-hidden="true">←</span>
+          <span className="guide-outline-title"><strong>Explanation</strong></span>
         </button>
         {chapters.map((chapter, chapterIndex) => {
           const reviewed = chapter.steps.filter((step) => states?.[step.id]?.reviewed).length;
-          const expanded = active?.chapter.id === chapter.id;
+          const expanded = active.chapter.id === chapter.id;
           const target = chapter.steps.find((step) => !states?.[step.id]?.reviewed) ?? chapter.steps[0];
           return <div className={`guide-outline-chapter${expanded ? " expanded" : ""}`} key={chapter.id}>
-            <button type="button" disabled={saving} aria-expanded={expanded} className={`guide-outline-entry${expanded ? " active" : ""}${reviewed === chapter.steps.length ? " complete" : ""}`} onClick={() => activate(target.id)}>
+            <button type="button" disabled={saving} aria-expanded={expanded} className={`guide-outline-entry${expanded ? " active" : ""}${reviewed === chapter.steps.length ? " complete" : ""}`} onClick={() => openStop(target.id)}>
               <span className="guide-outline-number">{String(chapterIndex + 1).padStart(2, "0")}</span>
               <span className="guide-outline-title"><strong>{chapter.title}</strong><small>{reviewed}/{chapter.steps.length} stops</small></span>
             </button>
             {expanded && <div className="guide-outline-stops">
               {chapter.steps.map((step) => {
-                const stepSelected = active?.step.id === step.id;
+                const stepSelected = active.step.id === step.id;
                 const stepReviewed = states?.[step.id]?.reviewed ?? false;
-                return <button type="button" key={step.id} disabled={saving} aria-label={`${step.title}, ${stepReviewed ? "reviewed" : "not reviewed"}`} aria-current={stepSelected ? "step" : undefined} className={`guide-outline-stop${stepSelected ? " active" : ""}${stepReviewed ? " reviewed" : ""}`} onClick={() => activate(step.id)}>
+                return <button type="button" key={step.id} disabled={saving} aria-label={`${step.title}, ${stepReviewed ? "reviewed" : "not reviewed"}`} aria-current={stepSelected ? "step" : undefined} className={`guide-outline-stop${stepSelected ? " active" : ""}${stepReviewed ? " reviewed" : ""}`} onClick={() => openStop(step.id)}>
                   <span className="guide-outline-stop-mark" aria-hidden="true">{stepReviewed ? "✓" : "•"}</span>
                   <span className="guide-outline-stop-title">{step.title}</span>
                 </button>;
@@ -2133,38 +2172,10 @@ function GuideReview({ review, chapters, guideReview, runGuideReview, overview, 
             </div>}
           </div>;
         })}
-        {(guideReview.error || chapters.length === 0) && <p className="guide-outline-status" role="status">{guideReview.error ? `Guide generation failed: ${guideReview.error}` : guideReview.running ? "Building the walkthrough…" : "No walkthrough yet."}</p>}
-        <Button variant="muted" className="small-muted-button guide-refresh" onClick={() => void runGuideReview()} disabled={guideReview.running || saving}>{chapters.length > 0 ? guideReview.running ? "Rebuilding…" : "Refresh walkthrough" : guideReview.running ? "Building…" : "Build walkthrough"}</Button>
+        {guideReview.error && <p className="guide-outline-status" role="status">Walkthrough failed: {guideReview.error}</p>}
+        <Button variant="muted" className="small-muted-button guide-refresh" onClick={() => void runGuideReview()} disabled={guideReview.running || saving}>{guideReview.running ? "Rebuilding…" : "Refresh walkthrough"}</Button>
       </nav>
-      {overviewSelected ? <section className="guide-stage guide-overview">
-        <Tabs value={overviewFormat} onValueChange={({ value }) => setOverviewFormat(value as typeof overviewFormat)}>
-        <header className="guide-stage-head guide-overview-head">
-          <div><span className="guide-chapter-number">Overview</span><h3>What’s going on in this change</h3></div>
-          <div className="guide-overview-actions">
-            <TabList className="overview-format" aria-label="Overview format">
-              {(["text", "visual"] as const).map(format => <Tab key={format} value={format} className={`side-tab${overviewFormat === format ? " active" : ""}`}>{format === "text" ? "Text" : "Visual"}</Tab>)}
-            </TabList>
-            {/* Herdr's web pane opens no blob: address. */}
-            {herdrPage == null && showVisual && overviewHtml && !overview.running && <Button variant="muted" className="small-muted-button" onClick={() => openOverviewInTab(overview.text)}>Open in new tab</Button>}
-            {showVisual
-              ? <Button variant="muted" className="small-muted-button" onClick={() => void runOverview()} disabled={overview.running}>{overview.running ? "Building…" : overviewHtml ? "Refresh overview" : "Build overview"}</Button>
-              : <Button variant="muted" className="small-muted-button" onClick={() => void runExplain()} disabled={explain.running}>{explain.running ? "Writing…" : explain.text ? "Refresh explanation" : "Explain"}</Button>}
-          </div>
-        </header>
-        <TabPanel value="visual">{showVisual && <>
-          {overview.error != null && <Flash variant="danger" role="alert">Overview failed: {overview.error}</Flash>}
-          {overviewHtml ? <OverviewPage html={overview.text} prUrl={review.pr.url} /> : overview.running && <div className="guide-overview-loading"><span className="spinner" /><p>Building a focused visual explanation of this PR…</p>{overview.activity != null && <AgentActivityLine activity={overview.activity} />}</div>}
-        </>}</TabPanel>
-        <TabPanel value="text">{!showVisual && <>
-          {explain.error != null && <Flash variant="danger" role="alert">Explanation failed: {explain.error}</Flash>}
-          {explain.text ? <div className="overview-text"><MarkdownText text={explain.text} fileLinks={{ prUrl: review.pr.url }} sections /></div> : explain.running && <div className="guide-overview-loading"><span className="spinner" /><p>Explaining what this PR does…</p>{explain.activity != null && <AgentActivityLine activity={explain.activity} />}</div>}
-        </>}</TabPanel>
-        </Tabs>
-        <details className="overview-page-ask" onToggle={(event) => { if ((event.target as HTMLDetailsElement).open) setAskingPi(true); }}>
-          <summary><span className="disclosure-chevron" aria-hidden="true">›</span><span className="kicker">Ask Pi about this change</span></summary>
-          {askingPi && <InlinePiTerminal title="Pi · overview" session={terminalSessionId("guide", "overview")} context={"You are orienting a reviewer in this pull request from its guide overview. Answer questions about structure and intent, investigate the change, and keep all work grounded in this PR's worktree."} />}
-        </details>
-      </section> : <section className="guide-stage">
+      <section className="guide-stage">
         <header className="guide-stage-head">
           <span className="guide-chapter-number">Chapter {active.chapterIndex + 1} of {chapters.length}</span>
           <h3>{active.chapter.title}</h3>
@@ -2181,10 +2192,10 @@ function GuideReview({ review, chapters, guideReview, runGuideReview, overview, 
         </div>
         <footer className="guide-step-navigation">
           <Button variant="muted" disabled={saving || activeIndex === 0} onClick={() => move(-1)}>← Previous</Button>
-          <span>Stop {activeIndex + 1} of {walkthrough.length}<span className="guide-key-hints"><kbd>j</kbd>/<kbd>k</kbd> stops · <kbd>r</kbd> reviewed · <kbd>o</kbd> overview</span></span>
+          <span>Stop {activeIndex + 1} of {walkthrough.length}<span className="guide-key-hints"><kbd>j</kbd>/<kbd>k</kbd> stops · <kbd>r</kbd> reviewed · <kbd>o</kbd> explanation</span></span>
           <Button disabled={saving || complete} onClick={() => move(1)}>{complete ? "Walkthrough complete" : activeReviewed ? "Next unreviewed stop →" : nextOutstanding != null ? "Mark reviewed & next →" : "Mark reviewed"}</Button>
         </footer>
-      </section>}
+      </section>
     </div>
   </main>;
 }

@@ -7,8 +7,9 @@ export const ANALYSIS_VERSION = 1;
  * 5: how it is called, call path, tensor contract, support matrix, then interactive mechanism figures;
  * 6: show-me style again: motivation then mechanism, sized to the change, optional sections only when they carry the point. */
 export const OVERVIEW_VERSION = 6;
-/** 1: a terminal-style markdown explanation (lead, flow diagram, why it works, side effects, files). */
-export const EXPLAIN_VERSION = 1;
+/** 1: a terminal-style markdown explanation (lead, flow diagram, why it works, side effects, files);
+ * 2: what, why and how in the smallest view that shows it, with no fixed sections. */
+export const EXPLAIN_VERSION = 2;
 export const REVIEW_PAIR_VERSION = 4;
 export type AnalysisKind = "main-review" | "focus-review" | "guide-review" | "code-walk" | "explain";
 export const ANALYSIS_KINDS: readonly AnalysisKind[] = ["main-review", "focus-review", "guide-review", "code-walk", "explain"];

@@ -4,7 +4,7 @@
 
 ## API
 
-- `POST /api/analysis/start`: `{ prKey, headSha, kind, force? }`. Kinds: `main-review`, `focus-review`, `guide-review`, `code-walk` (the visual overview page), `explain` (its terminal-style markdown counterpart, stored separately). Returns `{ run }`. Concurrent requests for the same PR/HEAD/kind join one run, including forced refreshes. Without `force`, a saved, validated artifact for the current analysis version is reused.
+- `POST /api/analysis/start`: `{ prKey, headSha, kind, force? }`. Kinds: `main-review`, `focus-review`, `guide-review`, `code-walk` (the visual overview page), `explain` (the markdown explanation the Guide opens on, stored separately). Only the paired review and `explain` start when a PR opens; the other two are built on request. Returns `{ run }`. Concurrent requests for the same PR/HEAD/kind join one run, including forced refreshes. Without `force`, a saved, validated artifact for the current analysis version is reused.
 - `POST /api/analysis/status`: `{ runId }`. Returns `{ run }`, with activity while running and a typed result after persistence. Starting either review view runs the coordinated pair. Its completed response includes the requested `result` and the other view as `companion`; both have the same `provenance.reviewPairId`. Outcomes are `complete`, `failed`, `invalid`, or `cancelled`.
 - `POST /api/analysis/stop`: `{ prKey, headSha, kind }`, kind `main-review` or `focus-review`. The emergency stop for the paired review: both runs become `cancelled` with error `ANALYSIS_STOPPED`, their pipeline closes at once (unfinished passes and stages read stopped), and every prompt pending on the sessions they prompted is aborted; prompts asked later, such as a restarted review's, are unaffected. Saving is the commit point: a pair already saving completes and the stop reports `{ stopped: 0 }`. The stop sticks for that revision (in memory): an unforced start, as a PR open sends, returns an already-`cancelled` run without asking Pi, until a forced start (Full review / Refresh findings) runs it again. Returns `{ stopped }`.
 - `POST /api/focus-scan/progress`: `{ prKey, id, areaStates }`.
@@ -22,7 +22,7 @@ The old `/api/pi/review` and `/api/pi/focus-review` job routes have been replace
 6. Streaming commentary is separate from the settled final assistant answer. Successful SDK retries do not inherit an earlier attempt's failure.
 7. New findings start unreviewed. A nearby old location is not evidence that the reviewer already handled a new concern.
 
-`REVIEW_PAIR_VERSION` in `src/analysis-types.ts` controls General/Focus freshness; `ANALYSIS_VERSION` covers the guide, `OVERVIEW_VERSION` the overview page and `EXPLAIN_VERSION` the text explanation. Increment the applicable version when previously successful artifacts need regeneration. Legacy saved artifacts without provenance are regenerated on the next automatic analysis.
+`REVIEW_PAIR_VERSION` in `src/analysis-types.ts` controls General/Focus freshness; `ANALYSIS_VERSION` covers the guide, `OVERVIEW_VERSION` the overview page and `EXPLAIN_VERSION` the text explanation. Increment the applicable version when previously successful artifacts need regeneration. Legacy saved artifacts without provenance are regenerated on the next automatic analysis, except the walkthrough: it is only built on request, and opening a PR leaves out one saved by another version.
 
 ## Validation
 

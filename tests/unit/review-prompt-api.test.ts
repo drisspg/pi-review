@@ -42,14 +42,18 @@ test("review prompt API builds code walk prompts with flow-dag purpose", async (
   assert.match(result.prompt, /Status: modified, \+3\/-1/);
 });
 
-test("the explain prompt asks for a terminal-style markdown explanation grounded in the diff", async () => {
-  const result = await api().build({ mode: "explain", prKey: "pr", prTitle: "Title", files });
+test("the explain prompt asks what, why and how, leaves the shape to the change, and carries the author's description", async () => {
+  const result = await api().build({ mode: "explain", prKey: "pr", prTitle: "Title", prBody: "Decoding padded caches crashes.", files });
   assert.equal(result.purpose, "explain");
-  assert.match(result.prompt, /What is PR pr doing\? Explain it to a reviewer the way the show-me skill's terminal route would/);
-  assert.match(result.prompt, /Return markdown only/);
-  assert.match(result.prompt, /Mermaid flowchart/);
+  assert.match(result.prompt, /Show me what PR pr is doing, why, and how it's doing it/);
+  assert.match(result.prompt, /No standard sections and no numbered headings/);
+  assert.match(result.prompt, /Return only the explanation, as markdown/);
+  assert.match(result.prompt, /<pr_description>\nDecoding padded caches crashes\.\n<\/pr_description>/);
   assert.match(result.prompt, /PR title: Title/);
   assert.match(result.prompt, /Status: modified, \+3\/-1/);
+
+  const undescribed = await api().build({ mode: "explain", prKey: "pr", prTitle: "Title", prBody: null, files });
+  assert.match(undescribed.prompt, /<pr_description>\n\(none\)\n<\/pr_description>/);
 });
 
 test("review prompt API builds conceptual guide walkthroughs", async () => {

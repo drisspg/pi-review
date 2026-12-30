@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { naturalSize, snapToLayoutUnit, withExactLabelMeasurement } from "../../web/src/lib/mermaid-svg.js";
+import { inlineWidth, naturalSize, withOwnIds, snapToLayoutUnit, withExactLabelMeasurement } from "../../web/src/lib/mermaid-svg.js";
 
 // Minimal DOM stand-ins: a layout that reports a 200px max-width as 200.00003px, as Chrome does at 90% zoom.
 class FakeRect { constructor(public x: number, public y: number, public width: number, public height: number) {} }
@@ -45,4 +45,17 @@ test("naturalSize pins the drawing to its viewBox size", () => {
   const svg = naturalSize('<svg id="m" width="100%" style="max-width: 832.5px;" viewBox="0 0 832.5 2194.5"><g><foreignObject><div>a<br>b</div></foreignObject></g></svg>');
   assert.match(svg, /^<svg width="832.5" height="2194.5" id="m" style="" viewBox/);
   assert.match(svg, /a<br>b/);
+});
+
+test("a diagram in text is never enlarged, and a tall one shrinks only while its labels stay readable", () => {
+  const width = (w: number, h: number) => inlineWidth(naturalSize(`<svg viewBox="0 0 ${w} ${h}"></svg>`));
+  assert.equal(width(400, 300), 400);
+  assert.equal(width(400, 700), 320);
+  assert.equal(width(400, 3000), 280);
+  assert.equal(inlineWidth("<svg></svg>"), undefined);
+});
+
+test("a second copy of a diagram shares no id with the first and keeps its references", () => {
+  const svg = '<svg width="1" height="1" id="mermaid-a-1"><style>#mermaid-a-1 p{}</style><marker id="mermaid-a-1_end"/><path marker-end="url(#mermaid-a-1_end)"/></svg>';
+  assert.equal(withOwnIds(svg), '<svg width="1" height="1" id="mermaid-a-1-copy"><style>#mermaid-a-1-copy p{}</style><marker id="mermaid-a-1-copy_end"/><path marker-end="url(#mermaid-a-1-copy_end)"/></svg>');
 });

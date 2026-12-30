@@ -1,3 +1,4 @@
+import { ANALYSIS_VERSION } from "./analysis-types.js";
 import { safeDiffPath, type GitInterdiffResult } from "./interdiff-git.js";
 import { parsePullRequestRef, prKey } from "./pr.js";
 import type { PrepareMode } from "./worktrees.js";
@@ -79,7 +80,8 @@ export function createPrApi(deps: PrApiDeps): PrApi {
     const [draftReview, focusScans, aiReviews, guideReviews, overviews, explains, storedFileReviews] = await Promise.all([deps.getDraftReview(pr.key), deps.listFocusScans(pr.key), deps.listAiReviews(pr.key), deps.listGuideReviews(pr.key), deps.listOverviews(pr.key), deps.listExplains(pr.key), deps.listFileReviews(pr.key)]);
     // Viewed flags live in local state and the PR fetch may be cached, so resolve them here; a fingerprint mismatch means the file changed and the viewed mark no longer applies.
     const fileReviews = data.fileReviews.map((review) => storedFileReviews.find((stored) => stored.path === review.path && stored.fingerprint === review.fingerprint) ?? review);
-    return { ...data, fileReviews, pr, draftReview, focusScan: focusScans.find((scan) => scan.headSha === pr.headSha) ?? null, focusScans, aiReview: aiReviews.find((review) => review.headSha === pr.headSha) ?? null, aiReviews, guideReview: guideReviews.find((review) => review.headSha === pr.headSha) ?? null, overview: overviews.find((record) => record.headSha === pr.headSha) ?? null, explain: explains.find((record) => record.headSha === pr.headSha) ?? null, ...extra };
+    // Nothing rebuilds an outdated walkthrough on open, so leave it out: the Guide then offers to build one.
+    return { ...data, fileReviews, pr, draftReview, focusScan: focusScans.find((scan) => scan.headSha === pr.headSha) ?? null, focusScans, aiReview: aiReviews.find((review) => review.headSha === pr.headSha) ?? null, aiReviews, guideReview: guideReviews.find((review) => review.headSha === pr.headSha && (review.provenance?.version ?? ANALYSIS_VERSION) === ANALYSIS_VERSION) ?? null, overview: overviews.find((record) => record.headSha === pr.headSha) ?? null, explain: explains.find((record) => record.headSha === pr.headSha) ?? null, ...extra };
   }
 
   function parse(input: string): { ref: PullRequestRef } {

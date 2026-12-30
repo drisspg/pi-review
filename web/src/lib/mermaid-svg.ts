@@ -15,6 +15,25 @@ export function naturalSize(svg: string): string {
   });
 }
 
+const INLINE_HEIGHT = 560;
+const MIN_READABLE_SCALE = 0.7;
+
+/**
+ * Width for a naturalSize drawing shown in text: never above natural size, and a tall drawing shrinks
+ * toward INLINE_HEIGHT only while its labels stay readable.
+ */
+export function inlineWidth(svg: string): number | undefined {
+  const size = /^<svg width="([\d.]+)" height="([\d.]+)"/.exec(svg);
+  if (size == null) return undefined;
+  return Number(size[1]) * Math.min(1, Math.max(MIN_READABLE_SCALE, INLINE_HEIGHT / Number(size[2])));
+}
+
+/** A second copy for the same page: Mermaid derives marker and style ids from the svg's own id, so rename them all. */
+export function withOwnIds(svg: string): string {
+  const id = /^<svg\b[^>]*?\sid="([^"]+)"/.exec(svg)?.[1];
+  return id == null ? svg : svg.replaceAll(id, `${id}-copy`);
+}
+
 /** Snap a CSS length to 1/64px: far coarser than browser-zoom float round-off (~1e-5px), far finer than visible. */
 export function snapToLayoutUnit(px: number): number {
   return Math.round(px * 64) / 64;

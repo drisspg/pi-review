@@ -1419,74 +1419,30 @@ body:has(.review-page) {
   gap: var(--space-2);
 }
 
-.overview-format {
-  display: flex;
-  margin-right: var(--space-2);
+/* The Guide's explanation reads as one column of text, like the same answer in a terminal. */
+.guide-overview {
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 0 var(--space-5);
 }
 
-.overview-format .side-tab {
-  flex: 0 0 auto;
-  min-height: var(--control-h-sm);
-  padding: 0 var(--space-3);
-  font-size: var(--text-sm);
-}
-
-/* The text explanation: a lead, then each section as a card with its own accent. Wide panes
-   flow sections into two columns; a section with a diagram spans both so it stays readable. */
-.overview-text {
-  container-type: inline-size;
-  padding: var(--space-2) 0 var(--space-4);
-}
+.guide-overview.visual { max-width: none; }
 
 .overview-text .markdown {
-  font-size: var(--text-md);
+  font-size: var(--text-lg);
   line-height: 1.6;
 }
 
-.overview-text .markdown > p {
-  max-width: 120ch;
-  margin-bottom: var(--space-4);
-  color: var(--text);
-  font-size: var(--text-lg);
-  line-height: 1.55;
+.overview-text .markdown > :first-child { margin-top: 0; }
+.overview-text .markdown > :is(h1, h2, h3) {
+  margin: var(--space-6) 0 var(--space-2);
+  padding: 0;
+  border: 0;
+  font-size: var(--text-xl);
 }
-
-.overview-text .markdown-section {
-  --section-color: var(--accent);
-  margin: 0 0 var(--space-4);
-  padding: var(--space-4) var(--space-5);
-  border: 1px solid var(--border-soft);
-  border-top: 2px solid var(--section-color);
-  border-radius: var(--radius-lg);
-  background: var(--panel);
-  break-inside: avoid;
-}
-
-.overview-text .markdown-section:nth-of-type(4n + 2) { --section-color: var(--thread-accent); }
-.overview-text .markdown-section:nth-of-type(4n + 3) { --section-color: var(--success); }
-.overview-text .markdown-section:nth-of-type(4n + 4) { --section-color: var(--attention); }
-
-.overview-text .markdown-section > :is(h1, h2, h3):first-child {
-  margin: 0 0 var(--space-3);
-  color: var(--section-color);
-  font-size: var(--text-lg);
-}
-
-.overview-text .markdown-section > :last-child { margin-bottom: 0; }
+.overview-text .markdown > :is(p, ul, ol) { max-width: 80ch; }
 /* The block's own colors say what it is; the corner label would cover long first lines here. */
 .overview-text .markdown-code-language { display: none; }
-.overview-text .markdown-section li::marker { color: var(--section-color); font-weight: 600; }
-.overview-text .markdown-section strong { color: var(--text); }
-
-/* Long prose lines are hard to follow in a single wide column. */
-.overview-text .markdown-section > :is(p, ul, ol) { max-width: 96ch; }
-
-@container (min-width: 1100px) {
-  .overview-text .markdown { columns: 2; column-gap: var(--space-4); }
-  /* Only whole sections flow into columns; the lead, loose blocks and diagram sections span both. */
-  .overview-text .markdown > :not(.markdown-section),
-  .overview-text .markdown-section:has(.markdown-mermaid-block, .schematic-block, .schematic-placeholder) { column-span: all; }
-}
 
 /* Fenced diffs and text sketches in answers: tinted added/removed lines, accented flow arrows. */
 .markdown pre code:has(> .md-diff-line) {
@@ -1526,14 +1482,11 @@ body:has(.review-page) {
 
 .guide-stage-head.guide-overview-head {
   display: flex;
+  padding-inline: 0;
   flex-wrap: wrap;
-  align-items: end;
+  align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
-}
-
-.guide-overview-head h3 {
-  margin-top: var(--space-1);
+  gap: var(--space-2) var(--space-4);
 }
 
 .guide-overview-loading {
@@ -6756,7 +6709,8 @@ body:has(.pi-maximized) {
 .review-modal {
   position: fixed;
   inset: 0;
-  z-index: 50;
+  /* Above every surface that opens one: the phone side panel (110) and a maximized thread (120). */
+  z-index: 125;
   background: var(--overlay-bg);
 }
 
@@ -6765,7 +6719,7 @@ body:has(.pi-maximized) {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  z-index: 51;
+  z-index: 126;
   width: min(1100px, 96vw);
   max-height: 90vh;
   display: flex;
@@ -7745,14 +7699,40 @@ summary:has(.disclosure-chevron)::-webkit-details-marker {
   margin: var(--space-3) 0;
 }
 
+.mermaid-figure {
+  position: relative;
+}
+
+.mermaid-figure .mermaid-rendered { cursor: zoom-in; }
+.mermaid-figure .mermaid-rendered svg { width: 100%; }
+
+.mermaid-enlarge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  background: var(--panel);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+.mermaid-figure:hover .mermaid-enlarge,
+.mermaid-enlarge:focus-visible { opacity: 1; }
+
+.review-modal-card.mermaid-modal {
+  width: 94vw;
+  height: 90vh;
+}
+
 .mermaid-zoom-shell {
   position: relative;
+  flex: 1;
+  min-height: 0;
 }
 
 .mermaid-zoom-controls {
   position: absolute;
   top: var(--space-2);
-  right: var(--space-2);
+  left: var(--space-2);
   z-index: 2;
   display: flex;
   align-items: center;
@@ -7788,21 +7768,14 @@ summary:has(.disclosure-chevron)::-webkit-details-marker {
   background: var(--panel);
   color: var(--muted);
   font-size: var(--text-xs);
-  opacity: 0;
   pointer-events: none;
-  transition: opacity var(--dur) var(--ease);
-}
-
-.mermaid-zoom-shell:hover .mermaid-zoom-hint {
-  opacity: 1;
 }
 
 .mermaid-viewport {
   position: relative;
-  min-height: 360px;
+  height: 100%;
   overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background-color: color-mix(in srgb, var(--panel2) 65%, var(--panel));
   background-image: radial-gradient(color-mix(in srgb, var(--fgColor-default) 8%, transparent) 1px, transparent 1px);
   background-size: 18px 18px;
@@ -7814,7 +7787,7 @@ summary:has(.disclosure-chevron)::-webkit-details-marker {
   cursor: grabbing;
 }
 
-.mermaid-rendered {
+.mermaid-viewport .mermaid-rendered {
   position: absolute;
   top: 0;
   left: 0;
@@ -7825,7 +7798,6 @@ summary:has(.disclosure-chevron)::-webkit-details-marker {
 
 .mermaid-rendered svg {
   display: block;
-  max-width: none;
   height: auto;
 }
 

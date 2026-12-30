@@ -4,7 +4,7 @@ import test from "node:test";
 import { createAnalysisApi, type AnalysisApiDeps } from "../../src/analysis-api.js";
 import { ANALYSIS_STOPPED, EXPLAIN_VERSION, OVERVIEW_VERSION, REVIEW_PAIR_VERSION, type AnalysisRun } from "../../src/analysis-types.js";
 import { validateReviewDraftTarget, type ReviewDraftToolContext } from "../../src/review-draft-tool.js";
-import type { AiReviewRecord, FocusScanRecord } from "../../src/types.js";
+import type { AiReviewRecord, FocusScanRecord, StoredPullRequest } from "../../src/types.js";
 
 const context: ReviewDraftToolContext = { headSha: "head", files: [{ filename: "Makefile", status: "modified", additions: 2, deletions: 0, changes: 2, patch: "@@ -1 +1,3 @@\n target:\n+\techo build\n+\techo done" }] };
 
@@ -200,9 +200,10 @@ test("guide and overview contracts reject incomplete artifacts", async () => {
 });
 
 test("the text explanation saves the markdown answer on its own and is reused for the same head", async () => {
-  const text = "PR widens the tiles.\n\n### 1. Flow\n```mermaid\nflowchart TD\n  a --> b\n```";
+  const text = "PR widens the tiles.\n\n### Flow\n```mermaid\nflowchart TD\n  a --> b\n```";
   const f = fixture(text);
   const ask = f.deps.askPi;
+  f.deps.listRecentPullRequests = async () => [{ key: "pr", title: "Widen tiles", body: "Why the tiles are too narrow." } as StoredPullRequest];
   f.deps.askPi = (pr, prompt, mode) => mode === "explain" ? Promise.resolve(text) : ask(pr, prompt, mode);
   const { run } = await createAnalysisApi(f.deps).start({ prKey: "pr", headSha: "head", kind: "explain" });
   await settled(run);
@@ -211,6 +212,7 @@ test("the text explanation saves the markdown answer on its own and is reused fo
   assert.equal(run.result?.record.answer, text);
   assert.equal(run.result?.record.provenance?.version, EXPLAIN_VERSION);
   assert.equal(f.prompts[0].mode, "explain");
+  assert.equal(f.prompts[0].prBody, "Why the tiles are too narrow.");
 
   const reuse = fixture();
   reuse.deps.listExplains = async () => [{ ...run.result!.record }];

@@ -127,30 +127,12 @@ function layoutInlineFinding() {
 }
 const inlineFindingPlugins = [...rehypePlugins, layoutInlineFinding];
 
-/** Wrap each h1–h3 and what follows it in a <section>, so a layout can place whole sections. */
-function wrapSections() {
-  return (root: Root) => {
-    const out: Root["children"] = [];
-    let current: Element | null = null;
-    for (const node of root.children) {
-      if (node.type === "element" && /^h[1-3]$/.test(node.tagName)) {
-        current = { type: "element", tagName: "section", properties: { className: ["markdown-section"] }, children: [] };
-        out.push(current);
-      }
-      if (current == null) out.push(node);
-      else current.children.push(node as Element);
-    }
-    root.children = out;
-  };
-}
-const sectionPlugins = [...rehypePlugins, wrapSections];
-
 /** Default sanitization strips unknown protocols, which would empty our internal file-reference hrefs. */
 function markdownUrlTransform(url: string): string {
   return url.startsWith(fileReferenceUrlPrefix) ? url : defaultUrlTransform(url);
 }
 
-export function MarkdownTextRenderer({ text, fileLinks, inlineFinding, sections }: { text: string; fileLinks?: FileLinkContext; inlineFinding?: boolean; sections?: boolean }) {
+export function MarkdownTextRenderer({ text, fileLinks, inlineFinding }: { text: string; fileLinks?: FileLinkContext; inlineFinding?: boolean }) {
   const inlineCtx = React.useContext(InlineSnippetsContext);
   const prUrl = fileLinks?.prUrl;
   const headSha = fileLinks?.headSha ?? inlineCtx?.headSha;
@@ -166,7 +148,7 @@ export function MarkdownTextRenderer({ text, fileLinks, inlineFinding, sections 
       a: (props: MarkdownAnchorProps) => <MarkdownAnchor {...props} fileLinks={mergedFileLinks} />,
     };
   }, [prUrl, headSha, snippets]);
-  return <div className="markdown"><ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={inlineFinding ? inlineFindingPlugins : sections ? sectionPlugins : rehypePlugins} components={components} urlTransform={markdownUrlTransform}>{text}</ReactMarkdown></div>;
+  return <div className="markdown"><ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={inlineFinding ? inlineFindingPlugins : rehypePlugins} components={components} urlTransform={markdownUrlTransform}>{text}</ReactMarkdown></div>;
 }
 
 type MarkdownCodeProps = { className?: string; children?: React.ReactNode; fileLinks?: FileLinkContext };
